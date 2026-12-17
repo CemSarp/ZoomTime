@@ -7,12 +7,17 @@ import type { ScreenCaptureState } from './screen-capture.ts';
 const bridge: ZoomTimeBridge = {
   getScreenCaptureState: () => ipcRenderer.invoke('screen:state'),
   openScreenCaptureSettings: () => ipcRenderer.invoke('screen:settings'),
-  discoverScreenSources: request => ipcRenderer.invoke('screen:discover', request),
-  startScreenCapture: selection => ipcRenderer.invoke('screen:start', selection),
+  discoverScreenSources: (request) =>
+    ipcRenderer.invoke('screen:discover', request),
+  startScreenCapture: (selection) =>
+    ipcRenderer.invoke('screen:start', selection),
   stopScreenCapture: () => ipcRenderer.invoke('screen:stop'),
   revealScreenCapture: () => ipcRenderer.invoke('screen:reveal'),
-  onScreenCaptureState: callback => {
-    const handler = (_event: Electron.IpcRendererEvent, state: ScreenCaptureState) => callback(state);
+  onScreenCaptureState: (callback) => {
+    const handler = (
+      _event: Electron.IpcRendererEvent,
+      state: ScreenCaptureState,
+    ) => callback(state);
     ipcRenderer.on('screen:state', handler);
     return () => ipcRenderer.removeListener('screen:state', handler);
   },
@@ -21,47 +26,52 @@ const bridge: ZoomTimeBridge = {
   downloadUpdate: () => ipcRenderer.invoke('updates:download'),
   revealUpdate: () => ipcRenderer.invoke('updates:reveal'),
   installUpdate: () => ipcRenderer.invoke('updates:install'),
-  onUpdateState: callback => {
-    const handler = (_event: Electron.IpcRendererEvent, state: UpdateState) => callback(state);
+  onUpdateState: (callback) => {
+    const handler = (_event: Electron.IpcRendererEvent, state: UpdateState) =>
+      callback(state);
     ipcRenderer.on('updates:state', handler);
     return () => ipcRenderer.removeListener('updates:state', handler);
   },
   getState: () => ipcRenderer.invoke('window:getState'),
-  setMode: mode => ipcRenderer.invoke('window:setMode', mode),
-  setPreferences: preferences => ipcRenderer.invoke('preferences:set', preferences),
+  setMode: (mode) => ipcRenderer.invoke('window:setMode', mode),
+  setPreferences: (preferences) =>
+    ipcRenderer.invoke('preferences:set', preferences),
   setupHost: () => ipcRenderer.invoke('pairing:auto-host'),
-  setFullScreen: enabled => ipcRenderer.invoke('window:fullScreen', enabled),
+  setFullScreen: (enabled) => ipcRenderer.invoke('window:fullScreen', enabled),
   minimize: () => ipcRenderer.invoke('window:minimize'),
   restore: () => ipcRenderer.invoke('window:restore'),
   close: () => ipcRenderer.invoke('window:close'),
   getCallingState: () => ipcRenderer.invoke('call:state'),
-  createHost: endpoint => ipcRenderer.invoke('pairing:host', endpoint),
-  copyInvitation: id => ipcRenderer.invoke('pairing:copy', id),
-  addMember: name => ipcRenderer.invoke('pairing:add', name),
+  createHost: (endpoint) => ipcRenderer.invoke('pairing:host', endpoint),
+  copyInvitation: (id) => ipcRenderer.invoke('pairing:copy', id),
+  addMember: (name) => ipcRenderer.invoke('pairing:add', name),
   renameMember: (id, name) => ipcRenderer.invoke('pairing:rename', id, name),
-  revokeMember: id => ipcRenderer.invoke('pairing:revoke', id),
+  revokeMember: (id) => ipcRenderer.invoke('pairing:revoke', id),
   importInvitation: () => ipcRenderer.invoke('pairing:import'),
-  updateEndpoint: endpoint => ipcRenderer.invoke('pairing:endpoint', endpoint),
+  updateEndpoint: (endpoint) =>
+    ipcRenderer.invoke('pairing:endpoint', endpoint),
   repairHostEndpoint: () => ipcRenderer.invoke('pairing:repair-host'),
   resetPairing: () => ipcRenderer.invoke('pairing:reset'),
   retryConnection: () => ipcRenderer.invoke('call:retry'),
   authorizeDeviceCheck: () => ipcRenderer.invoke('check:authorize'),
   releaseDeviceCheck: () => ipcRenderer.invoke('check:release'),
-  authorizeCapture: action => ipcRenderer.invoke('call:authorize', action),
+  authorizeCapture: (action) => ipcRenderer.invoke('call:authorize', action),
   releaseCapture: () => ipcRenderer.invoke('call:release'),
-  sendSignal: message => ipcRenderer.invoke('call:send', message),
-  onCallEvent: callback => {
-    const handler = (_event: Electron.IpcRendererEvent, event: CallingEvent) => callback(event);
+  sendSignal: (message) => ipcRenderer.invoke('call:send', message),
+  onCallEvent: (callback) => {
+    const handler = (_event: Electron.IpcRendererEvent, event: CallingEvent) =>
+      callback(event);
     ipcRenderer.on('call:event', handler);
     return () => ipcRenderer.removeListener('call:event', handler);
   },
-  onSettings: callback => {
+  onSettings: (callback) => {
     const handler = () => callback();
     ipcRenderer.on('settings:open', handler);
     return () => ipcRenderer.removeListener('settings:open', handler);
   },
-  onState: callback => {
-    const handler = (_event: Electron.IpcRendererEvent, state: WindowState) => callback(state);
+  onState: (callback) => {
+    const handler = (_event: Electron.IpcRendererEvent, state: WindowState) =>
+      callback(state);
     ipcRenderer.on('window:state', handler);
     return () => ipcRenderer.removeListener('window:state', handler);
   },

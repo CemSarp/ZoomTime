@@ -1,9 +1,17 @@
 import type { UpdateState } from './updates.ts';
 import type { Preferences } from './preferences.ts';
 import type { Bounds, WindowMode } from './window-state.ts';
-import type { CallingEvent, CallingState, CaptureAction } from './calling-state.ts';
+import type {
+  CallingEvent,
+  CallingState,
+  CaptureAction,
+} from './calling-state.ts';
 import type { ClientMessage } from './protocol.ts';
-import type { CaptureSelection, CaptureSources, ScreenCaptureState } from './screen-capture.ts';
+import type {
+  CaptureSelection,
+  CaptureSources,
+  ScreenCaptureState,
+} from './screen-capture.ts';
 export interface WindowState {
   mode: WindowMode;
   bounds: Bounds;
@@ -20,7 +28,9 @@ export interface ZoomTimeBridge {
   startScreenCapture(selection: CaptureSelection): Promise<void>;
   stopScreenCapture(): Promise<void>;
   revealScreenCapture(): Promise<void>;
-  onScreenCaptureState(callback: (state: ScreenCaptureState) => void): () => void;
+  onScreenCaptureState(
+    callback: (state: ScreenCaptureState) => void,
+  ): () => void;
   getUpdateState(): Promise<UpdateState>;
   checkForUpdates(): Promise<void>;
   downloadUpdate(): Promise<void>;
