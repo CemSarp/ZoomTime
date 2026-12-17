@@ -1,11 +1,24 @@
 # ZoomTime handoff
 
-## v0.6.0 release preparation — 2026-12-17 (branch `optimization`)
+## v0.6.0 published — 2026-12-17
 
-Follow-up authorized release pass on top of `cbd96e6`:
-- `bd94992`: Added in-app Tailscale hostname-change recovery UI (`normalizeEndpointInput`, `updatePairingEndpoint`, `CallingService.updateEndpoint`, `repairTailscaleHost`, IPC `pairing:endpoint` / `pairing:repair-host`), redacted applied audio-processing diagnostics in `#statistics` (keeping `{ ideal: 'remote-only' }` unchanged per user choice), ScreenCaptureKit `userDeclined` (`-3801`) → `screen-permission` mapping and updated persistent-signing TCC recovery copy, updater staging optimizations (skipping redundant unpinned `codesign` before `verifyPinnedCode`, inline SHA-256 during `saveUpdate`, APFS `cp -cRp` clone backup with `ditto` fallback), and disabled Webpack source maps in production builds.
+Published [v0.6.0 prerelease](https://github.com/CemSarp/ZoomTime/releases/tag/v0.6.0) from clean source commit `c56c68a07c6e428cc7b6a6da6047b25fbc31cf59` and annotated tag `v0.6.0` (`source.dirty: false`). Fast-forwarded `main` from `optimization` and pushed both branches and the tag. Preserved all historical releases, local installed apps, profiles, and backups. This evidence-only follow-up does not alter the signed application source or move the `v0.6.0` tag.
+
+Commits included in `v0.6.0`:
+- `cbd96e6`: Optimize power, rendering, and signaling; fix lifecycle bugs (plus 2026-11-27 handoff docs).
+- `bd94992`: Add hostname recovery UI, applied audio diagnostics (keeping `{ ideal: 'remote-only' }`), TCC error/wording polish, updater staging optimizations (skip redundant unpinned `codesign`, inline SHA-256, APFS `cp -cRp` clone backup with `ditto` fallback), and disable production Webpack source maps.
 - `e44be6e`: Dedicated formatting-only pass on all 33 `src/*.ts` files using `oxfmt` and `.oxfmtrc.json`.
-- Version bumped to `0.6.0` with [release notes](docs/releases/v0.6.0.md), updated README/AGENTS/AGENT_HANDOFF, ready for clean-source signed `arm64` build, verified `0.5.0 → 0.6.0` delta generation, `main` fast-forward, annotated tag `v0.6.0`, push, and GitHub prerelease publication. Final build hashes and publication evidence will be recorded below once built/published.
+- `c56c68a`: Version bump to `0.6.0`, release notes, and documentation updates.
+
+Published artifacts (`out/incremental-releases/0.6.0-mMs4kg`, `bundleTreeSha256: fbf7c9d111b21758644173ba025a5900b3cfc5c7541d09d3e61cd06d9d07cbe4`; all 7 GitHub assets matched local sizes and SHA-256 digests before publication):
+- `ZoomTime-darwin-arm64-0.6.0.zip`: `127067680` bytes, SHA-256 `1b44ee88c72a2d3c160cad7f3b1d4306ed88b6d9b2d7108688e3f94521c28f95`
+- `ZoomTime-darwin-arm64-0.5.0-to-0.6.0.delta`: `79230` bytes (~99.94% smaller than full ZIP), SHA-256 `3ce7497cd105ab7df476ac2f1f6517c80740bc69ead3ce4d661cbdb18da8b908` (built from published `v0.5.0` base SHA-256 `3cc37f3c1a545f241740690cc5cc35af213c75188e4874be1143cfca4a76037a` via Sparkle 2.9.5 `BinaryDelta`; reconstructed bundle matched `treeDigest` and pinned signatures byte-for-byte)
+- `ZoomTime-native-arm64-0.6.0.json`: `875` bytes, SHA-256 `1577bc387d3c4e4ee4823eb4a2851c4b89ed2432d9e7fc6d121838edd8477bd6`
+- `ZoomTime-native-arm64-0.6.0.json.sig`: `2404` bytes, SHA-256 `c5c41e7635810fa95a56f4c5eda6d214aa1b4fc28b0f7168ebf2923c32b9b98f`
+- `build-manifest.json`: `1400` bytes, SHA-256 `a27a53748658641cad58e190a3cd31ee94dbca3e7b46a19c7a4ece3843c9f246`
+- `SHA256SUMS` and `INSTALL.md`
+
+Verification: 161/161 unit tests, `tsc --noEmit`, `oxlint` (0 warnings/errors), `xcrun swiftc -typecheck`, `npm run test:capture` (`120` frames, `hardware: true`, `decodedColorsVerified: true`), `npm run test:ui` (8/8 renderer groups), zero `.map` files in `.webpack/arm64/`, `extractApplication` + `validateApplication` + pinned `codesign` on both `ZoomTime.app` and `ZoomTimeCapture`, APFS `cp -cRp` clone + pinned `codesign`, byte-for-byte delta reconstruction, and live release metadata + feed + detached pinned signature verification (`selectNativeRelease` offers `0.6.0` with delta to `0.5.0` and `null` to `0.6.0`). Note: `npm run test:media`, `npm run test:packaged`, live in-app download from a running `v0.5.0` binary, and all physical acceptance gates (two-Mac/two-network, hostname rename reconnection, quiet-room acoustic testing, user-launched Screen Recording TCC recovery, Safari/Spaces, long session) remain pending.
 
 ## Optimization and bug-fix pass — 2026-12-17 (branch `optimization`, uncommitted)
 
