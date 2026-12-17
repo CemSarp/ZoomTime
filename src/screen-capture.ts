@@ -125,7 +125,11 @@ export class ScreenCapture {
       const startup = setTimeout(() => {
         if (this.child === child && !this.state.active) { failed = true; this.publish({ message: 'Screen capture timed out. Check macOS permission and retry.' }); void this.stop(); }
       }, 15_000);
-      child.once('error', () => { failed = true; this.publish({ message: 'Capture helper could not start. Rebuild the native helper for this Mac.' }); });
+      child.once('error', () => {
+        clearTimeout(startup); lines.close(); failed = true;
+        if (this.child === child) this.child = null;
+        this.publish({ active: false, busy: false, canReveal: false, message: 'Capture helper could not start. Rebuild the native helper for this Mac.' });
+      });
       child.once('close', code => {
         clearTimeout(startup); lines.close();
         if (this.child !== child) return;
@@ -142,7 +146,7 @@ export class ScreenCapture {
     this.discoveryChild?.kill('SIGTERM');
     if (this.stopping) return this.stopping;
     const child = this.child;
-    if (!child) { this.publish({ active: false, busy: false }); return; }
+    if (!child) { if (this.state.active || this.state.busy) this.publish({ active: false, busy: false }); return; }
     this.publish({ busy: true });
     this.stopping = new Promise<void>(resolve => {
       const kill = setTimeout(() => child.kill('SIGKILL'), 5000);

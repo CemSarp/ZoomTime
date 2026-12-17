@@ -10,8 +10,10 @@ struct Selection: Codable {
               Set(ids).count == ids.count, ids.allSatisfy({ $0 > 0 }) else { throw CaptureFailure("Invalid source selection") }
     }
 }
+private let emitLock = NSLock()
 func emit(_ value: [String: Any]) {
     guard let data = try? JSONSerialization.data(withJSONObject: value, options: [.sortedKeys]) else { return }
+    emitLock.lock(); defer { emitLock.unlock() }
     FileHandle.standardOutput.write(data + Data([10]))
 }
 struct ScreenPermissionFailure: LocalizedError {
@@ -93,6 +95,8 @@ final class CapturePipeline {
     private var generation = 0, frame = 0
     private var started = CMClockGetTime(CMClockGetHostTimeClock())
     private var wrotePNG = false, reportedError = false
+    private var dirty = true
+    private var lastBuffer: CVPixelBuffer?
     private let path: String
     init(path: String) throws {
         self.path = path
@@ -108,7 +112,7 @@ final class CapturePipeline {
         } else {
             guard selection.ids.allSatisfy({ id in content.windows.contains { $0.windowID == id && allowedCaptureApplication($0.owningApplication?.bundleIdentifier) } }) else { throw CaptureFailure("Window unavailable or excluded by capture policy") }
         }
-        queue.sync { generation += 1; layers = Array(repeating: nil, count: selection.ids.count); statuses = Array(repeating: "waiting", count: selection.ids.count) }
+        queue.sync { generation += 1; dirty = true; lastBuffer = nil; layers = Array(repeating: nil, count: selection.ids.count); statuses = Array(repeating: "waiting", count: selection.ids.count) }
         for source in sources { await source.stop() }
         sources = []
         let epoch = queue.sync { generation }
@@ -116,7 +120,7 @@ final class CapturePipeline {
             for (index, id) in selection.ids.enumerated() {
                 let callback: (CIImage?, String) -> Void = { [weak self] image, status in
                     guard let self, self.generation == epoch else { return }
-                    self.layers[index] = image; self.statuses[index] = status
+                    self.layers[index] = image; self.statuses[index] = status; self.dirty = true
                 }
                 let source: ScreenCaptureSource
                 if selection.kind == "display" { source = try StandardScreenCaptureSource(display: content.displays.first { $0.displayID == id }!, excludedApplications: content.applications.filter { !allowedCaptureApplication($0.bundleIdentifier) }, queue: queue, changed: callback) }
@@ -125,7 +129,7 @@ final class CapturePipeline {
             }
         } catch {
             for source in sources { await source.stop() }; sources = []
-            queue.sync { layers = layers.map { _ in nil }; statuses = statuses.map { _ in "source-start-failed" } }
+            queue.sync { dirty = true; lastBuffer = nil; layers = layers.map { _ in nil }; statuses = statuses.map { _ in "source-start-failed" } }
             throw error
         }
         if timer == nil {
@@ -140,7 +144,13 @@ final class CapturePipeline {
         guard !reportedError else { return }
         do {
             if encoder.canAccept {
-                let buffer = try renderer.render(layers)
+                let buffer: CVPixelBuffer
+                if dirty || lastBuffer == nil {
+                    buffer = try renderer.render(layers)
+                    lastBuffer = buffer; dirty = false
+                } else {
+                    buffer = lastBuffer!
+                }
                 try encoder.encode(buffer, time: CMTimeSubtract(CMClockGetTime(CMClockGetHostTimeClock()), started))
                 if !wrotePNG && layers.allSatisfy({ $0 != nil }) {
                     try renderer.writePNG(buffer, path: path + ".png"); wrotePNG = true
@@ -155,7 +165,7 @@ final class CapturePipeline {
     func stop() async throws {
         queue.sync { timer?.cancel(); timer = nil; generation += 1 }
         for source in sources { await source.stop() }; sources = []
-        try queue.sync { layers = []; try encoder.finish() }
+        try queue.sync { layers = []; lastBuffer = nil; dirty = true; try encoder.finish() }
         emit(["type": "stopped", "encoder": encoder.statistics, "previewWritten": wrotePNG])
     }
 }

@@ -62,9 +62,20 @@ export async function extractApplication(archive: string, directory: string): Pr
       }
     }
     // Write links last, so archive data can never be written through a link.
-    for (const link of links) {
-      if (paths.some(path => path !== link.path && inside(link.path, path))) throw new Error('The update ZIP writes through a symbolic link.');
-      await mkdir(dirname(link.path), { recursive: true, mode: 0o755 }); await symlink(link.target, link.path);
+    if (links.length) {
+      const linkPaths = new Set(links.map(link => link.path));
+      for (const path of paths) {
+        let cursor = dirname(path);
+        while (cursor !== base && cursor.length > base.length) {
+          if (linkPaths.has(cursor)) throw new Error('The update ZIP writes through a symbolic link.');
+          const parent = dirname(cursor);
+          if (parent === cursor) break;
+          cursor = parent;
+        }
+      }
+      for (const link of links) {
+        await mkdir(dirname(link.path), { recursive: true, mode: 0o755 }); await symlink(link.target, link.path);
+      }
     }
     for (const link of links) if (!inside(app, await realpath(link.path))) throw new Error('The update ZIP has an invalid framework link.');
     await ownedDirectory(app); return app;

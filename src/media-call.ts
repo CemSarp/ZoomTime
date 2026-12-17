@@ -22,6 +22,7 @@ export class MediaCall {
   private operationId: string | null = null;
   private captureTimer: ReturnType<typeof setTimeout> | undefined;
   private requestTimer: ReturnType<typeof setTimeout> | undefined;
+  private statsTimer: ReturnType<typeof setInterval> | undefined;
   private value = initial();
   constructor(bridge: MediaBridge, view: MediaView) { this.bridge = bridge; this.view = view; navigator.mediaDevices.addEventListener('devicechange', () => this.checkDevices()); }
   async setSpeakerEchoReduction(enabled: boolean): Promise<void> {
@@ -43,9 +44,11 @@ export class MediaCall {
       this.stream.addTrack(microphone); acquired = null;
       const replaced = await Promise.allSettled([...this.peers.values()].map(peer => peer.replaceMicrophone(microphone))); if (!this.valid(epoch)) return;
       if (replaced.some(result => result.status === 'rejected')) {
-        const original = previous.getAudioTracks()[0]; original.enabled = !this.value.muted; this.stream.removeTrack(microphone); this.stream.addTrack(original);
+        const original = previous.getAudioTracks()[0];
+        this.stream.removeTrack(microphone);
+        if (original) { original.enabled = !this.value.muted; this.stream.addTrack(original); }
         this.retiringStream = new MediaStream([microphone]); previous = this.retiringStream;
-        const restored = await Promise.allSettled([...this.peers.values()].map(peer => peer.replaceMicrophone(original))); if (!this.valid(epoch)) return;
+        const restored = original ? await Promise.allSettled([...this.peers.values()].map(peer => peer.replaceMicrophone(original))) : []; if (!this.valid(epoch)) return;
         rollbackFailed = restored.some(result => result.status === 'rejected');
         if (rollbackFailed) this.value.error = 'Some microphone senders could not recover. Use Recover devices; your call remains open.';
         throw new Error('Speaker echo sender replacement failed.');
@@ -104,7 +107,17 @@ export class MediaCall {
       }
       peer.apply(snapshot, call.members.find(m => m.id === remoteId)!.media);
     }
-    if (!active.length) this.value.connection = 'ringing'; this.changed();
+    if (!active.length) this.value.connection = 'ringing'; this.syncStatsTimer(); this.changed();
+  }
+  private syncStatsTimer(): void {
+    if (this.peers.size > 0 && !this.statsTimer) this.statsTimer = setInterval(() => { void this.pollStatistics(); }, 500);
+    else if (this.peers.size === 0 && this.statsTimer) { clearInterval(this.statsTimer); this.statsTimer = undefined; }
+  }
+  private async pollStatistics(): Promise<void> {
+    const epoch = this.epoch, peers = [...this.peers.values()];
+    if (!peers.length) return;
+    const updated = await Promise.all(peers.map(peer => peer.pollStatistics()));
+    if (this.valid(epoch) && this.peers.size > 0 && updated.some(Boolean)) this.changed();
   }
   private constraints(camera: boolean, speakerEchoReduction = this.speakerEchoReduction): MediaStreamConstraints { return { audio: microphoneConstraints(speakerEchoReduction), video: camera ? videoConstraints(this.quality) : false }; }
   async setQuality(quality: VideoQuality): Promise<void> {
@@ -150,7 +163,8 @@ export class MediaCall {
     } finally { if (this.valid(epoch)) { clearTimeout(this.captureTimer); this.captureTimer = undefined; } }
   }
   private attachPreview(): void {
-    this.view.local.muted = true; this.view.local.srcObject = this.stream; void this.view.local.play().catch(() => {});
+    this.view.local.muted = true;
+    if (this.view.local.srcObject !== this.stream) { this.view.local.srcObject = this.stream; void this.view.local.play().catch(() => {}); }
     for (const track of this.stream?.getTracks() ?? []) track.onended = () => this.checkDevices();
   }
   private checkDevices(): void {
@@ -158,7 +172,12 @@ export class MediaCall {
       this.value.cameraOn = this.stream.getVideoTracks().some(t => t.readyState === 'live'); this.mediaStatus(); this.value.error = 'A camera or microphone disconnected. Use Recover devices to acquire the current macOS defaults.'; this.changed();
     }
   }
-  async handleSignal(message: ServerMessage): Promise<void> { if (message.type === 'description' || message.type === 'ice') await [...this.peers.values()].find(p => p.pairId === message.pairId)?.handleSignal(message); }
+  async handleSignal(message: ServerMessage): Promise<void> {
+    if (message.type !== 'description' && message.type !== 'ice') return;
+    const direct = this.peers.get(message.fromId);
+    const peer = direct?.pairId === message.pairId ? direct : [...this.peers.values()].find(p => p.pairId === message.pairId);
+    await peer?.handleSignal(message);
+  }
   toggleMute(): void {
     if (!this.stream) return; this.value.muted = !this.value.muted;
     for (const track of this.stream.getAudioTracks()) track.enabled = !this.value.muted; this.mediaStatus(); this.changed();
@@ -207,7 +226,7 @@ export class MediaCall {
     this.stop(reason);
   }
   stop(reason = ''): void {
-    this.epoch++; clearTimeout(this.captureTimer); clearTimeout(this.requestTimer); this.captureTimer = undefined; this.requestTimer = undefined;
+    this.epoch++; clearTimeout(this.captureTimer); clearTimeout(this.requestTimer); clearInterval(this.statsTimer); this.captureTimer = undefined; this.requestTimer = undefined; this.statsTimer = undefined;
     for (const [id, peer] of this.peers) { peer.close(); this.view.removeRemote(id); } this.peers.clear();
     this.retiringStream?.getTracks().forEach(t => t.stop()); this.retiringStream = null;
     this.stream?.getTracks().forEach(t => t.stop()); this.stream = null; this.wantedCamera = false; this.operationId = null; this.view.local.srcObject = null;

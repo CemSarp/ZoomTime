@@ -159,3 +159,27 @@ test('leaving during a queued sender replacement immediately releases old and ne
   assert.ok(s.captured.every(track=>track.readyState==='ended'),'Both captures belong to the cancelled session, including tracks awaiting replacement');
   release();await replacing;
 });
+test('enabling remote camera after being off for over five seconds does not falsely trigger stale video or outage', async context => {
+  context.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'] });
+  const s = await setup(context, 2), peer = FakePeer.instances[0];
+  const off = structuredClone(s.state);
+  off.call!.members.find(m => m.id === id(2))!.media.video = false;
+  s.media.handleState(off); await drain();
+  peer.connectionState = 'connected'; peer.onconnectionstatechange!();
+  context.mock.timers.tick(10_000); await drain();
+  assert.equal(s.media.state.peers[id(2)].stale, false);
+  const on = structuredClone(off);
+  on.call!.members.find(m => m.id === id(2))!.media.video = true;
+  s.media.handleState(on); await drain();
+  context.mock.timers.tick(500); await drain();
+  assert.equal(s.media.state.peers[id(2)].stale, false);
+  assert.equal(s.signals.filter(m => m.type === 'recover').length, 0);
+});
+test('connected acknowledgement is sent once per generation while waiting on the remote peer', async context => {
+  context.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'] });
+  const s = await setup(context, 2), peer = FakePeer.instances[0], pair = s.state.call!.pairs[0];
+  await s.media.handleSignal({ v: 2, type: 'description', callId: s.state.call!.id, pairId: pair.id, generation: 1, fromId: id(2), description: { type: 'answer', sdp: 'v=0' } });
+  peer.connectionState = 'connected'; peer.onconnectionstatechange!();
+  for (let i = 0; i < 6; i++) { context.mock.timers.tick(500); await drain(); }
+  assert.equal(s.signals.filter(m => m.type === 'connected').length, 1);
+});

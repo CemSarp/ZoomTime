@@ -338,6 +338,7 @@ No chat · no partner screen transmission or movie streaming · no playback sync
 | 🧪 | [Verification](docs/VERIFICATION.md) | Automated and packaged test evidence |
 | 📝 | [Release notes v0.5.0](docs/releases/v0.5.0.md) | What's in the current prerelease |
 | 🤝 | [Handoff](HANDOFF.md) | Current project status for maintainers |
+| 🤖 | [Agent handoff](docs/AGENT_HANDOFF.md) | Cross-agent orientation and open hostname and audio investigations |
 
 ### 🔗 References
 

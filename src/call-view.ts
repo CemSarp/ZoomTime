@@ -78,24 +78,40 @@ export class GroupVideoView {
     }
   }
   render(members: Member[], call: CallSnapshot | null, state: MediaState): void {
+    const setText = (node: Element, text: string) => { if (node.textContent !== text) node.textContent = text; };
+    const setAttr = (node: Element, name: string, value: string) => { if (node.getAttribute?.(name) !== value) node.setAttribute(name, value); };
     const levels: Record<string, MediaPeerState> = {};
+    const names = new Map<string, string>();
+    for (const member of members) names.set(member.id, member.name);
     for (const [id, tile] of this.tiles) {
-      const member = members.find(m => m.id === id), membership = call?.members.find(m => m.id === id), peer = state.peers[id];
-      const name = member?.name ?? 'Participant'; tile.volumeRow.children[0].textContent = name; tile.volumeInput.setAttribute('aria-label', `${name} volume`); tile.name.textContent = `${name}${membership?.media.audio ? '' : ' · muted'}`;
-      tile.video.setAttribute('aria-label', `${name} video`); tile.pin.setAttribute('aria-label', this.pinned === id ? 'Return to the grid' : `Pin ${name}`);
-      const visible = peer?.connection === 'connected' && !peer.stale && membership?.media.video && tile.video.readyState >= 2;
-      tile.root.dataset.live = String(!!visible); tile.status.hidden = !!visible;
-      tile.status.textContent = peer?.connection === 'failed' ? 'Connection failed' : peer?.stale ? 'Video interrupted' : peer?.connection !== 'connected' ? 'Connecting…' : !membership?.media.video ? 'Camera off' : 'Waiting for video…';
+      const membership = call?.members.find(m => m.id === id), peer = state.peers[id];
+      const name = names.get(id) ?? 'Participant';
+      setText(tile.volumeRow.children[0], name);
+      setAttr(tile.volumeInput, 'aria-label', `${name} volume`);
+      setText(tile.name, `${name}${membership?.media.audio ? '' : ' · muted'}`);
+      setAttr(tile.video, 'aria-label', `${name} video`);
+      setAttr(tile.pin, 'aria-label', this.pinned === id ? 'Return to the grid' : `Pin ${name}`);
+      const visible = !!(peer?.connection === 'connected' && !peer.stale && membership?.media.video && tile.video.readyState >= 2);
+      const liveStr = String(visible);
+      if (tile.root.dataset.live !== liveStr) tile.root.dataset.live = liveStr;
+      if (tile.status.hidden !== visible) tile.status.hidden = visible;
+      setText(tile.status, peer?.connection === 'failed' ? 'Connection failed' : peer?.stale ? 'Video interrupted' : peer?.connection !== 'connected' ? 'Connecting…' : !membership?.media.video ? 'Camera off' : 'Waiting for video…');
       if (peer && membership?.status === 'joined' && membership.media.audio) levels[id] = peer;
     }
     const active = this.speaker.sample(levels, Date.now());
-    for (const [id, tile] of this.tiles) { tile.root.dataset.speaking = String(id === active); tile.root.setAttribute('aria-label', `${members.find(m => m.id === id)?.name ?? 'Participant'}${id === active ? ' speaking' : ''}`); }
-    const key = JSON.stringify([...this.tiles.keys()].map(id => [id, members.find(m => m.id === id)?.name]));
+    let key = '';
+    for (const [id, tile] of this.tiles) {
+      const speaking = id === active, speakingStr = String(speaking), name = names.get(id);
+      if (tile.root.dataset.speaking !== speakingStr) tile.root.dataset.speaking = speakingStr;
+      setAttr(tile.root, 'aria-label', `${name ?? 'Participant'}${speaking ? ' speaking' : ''}`);
+      key += `${id}\0${name ?? ''}\n`;
+    }
     if (key !== this.optionKey) {
       this.optionKey = key; const all = document.createElement('option'); all.value = ''; all.textContent = 'Show everyone';
-      const options = [...this.tiles.keys()].map(id => { const option = document.createElement('option'); option.value = id; option.textContent = `Pin ${members.find(m => m.id === id)?.name ?? 'participant'}`; return option; });
+      const options = [...this.tiles.keys()].map(id => { const option = document.createElement('option'); option.value = id; option.textContent = `Pin ${names.get(id) ?? 'participant'}`; return option; });
       this.select.replaceChildren(all, ...options); this.select.value = this.pinned ?? '';
     }
-    this.select.disabled = this.tiles.size < 2;
+    const shouldDisable = this.tiles.size < 2;
+    if (this.select.disabled !== shouldDisable) this.select.disabled = shouldDisable;
   }
 }

@@ -111,3 +111,20 @@ test('revoking the original guest inviter preserves parseable snapshots and heal
   assert.equal(s.call().pairs.find(p=>p.id===retained.id)?.phase,'connected');
   s.accept(5,2);assert.equal(s.call().pairs.length,6,'A still-current invitation remains usable after its inviter leaves');
 });
+test('nextDeadline is null when idle or connected and returns earliest active deadline without idle disconnect timers', () => {
+  const s = setup(2);
+  assert.equal(s.c.nextDeadline(), null);
+  s.c.detach(id(2), 100);
+  assert.equal(s.c.nextDeadline(), null, 'Idle disconnect must not arm a 30s recovery timer');
+  s.c.attach(id(2), m => s.inbox.get(id(2))!.push(m), 200);
+  s.request(1, [2], 300);
+  assert.equal(s.c.nextDeadline(), 60_300);
+  s.accept(2, 400);
+  assert.equal(s.c.nextDeadline(), 30_400);
+  s.negotiate(s.call().pairs[0].id, 500);
+  assert.equal(s.c.nextDeadline(), null, 'Steady connected call has no pending coordinator deadline');
+  s.c.detach(id(2), 600);
+  assert.equal(s.c.nextDeadline(), 30_600);
+  s.c.end('hangup');
+  assert.equal(s.c.nextDeadline(), null);
+});

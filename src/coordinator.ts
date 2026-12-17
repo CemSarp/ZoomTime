@@ -10,8 +10,17 @@ export class Coordinator {
   private negotiations = new Map<string, Negotiation>();
   private disconnected = new Map<string, number>();
   private hadTwo = false;
-  constructor(groupId: string, hostId: string, members: Pick<Member, 'id' | 'name'>[]) {
-    this.groupId = groupId; this.hostId = hostId; this.members = members.map(({ id, name }) => ({ id, name }));
+  private onSchedule?: () => void;
+  constructor(groupId: string, hostId: string, members: Pick<Member, 'id' | 'name'>[], onSchedule?: () => void) {
+    this.groupId = groupId; this.hostId = hostId; this.members = members.map(({ id, name }) => ({ id, name })); this.onSchedule = onSchedule;
+  }
+  nextDeadline(): number | null {
+    let earliest: number | null = null;
+    const consider = (at: number | null) => { if (at !== null && (earliest === null || at < earliest)) earliest = at; };
+    for (const deadline of this.disconnected.values()) consider(deadline);
+    for (const member of this.call?.members ?? []) if (member.status === 'invited') consider(member.expiresAt);
+    for (const state of this.negotiations.values()) consider(state.deadline);
+    return earliest;
   }
   get snapshot(): CallSnapshot | null { return this.call ? structuredClone(this.call) : null; }
   isOnline(id: string): boolean { return this.peers.has(id); }
@@ -23,7 +32,7 @@ export class Coordinator {
   }
   detach(id: string, now: number): void {
     if (!this.peers.delete(id)) return;
-    this.disconnected.set(id, now + 30_000);
+    if (this.call) this.disconnected.set(id, now + 30_000);
     for (const p of this.call?.pairs ?? []) if (p.a === id || p.b === id) {
       if (p.phase !== 'failed') p.phase = 'reconnecting';
       this.negotiations.get(p.id)?.connected.delete(id);
@@ -39,12 +48,14 @@ export class Coordinator {
   }
   private send(id: string, message: ServerMessage): void { this.peers.get(id)?.(message); }
   private publish(): void {
+    const members = this.members.map(m => ({ ...m, online: this.isOnline(m.id) }));
     for (const id of this.peers.keys()) {
       const own = this.call?.members.find(m => m.id === id);
       const involved = own?.status === 'joined' || own?.status === 'invited';
       this.send(id, { v: 2, type: 'state', groupId: this.groupId, hostId: this.hostId, selfId: id,
-        members: this.members.map(m => ({ ...m, online: this.isOnline(m.id) })), busy: !!this.call, call: involved ? this.snapshot : null });
+        members: members.map(m => ({ ...m })), busy: !!this.call, call: involved ? this.snapshot : null });
     }
+    this.onSchedule?.();
   }
   private error(id: string, code = 'invalid-state', message = 'That action is no longer available.'): void { this.send(id, { v: 2, type: 'error', code, message }); }
   private targetsValid(id: string, targets: string[]): boolean {
@@ -76,12 +87,13 @@ export class Coordinator {
     this.send(id, { v: 2, type: 'ended', callId: call.id, reason });
     for (const p of call.pairs) if (p.a === id || p.b === id) this.negotiations.delete(p.id);
     call.pairs = call.pairs.filter(p => p.a !== id && p.b !== id);
-    this.finishIfEmpty(reason);
+    this.finishIfEmpty(reason, false);
   }
-  private finishIfEmpty(reason: EndReason): void {
-    const call = this.call; if (!call) return;
+  private finishIfEmpty(reason: EndReason, broadcast = true): boolean {
+    const call = this.call; if (!call) return false;
     const joined = call.members.filter(m => m.status === 'joined').length;
-    if (this.hadTwo ? joined < 2 : joined === 0 || !call.members.some(m => m.status === 'invited')) this.end(reason);
+    if (this.hadTwo ? joined < 2 : joined === 0 || !call.members.some(m => m.status === 'invited')) { this.end(reason, broadcast); return true; }
+    return false;
   }
   receive(id: string, value: ClientMessage, now: number): void {
     if (!this.isOnline(id)) return;
@@ -108,7 +120,7 @@ export class Coordinator {
     if (message.type === 'accept' || message.type === 'reject') {
       if (own?.status !== 'invited' || own.invitationId !== message.invitationId) { this.error(id, 'stale-invitation', 'This invitation has expired. Ask for a fresh invitation.'); return; }
       if (message.type === 'accept') this.join(id, message.operationId, now);
-      else { own.status = 'declined'; own.expiresAt = null; this.finishIfEmpty('rejected'); }
+      else { own.status = 'declined'; own.expiresAt = null; this.finishIfEmpty('rejected', false); }
       this.publish(); return;
     }
     if (own?.status !== 'joined') { this.error(id); return; }
@@ -133,7 +145,7 @@ export class Coordinator {
       }
       pair.phase = 'reconnecting'; state.deadline ??= now + 30_000; this.publish(); return;
     }
-    if (message.type === 'failed') { pair.phase = 'failed'; state.deadline = null; this.finishFailed(); this.publish(); return; }
+    if (message.type === 'failed') { pair.phase = 'failed'; state.deadline = null; this.finishFailed(false); this.publish(); return; }
     if (pair.phase === 'failed') { this.error(id); return; }
     if (message.type === 'connected') {
       if (!state.answered || state.connected.has(id)) return;
@@ -148,30 +160,34 @@ export class Coordinator {
     }
     if (message.type === 'description' || message.type === 'ice') this.send(other, { ...message, fromId: id });
   }
-  private finishFailed(): void {
-    if (this.call?.pairs.length && this.call.pairs.every(p => p.phase === 'failed') && !this.call.members.some(m => m.status === 'invited')) this.end('connect-timeout');
+  private finishFailed(broadcast = true): boolean {
+    if (this.call?.pairs.length && this.call.pairs.every(p => p.phase === 'failed') && !this.call.members.some(m => m.status === 'invited')) { this.end('connect-timeout', broadcast); return true; }
+    return false;
   }
   tick(now: number): void {
     let changed = false;
     for (const [id, deadline] of this.disconnected) if (now >= deadline) {
       this.disconnected.delete(id);
-      if (id === this.hostId) this.end('recovery-timeout'); else this.leave(id, 'peer-left'); changed = true;
+      const hadCall = this.call !== null;
+      if (id === this.hostId) this.end('recovery-timeout', false); else this.leave(id, 'peer-left');
+      if (hadCall) changed = true;
     }
     for (const member of this.call?.members ?? []) if (member.status === 'invited' && member.expiresAt !== null && now >= member.expiresAt) {
       member.status = 'expired'; member.expiresAt = null; changed = true;
       this.send(member.id, { v: 2, type: 'ended', callId: this.call!.id, reason: 'ring-timeout' });
     }
-    this.finishIfEmpty('ring-timeout');
+    if (this.finishIfEmpty('ring-timeout', false)) changed = true;
     for (const pair of this.call?.pairs ?? []) {
       const state = this.negotiations.get(pair.id)!;
       if (state.deadline !== null && now >= state.deadline) { pair.phase = 'failed'; state.deadline = null; changed = true; }
     }
-    this.finishFailed(); if (changed) this.publish();
+    if (this.finishFailed(false)) changed = true;
+    if (changed) this.publish(); else this.onSchedule?.();
   }
-  end(reason: EndReason): void {
+  end(reason: EndReason, broadcast = true): void {
     const call = this.call; if (!call) return;
-    this.call = null; this.negotiations.clear(); this.hadTwo = false;
+    this.call = null; this.negotiations.clear(); this.disconnected.clear(); this.hadTwo = false;
     for (const m of call.members) if (m.status === 'joined' || m.status === 'invited') this.send(m.id, { v: 2, type: 'ended', callId: call.id, reason });
-    this.publish();
+    if (broadcast) this.publish(); else this.onSchedule?.();
   }
 }

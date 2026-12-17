@@ -36,27 +36,39 @@ final class LocalFileTransport: Transport {
         guard headerLength == 4 else { throw CaptureFailure("Unsupported H.264 NAL length") }
         let attachments = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: false) as? [[CFString: Any]]
         let keyframe = !(attachments?.first?[kCMSampleAttachmentKey_NotSync] as? Bool ?? false)
+        let length = CMBlockBufferGetDataLength(block)
         var packet = Data()
+        packet.reserveCapacity(length + (keyframe ? 128 : 32))
+        let startCode: [UInt8] = [0, 0, 0, 1]
         if keyframe {
             for index in 0..<count {
                 var pointer: UnsafePointer<UInt8>?, size = 0
                 try check(CMVideoFormatDescriptionGetH264ParameterSetAtIndex(format, parameterSetIndex: index, parameterSetPointerOut: &pointer,
                     parameterSetSizeOut: &size, parameterSetCountOut: nil, nalUnitHeaderLengthOut: nil), "H.264 parameter set")
-                packet.append(contentsOf: [0, 0, 0, 1]); packet.append(pointer!, count: size)
+                guard let pointer else { throw CaptureFailure("Missing H.264 parameter set") }
+                packet.append(contentsOf: startCode); packet.append(pointer, count: size)
             }
         }
-        let length = CMBlockBufferGetDataLength(block)
-        var data = Data(count: length)
-        try data.withUnsafeMutableBytes { bytes in
-            try check(CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: length, destination: bytes.baseAddress!), "H.264 bytes")
+        func appendNALs(_ base: UnsafePointer<UInt8>, _ total: Int) throws {
+            var offset = 0
+            while offset < total {
+                guard offset + 4 <= total else { throw CaptureFailure("Truncated NAL length") }
+                let size = (Int(base[offset]) << 24) | (Int(base[offset + 1]) << 16) | (Int(base[offset + 2]) << 8) | Int(base[offset + 3])
+                offset += 4
+                guard size > 0, size <= total - offset else { throw CaptureFailure("Invalid NAL size") }
+                packet.append(contentsOf: startCode); packet.append(base + offset, count: size); offset += size
+            }
         }
-        var offset = 0
-        while offset < length {
-            guard offset + 4 <= length else { throw CaptureFailure("Truncated NAL length") }
-            let size = data[offset..<offset + 4].reduce(0) { ($0 << 8) | Int($1) }
-            offset += 4
-            guard size > 0, size <= length - offset else { throw CaptureFailure("Invalid NAL size") }
-            packet.append(contentsOf: [0, 0, 0, 1]); packet.append(data[offset..<offset + size]); offset += size
+        var lengthAtOffset = 0, dataPointer: UnsafeMutablePointer<CChar>?
+        if CMBlockBufferGetDataPointer(block, atOffset: 0, lengthAtOffsetOut: &lengthAtOffset, totalLengthOut: nil, dataPointerOut: &dataPointer) == kCMBlockBufferNoErr,
+           lengthAtOffset == length, let dataPointer {
+            try dataPointer.withMemoryRebound(to: UInt8.self, capacity: length) { try appendNALs($0, length) }
+        } else {
+            var data = Data(count: length)
+            try data.withUnsafeMutableBytes { bytes in
+                try check(CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: length, destination: bytes.baseAddress!), "H.264 bytes")
+            }
+            try data.withUnsafeBytes { try appendNALs($0.bindMemory(to: UInt8.self).baseAddress!, length) }
         }
         try handle.write(contentsOf: packet)
     }
@@ -69,11 +81,13 @@ final class CompositeFrameRenderer {
     let context: CIContext
     let bounds: CGRect
     private let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
+    private let background: CIImage
     private var pool: CVPixelBufferPool?
     init(width: Int, height: Int) throws {
         guard let device = MTLCreateSystemDefaultDevice() else { throw CaptureFailure("Metal unavailable") }
         context = CIContext(mtlDevice: device, options: [.cacheIntermediates: false, .workingColorSpace: CGColorSpace(name: CGColorSpace.sRGB)!])
         bounds = CGRect(x: 0, y: 0, width: width, height: height)
+        background = CIImage(color: .black).cropped(to: bounds)
         try check(CVPixelBufferPoolCreate(nil, [kCVPixelBufferPoolMinimumBufferCountKey: 3] as CFDictionary,
             [kCVPixelBufferWidthKey: width, kCVPixelBufferHeightKey: height, kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_32BGRA,
              kCVPixelBufferMetalCompatibilityKey: true, kCVPixelBufferIOSurfacePropertiesKey: [:]] as CFDictionary, &pool), "Pixel pool")
@@ -82,7 +96,7 @@ final class CompositeFrameRenderer {
         guard (1...4).contains(layers.count) else { throw CaptureFailure("Select one to four layers") }
         var buffer: CVPixelBuffer?
         try check(CVPixelBufferPoolCreatePixelBufferWithAuxAttributes(nil, pool!, [kCVPixelBufferPoolAllocationThresholdKey: 6] as CFDictionary, &buffer), "Pixel buffer")
-        var image = CIImage(color: .black).cropped(to: bounds)
+        var image = background
         let columns = layers.count == 1 ? 1 : 2, rows = layers.count > 2 ? 2 : 1
         let w = bounds.width / CGFloat(columns), h = bounds.height / CGFloat(rows)
         for (index, layer) in layers.enumerated() {
@@ -90,9 +104,8 @@ final class CompositeFrameRenderer {
             let scale = min(w / layer.extent.width, h / layer.extent.height)
             let x = CGFloat(index % columns) * w + (w - layer.extent.width * scale) / 2
             let y = bounds.height - CGFloat(index / columns + 1) * h + (h - layer.extent.height * scale) / 2
-            let tile = layer.transformed(by: CGAffineTransform(translationX: -layer.extent.minX, y: -layer.extent.minY))
-                .transformed(by: CGAffineTransform(scaleX: scale, y: scale)).transformed(by: CGAffineTransform(translationX: x, y: y))
-            image = tile.composited(over: image)
+            let transform = CGAffineTransform(a: scale, b: 0, c: 0, d: scale, tx: x - layer.extent.minX * scale, ty: y - layer.extent.minY * scale)
+            image = layer.transformed(by: transform).composited(over: image)
         }
         CVBufferSetAttachment(buffer!, kCVImageBufferColorPrimariesKey, kCVImageBufferColorPrimaries_ITU_R_709_2, .shouldPropagate)
         CVBufferSetAttachment(buffer!, kCVImageBufferTransferFunctionKey, kCVImageBufferTransferFunction_sRGB, .shouldPropagate)
@@ -101,7 +114,9 @@ final class CompositeFrameRenderer {
     }
     func writePNG(_ buffer: CVPixelBuffer, path: String) throws {
         // Exclusive creation preserves previous captures, even when a path is reused accidentally.
-        let data = context.pngRepresentation(of: CIImage(cvPixelBuffer: buffer), format: .BGRA8, colorSpace: colorSpace)!
+        guard let data = context.pngRepresentation(of: CIImage(cvPixelBuffer: buffer), format: .BGRA8, colorSpace: colorSpace) else {
+            throw CaptureFailure("Encode PNG failed")
+        }
         let fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, S_IRUSR | S_IWUSR)
         guard fd >= 0 else { throw CaptureFailure("Create PNG: errno \(errno)") }
         let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)

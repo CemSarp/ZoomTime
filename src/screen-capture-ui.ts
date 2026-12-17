@@ -1,12 +1,19 @@
 import type { CaptureSources, ScreenCaptureState } from './screen-capture.ts';
 
 export function setupScreenCapture(): void {
-  const get = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
+  const cache = new Map<string, HTMLElement>();
+  const get = <T extends HTMLElement>(id: string) => { let node = cache.get(id); if (!node) { node = document.getElementById(id)!; cache.set(id, node); } return node as T; };
   const mode = get<HTMLSelectElement>('screen-kind'), choices = get<HTMLSelectElement>('screen-sources');
   const start = get<HTMLButtonElement>('screen-start'), stop = get<HTMLButtonElement>('screen-stop');
+  const stats = get('screen-statistics'), statsDetails = stats.closest('details');
   let sources: CaptureSources = { displays: [], windows: [] };
   let state: ScreenCaptureState = { active: false, busy: false, canReveal: false, message: '' };
   let discovering = false;
+  function renderStats(): void {
+    if (statsDetails && !statsDetails.open) return;
+    const text = state.statistics ? JSON.stringify(state.statistics, null, 2) : '';
+    if (stats.textContent !== text) stats.textContent = text;
+  }
   function render(): void {
     start.disabled = state.busy || discovering || choices.selectedOptions.length === 0;
     stop.disabled = !state.active && !state.busy;
@@ -15,8 +22,9 @@ export function setupScreenCapture(): void {
     get<HTMLButtonElement>('screen-refresh').disabled = state.busy || discovering;
     get<HTMLButtonElement>('screen-reveal').hidden = !state.canReveal;
     if (get('screen-status').textContent !== state.message) get('screen-status').textContent = state.message;
-    get('screen-statistics').textContent = state.statistics ? JSON.stringify(state.statistics, null, 2) : '';
+    renderStats();
   }
+  statsDetails?.addEventListener('toggle', renderStats);
   function populate(): void {
     choices.replaceChildren(); choices.multiple = mode.value === 'window'; choices.size = choices.multiple ? 4 : 1;
     const options = mode.value === 'window' ? sources.windows.map(w => ({ id: w.id, label: `${w.application} — ${w.title}` })) :
@@ -41,8 +49,8 @@ export function setupScreenCapture(): void {
   start.addEventListener('click', () => { void run(() => window.zoomtime.startScreenCapture({ kind: mode.value as 'display' | 'window', ids: Array.from(choices.selectedOptions, option => Number(option.value)) })); });
   stop.addEventListener('click', () => { void run(() => window.zoomtime.stopScreenCapture()); });
   get('screen-reveal').addEventListener('click', () => { void run(() => window.zoomtime.revealScreenCapture()); });
-  get<HTMLDialogElement>('settings').addEventListener('close', () => { void run(() => window.zoomtime.stopScreenCapture()); });
-  window.addEventListener('beforeunload', () => { void window.zoomtime.stopScreenCapture(); });
+  get<HTMLDialogElement>('settings').addEventListener('close', () => { if (state.active || state.busy || discovering) void run(() => window.zoomtime.stopScreenCapture()); });
+  window.addEventListener('beforeunload', () => { if (state.active || state.busy || discovering) void window.zoomtime.stopScreenCapture(); });
   window.zoomtime.onScreenCaptureState(next => { state = next; render(); });
   void run(async () => { state = await window.zoomtime.getScreenCaptureState(); render(); });
   render();

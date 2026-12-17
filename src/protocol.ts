@@ -42,9 +42,14 @@ export const object = (value: unknown): value is Record<string, unknown> => valu
 export const keys = (value: Record<string, unknown>, required: string[], optional: string[] = []): boolean => required.every(key => Object.hasOwn(value, key)) && Object.keys(value).every(key => required.includes(key) || optional.includes(key));
 export const validName = (value: unknown): value is string => typeof value === 'string' && value === value.trim().normalize('NFC') && value.length > 0 && value.length <= 40 && !/[\p{Cc}\p{Bidi_Control}]/u.test(value);
 export const targetIds = (value: unknown): value is string[] => Array.isArray(value) && value.length > 0 && value.length < MAX_MEMBERS && value.every(identifier) && new Set(value).size === value.length;
+const textEncoder = new TextEncoder();
 const generation = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) > 0;
-function bounded(value: unknown): value is Record<string, unknown> {
-  try { return object(value) && new TextEncoder().encode(JSON.stringify(value)).length <= MAX_MESSAGE_BYTES; } catch { return false; }
+function serializeBounded(value: unknown): string | null {
+  try {
+    if (!object(value)) return null;
+    const wire = JSON.stringify(value);
+    return textEncoder.encode(wire).length <= MAX_MESSAGE_BYTES ? wire : null;
+  } catch { return null; }
 }
 export function approvedEndpoint(value: unknown): string | null {
   if (typeof value !== 'string' || value.length > 512) return null;
@@ -68,8 +73,8 @@ function candidate(value: unknown): boolean {
     (value.sdpMLineIndex === undefined || value.sdpMLineIndex === null || (Number.isSafeInteger(value.sdpMLineIndex) && (value.sdpMLineIndex as number) >= 0 && (value.sdpMLineIndex as number) < 256)) &&
     (value.usernameFragment === undefined || value.usernameFragment === null || (typeof value.usernameFragment === 'string' && value.usernameFragment.length <= 256)));
 }
-export function parseClientMessage(value: unknown): ClientMessage | null {
-  if (!bounded(value) || value.v !== 2) return null;
+function validateClientMessage(value: Record<string, unknown>): ClientMessage | null {
+  if (value.v !== 2) return null;
   const base = ['v', 'type'];
   const valid = (fields: string[], condition = true) => keys(value, [...base, ...fields]) && condition ? value as unknown as ClientMessage : null;
   if (value.type === 'sync') return valid([]);
@@ -87,6 +92,13 @@ export function parseClientMessage(value: unknown): ClientMessage | null {
   if (value.type === 'description') return valid([...pair, 'description'], object(value.description) && keys(value.description, ['type', 'sdp']) &&
     (value.description.type === 'offer' || value.description.type === 'answer') && typeof value.description.sdp === 'string' && value.description.sdp.length > 0 && value.description.sdp.length <= 60_000);
   return null;
+}
+export function parseClientMessage(value: unknown): ClientMessage | null {
+  return serializeBounded(value) !== null ? validateClientMessage(value as Record<string, unknown>) : null;
+}
+export function encodeClientMessage(value: unknown): string | null {
+  const wire = serializeBounded(value);
+  return wire !== null && validateClientMessage(value as Record<string, unknown>) ? wire : null;
 }
 // Caller and inviter IDs are historical; revocation removes directory access, not call history.
 export function validCall(value: unknown, directory: Member[]): value is CallSnapshot {
@@ -111,19 +123,21 @@ export function validCall(value: unknown, directory: Member[]): value is CallSna
   return true;
 }
 export function parseServerMessage(value: unknown): ServerMessage | null {
-  if (!bounded(value) || value.v !== 2) return null;
-  if (value.type === 'description' || value.type === 'ice') {
-    const { fromId, ...signal } = value;
-    return identifier(fromId) && parseClientMessage(signal) ? value as unknown as ServerMessage : null;
+  if (serializeBounded(value) === null) return null;
+  const record = value as Record<string, unknown>;
+  if (record.v !== 2) return null;
+  if (record.type === 'description' || record.type === 'ice') {
+    const { fromId, ...signal } = record;
+    return identifier(fromId) && validateClientMessage(signal) ? record as unknown as ServerMessage : null;
   }
-  if (value.type === 'error') return keys(value, ['v', 'type', 'code', 'message']) && typeof value.code === 'string' && value.code.length <= 64 && typeof value.message === 'string' && value.message.length <= 240 ? value as unknown as ServerMessage : null;
-  if (value.type === 'ended') return keys(value, ['v', 'type', 'callId', 'reason']) && identifier(value.callId) && ['hangup', 'cancelled', 'rejected', 'ring-timeout', 'connect-timeout', 'recovery-timeout', 'peer-left', 'pairing-reset', 'sleep', 'failed'].includes(String(value.reason)) ? value as unknown as ServerMessage : null;
-  if (value.type !== 'state' || !keys(value, ['v', 'type', 'groupId', 'hostId', 'selfId', 'members', 'busy', 'call']) || !identifier(value.groupId) || !identifier(value.hostId) || !identifier(value.selfId) || typeof value.busy !== 'boolean' || !Array.isArray(value.members) || value.members.length < 1 || value.members.length > MAX_MEMBERS) return null;
+  if (record.type === 'error') return keys(record, ['v', 'type', 'code', 'message']) && typeof record.code === 'string' && record.code.length <= 64 && typeof record.message === 'string' && record.message.length <= 240 ? record as unknown as ServerMessage : null;
+  if (record.type === 'ended') return keys(record, ['v', 'type', 'callId', 'reason']) && identifier(record.callId) && ['hangup', 'cancelled', 'rejected', 'ring-timeout', 'connect-timeout', 'recovery-timeout', 'peer-left', 'pairing-reset', 'sleep', 'failed'].includes(String(record.reason)) ? record as unknown as ServerMessage : null;
+  if (record.type !== 'state' || !keys(record, ['v', 'type', 'groupId', 'hostId', 'selfId', 'members', 'busy', 'call']) || !identifier(record.groupId) || !identifier(record.hostId) || !identifier(record.selfId) || typeof record.busy !== 'boolean' || !Array.isArray(record.members) || record.members.length < 1 || record.members.length > MAX_MEMBERS) return null;
   const ids = new Set(), names = new Set();
-  for (const member of value.members) {
+  for (const member of record.members) {
     if (!object(member) || !keys(member, ['id', 'name', 'online']) || !identifier(member.id) || !validName(member.name) || typeof member.online !== 'boolean' || ids.has(member.id) || names.has(member.name.toLowerCase())) return null;
     ids.add(member.id); names.add(member.name.toLowerCase());
   }
-  if (!ids.has(value.hostId) || !ids.has(value.selfId) || value.call !== null && (!value.busy || !validCall(value.call, value.members as Member[]) || !value.call.members.some(m => m.id === value.selfId && (m.status === 'invited' || m.status === 'joined')))) return null;
-  return value as unknown as ServerMessage;
+  if (!ids.has(record.hostId) || !ids.has(record.selfId) || record.call !== null && (!record.busy || !validCall(record.call, record.members as Member[]) || !record.call.members.some(m => m.id === record.selfId && (m.status === 'invited' || m.status === 'joined')))) return null;
+  return record as unknown as ServerMessage;
 }

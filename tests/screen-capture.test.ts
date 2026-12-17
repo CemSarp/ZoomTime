@@ -171,3 +171,14 @@ test('permission recovery opens settings only on explicit action and starts no c
   assert.match(service.state.message, /reopen/i);
   await assert.rejects(stat(join(root, 'captures')), { code: 'ENOENT' });
 });
+test('missing capture helper binary clears inUse instead of stranding state, and idle stop is silent', async () => {
+  const { root } = await fixture();
+  let updates = 0;
+  const service = new ScreenCapture(join(root, 'does-not-exist'), join(root, 'captures'), () => { updates += 1; });
+  await service.stop();
+  assert.equal(updates, 0);
+  await service.start({ kind: 'display', ids: [1] });
+  await until(() => !service.inUse && /could not start/i.test(service.state.message));
+  assert.equal(service.state.active, false);
+  assert.equal(service.state.busy, false);
+});

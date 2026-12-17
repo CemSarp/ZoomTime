@@ -1,5 +1,5 @@
 import WebSocket from 'ws';
-import { MAX_MESSAGE_BYTES, parseClientMessage, parseServerMessage, type ClientMessage, type ServerMessage } from './protocol.ts';
+import { encodeClientMessage, MAX_MESSAGE_BYTES, parseServerMessage, type ClientMessage, type ServerMessage } from './protocol.ts';
 import type { NetworkStatus } from './calling-state.ts';
 export type { NetworkStatus } from './calling-state.ts';
 export class SignalingClient {
@@ -8,6 +8,9 @@ export class SignalingClient {
   private heartbeat: ReturnType<typeof setInterval> | undefined;
   private stopped = true;
   private fatal = false;
+  private attempts = 0;
+  private fastReconnect = false;
+  private lastState: NetworkStatus['state'] | null = null;
   private endpoint: string;
   private token: string;
   private message: (message: ServerMessage) => void;
@@ -15,15 +18,18 @@ export class SignalingClient {
   constructor(endpoint: string, token: string, message: (message: ServerMessage) => void, status: (status: NetworkStatus) => void) {
     this.endpoint = endpoint; this.token = token; this.message = message; this.status = status;
   }
-  start(): void { if (!this.stopped) return; this.stopped = false; this.fatal = false; this.connect(); }
+  private emitStatus(next: NetworkStatus): void { this.lastState = next.state; this.status(next); }
+  setFastReconnect(enabled: boolean): void { this.fastReconnect = enabled; if (enabled) this.attempts = 0; }
+  start(): void { if (!this.stopped) return; this.stopped = false; this.fatal = false; this.attempts = 0; this.connect(); }
   private connect(): void {
     if (this.stopped || this.fatal) return;
-    this.status({ state: 'connecting', message: 'Connecting to your private host…' });
+    this.emitStatus({ state: 'connecting', message: 'Connecting to your private host…' });
     const socket = new WebSocket(this.endpoint, { headers: { Authorization: `Bearer ${this.token}`, 'X-ZoomTime-Protocol': '2' }, perMessageDeflate: false, maxPayload: MAX_MESSAGE_BYTES, handshakeTimeout: 8000 });
     this.socket = socket; let missed = 0;
-    const fail = (message: string) => { this.fatal = true; this.status({ state: 'error', message }); socket.terminate(); };
+    const fail = (message: string) => { this.fatal = true; this.emitStatus({ state: 'error', message }); socket.terminate(); };
     socket.on('open', () => {
       if (this.stopped) { socket.terminate(); return; }
+      this.attempts = 0;
       this.send({ v: 2, type: 'sync' });
       this.heartbeat = setInterval(() => { if (missed >= 2) socket.terminate(); else { missed++; socket.ping(); } }, 20_000);
     });
@@ -39,7 +45,7 @@ export class SignalingClient {
       let parsed;
       try { if (!binary) parsed = parseServerMessage(JSON.parse(data.toString())); } catch { /* Reject malformed server data without logging it. */ }
       if (!parsed) { fail('The host sent an incompatible message. Update every group member to the current ZoomTime version.'); return; }
-      if (parsed.type === 'state') this.status({ state: 'online', message: 'Private signaling connected' });
+      if (parsed.type === 'state' && this.lastState !== 'online') this.emitStatus({ state: 'online', message: 'Private signaling connected' });
       this.message(parsed);
     });
     socket.on('error', (error: NodeJS.ErrnoException) => {
@@ -49,17 +55,19 @@ export class SignalingClient {
       if (this.socket !== socket) return;
       clearInterval(this.heartbeat); this.socket = null;
       if (this.stopped || this.fatal) return;
-      if (code === 1008) { this.fatal = true; this.status({ state: 'error', message: 'Pairing or signaling limits were rejected. Check group access and retry.' }); return; }
-      this.status({ state: 'offline', message: 'Host unavailable. Check that the host app and Tailscale are connected.' });
-      this.retry = setTimeout(() => this.connect(), 1000);
+      if (code === 1008) { this.fatal = true; this.emitStatus({ state: 'error', message: 'Pairing or signaling limits were rejected. Check group access and retry.' }); return; }
+      this.emitStatus({ state: 'offline', message: 'Host unavailable. Check that the host app and Tailscale are connected.' });
+      const delayMs = this.fastReconnect ? 1000 : Math.min(15_000, 1000 * 2 ** this.attempts++);
+      this.retry = setTimeout(() => this.connect(), delayMs);
     });
   }
   send(message: ClientMessage): boolean {
-    if (!parseClientMessage(message) || this.socket?.readyState !== WebSocket.OPEN || this.socket.bufferedAmount > MAX_MESSAGE_BYTES * 4) return false;
-    this.socket.send(JSON.stringify(message)); return true;
+    if (this.socket?.readyState !== WebSocket.OPEN || this.socket.bufferedAmount > MAX_MESSAGE_BYTES * 4) return false;
+    const wire = encodeClientMessage(message); if (wire === null) return false;
+    this.socket.send(wire); return true;
   }
   stop(): void {
-    this.stopped = true; clearTimeout(this.retry); clearInterval(this.heartbeat);
+    this.stopped = true; this.lastState = null; this.attempts = 0; clearTimeout(this.retry); clearInterval(this.heartbeat);
     this.socket?.terminate(); this.socket = null;
   }
 }

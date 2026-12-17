@@ -14,13 +14,13 @@ export class MediaPeer {
   private offered = 0;
   private remoteGeneration = 0;
   private localGeneration = 0;
+  private confirmedGeneration = 0;
   private earlyIce: { generation: number; candidate: RTCIceCandidateInit | null }[] = [];
   private localIce: RTCIceCandidateInit[] = [];
   private ufrags = new Map<string, number>();
   private initialTimer: ReturnType<typeof setTimeout> | undefined;
   private outageTimer: ReturnType<typeof setTimeout> | undefined;
   private recoveryTimer: ReturnType<typeof setTimeout> | undefined;
-  private statsTimer: ReturnType<typeof setInterval> | undefined;
   private recoveryRequested = false;
   private statsBusy = false;
   private last = { at: 0, sent: 0, received: 0, frames: 0, frameAt: Date.now() };
@@ -46,12 +46,11 @@ export class MediaPeer {
       this.value.connection = peer.connectionState;
       if (peer.connectionState === 'connected') {
         clearTimeout(this.initialTimer); this.initialTimer = undefined;
-        if (!this.value.stale) this.clearOutage(); this.confirmConnected();
+        if (!this.value.stale) { this.last.frameAt = Date.now(); this.clearOutage(); } this.confirmConnected();
       } else if (peer.connectionState === 'disconnected' || peer.connectionState === 'failed') this.outage();
       this.changed();
     };
     this.initialTimer = setTimeout(() => this.fail('Media did not connect within 30 seconds. No STUN/TURN fallback is configured.'), 30_000);
-    this.statsTimer = setInterval(() => { void this.statistics(); }, 500);
   }
   get state(): MediaPeerState { return { ...this.value, stats: { ...this.value.stats } }; }
   get pairId(): string { return this.snapshot.id; }
@@ -66,7 +65,13 @@ export class MediaPeer {
   }
   apply(snapshot: PeerSnapshot, remoteMedia: MediaStatus): void {
     if (this.closed) return;
-    if (snapshot.generation !== this.snapshot.generation) { this.earlyIce = []; this.localIce = []; }
+    const wasVideo = this.remoteMedia.video, wasPhase = this.snapshot.phase;
+    if (snapshot.generation !== this.snapshot.generation) {
+      this.earlyIce = []; this.localIce = []; this.confirmedGeneration = 0; this.last.frameAt = Date.now();
+    } else if (wasPhase !== 'reconnecting' && snapshot.phase === 'reconnecting') {
+      this.confirmedGeneration = 0;
+    }
+    if (!wasVideo && remoteMedia.video) this.last.frameAt = Date.now();
     this.snapshot = snapshot; this.remoteMedia = remoteMedia;
     if (snapshot.phase === 'failed') { this.fail('This participant’s media connection failed. Other working connections continue.', false); return; }
     if (this.options.selfId === snapshot.offererId && this.offered < snapshot.generation) {
@@ -145,8 +150,10 @@ export class MediaPeer {
     });
   }
   private confirmConnected(): void {
-    if (!this.closed && !this.value.stale && this.snapshot.phase !== 'connected' && this.connection.connectionState === 'connected' && this.localGeneration === this.snapshot.generation && this.remoteGeneration === this.snapshot.generation)
-      void this.options.send({ ...this.base(), type: 'connected' }).catch(() => {});
+    if (!this.closed && !this.value.stale && this.snapshot.phase !== 'connected' && this.confirmedGeneration !== this.snapshot.generation && this.connection.connectionState === 'connected' && this.localGeneration === this.snapshot.generation && this.remoteGeneration === this.snapshot.generation) {
+      this.confirmedGeneration = this.snapshot.generation;
+      void this.options.send({ ...this.base(), type: 'connected' }).catch(() => { if (this.confirmedGeneration === this.snapshot.generation) this.confirmedGeneration = 0; });
+    }
   }
   private outage(): void {
     if (this.closed || this.recoveryTimer) return;
@@ -158,11 +165,11 @@ export class MediaPeer {
   private clearOutage(): void {
     clearTimeout(this.outageTimer); clearTimeout(this.recoveryTimer); this.outageTimer = undefined; this.recoveryTimer = undefined; this.recoveryRequested = false;
   }
-  private async statistics(): Promise<void> {
-    if (this.closed || this.statsBusy) return;
+  async pollStatistics(): Promise<boolean> {
+    if (this.closed || this.statsBusy) return false;
     this.statsBusy = true;
     try {
-      const reports = await this.connection.getStats(); if (this.closed) return;
+      const reports = await this.connection.getStats(); if (this.closed) return false;
       let sent = 0, received = 0, frames = 0, decoded = 0, audioPackets = 0, lost = 0, localCandidates = 0, remoteCandidates = 0, checksSent = 0, repliesReceived = 0, audioLevel: number | null = null, pair: RTCStats | undefined;
       reports.forEach(report => {
         if (report.type === 'outbound-rtp') sent += report.bytesSent ?? 0;
@@ -192,8 +199,8 @@ export class MediaPeer {
         receivedVideoFrames: frames, decodedVideoFrames: decoded, receivedAudioPackets: audioPackets, packetsLost: lost,
         sendKbps: this.last.at && seconds > 0 ? Math.max(0, Math.round((sent - this.last.sent) * 8 / seconds / 1000)) : 0,
         receiveKbps: this.last.at && seconds > 0 ? Math.max(0, Math.round((received - this.last.received) * 8 / seconds / 1000)) : 0 };
-      this.last = { ...this.last, at: now, sent, received, frames }; this.changed();
-    } catch { /* A pending stats request can finish after close. */ }
+      this.last = { ...this.last, at: now, sent, received, frames }; return true;
+    } catch { /* A pending stats request can finish after close. */ return false; }
     finally { this.statsBusy = false; }
   }
   async resumeAudio(): Promise<void> {
@@ -208,7 +215,7 @@ export class MediaPeer {
   }
   close(): void {
     if (this.closed) return;
-    this.closed = true; clearTimeout(this.initialTimer); clearInterval(this.statsTimer); this.clearOutage();
+    this.closed = true; clearTimeout(this.initialTimer); this.clearOutage();
     this.connection.ontrack = null; this.connection.onicecandidate = null; this.connection.onconnectionstatechange = null; this.connection.close();
     this.options.remote.srcObject = null; this.options.remote.pause(); this.value.audioLevel = null;
     this.earlyIce = []; this.localIce = []; this.ufrags.clear();

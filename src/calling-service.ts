@@ -28,7 +28,8 @@ export class CallingService {
   get state(): CallingState { return structuredClone(this.value); }
   get localPort(): number | null { return this.server?.port ?? null; }
   get hostingActiveCall(): boolean { return this.server?.coordinator.snapshot !== null && this.server !== null; }
-  get inUse(): boolean { return this.hostingActiveCall || this.value.call !== null || this.captureAllowed || this.deviceCheckAllowed; }
+  get localInUse(): boolean { return this.value.call !== null || this.captureAllowed || this.deviceCheckAllowed; }
+  get inUse(): boolean { return this.hostingActiveCall || this.localInUse; }
   get captureAllowed(): boolean {
     const own = this.value.call?.members.find(m => m.id === this.value.selfId);
     return this.capture && (own?.status === 'joined' && own.operationId === this.operationId || Date.now() < this.captureDeadline);
@@ -41,7 +42,8 @@ export class CallingService {
   }
   releaseDeviceCheck(): void { this.checkDeadline = 0; clearTimeout(this.checkTimer); this.checkTimer = undefined; }
   endDeviceCheck(reason: string): void { if (!this.checkDeadline) return; this.releaseDeviceCheck(); this.publish({ type: 'check-stop', reason }); }
-  private changed(): void { this.publish({ type: 'state', state: this.state }); }
+  private syncReconnect(): void { this.client?.setFastReconnect(this.value.call !== null || this.captureAllowed); }
+  private changed(): void { this.syncReconnect(); this.publish({ type: 'state', state: this.state }); }
   authorizeCapture(value: unknown): void {
     const call = this.value.call, own = call?.members.find(m => m.id === this.value.selfId);
     if (!object(value) || this.value.network.state !== 'online' || !this.pairing) throw new Error('Capture requires an explicit available call action.');
@@ -53,7 +55,7 @@ export class CallingService {
       pending = { v: 2, type: 'accept', operationId: value.operationId, callId: call!.id, invitationId: value.invitationId as string };
     if (!pending || this.captureAllowed) throw new Error('Capture requires an explicit available Call, Accept or device-recovery action.');
     this.endDeviceCheck('Device check stopped for the call.'); this.pending = pending; this.operationId = pending.operationId;
-    this.capture = true; this.captureDeadline = Date.now() + 60_000;
+    this.capture = true; this.captureDeadline = Date.now() + 60_000; this.syncReconnect();
   }
   releaseCapture(): void { this.capture = false; this.captureDeadline = 0; this.operationId = null; this.pending = null; }
   async initialize(): Promise<void> {
@@ -161,8 +163,9 @@ export class CallingService {
     const p = this.pairing; if (!p) { this.changed(); return; }
     const revision = ++this.revision; this.value.role = p.role; this.value.endpoint = p.endpoint; this.value.error = null;
     if (p.role === 'host') { this.value.selfId = p.hostId; this.value.hostId = p.hostId; this.value.groupId = p.groupId; this.value.members = p.members.map(({ id, name }) => ({ id, name, online: false })); }
-    this.value.network = { state: 'connecting', message: 'Connecting to your private host…' }; this.changed();
+    this.value.network = { state: 'connecting', message: 'Connecting to your private host…' };
     if (p.role === 'host' && !this.server) {
+      this.changed();
       const starting = startSignaling(p, this.port); this.starting = starting;
       try {
         const server = await starting; if (revision !== this.revision) { await server.close(); return; } this.server = server;
@@ -179,7 +182,8 @@ export class CallingService {
         else if (status.state === 'offline' && this.value.call && !this.recovery) this.recovery = setTimeout(() => this.interrupt('Signaling recovery exceeded 30 seconds. Call ended.'), 30_000);
         this.changed();
       });
-    this.client.start(); this.changed();
+    this.syncReconnect();
+    this.client.start();
   }
   private async disconnect(): Promise<void> {
     this.revision++; clearTimeout(this.recovery); this.recovery = undefined; this.client?.stop(); this.client = null; this.releaseCapture();

@@ -1,6 +1,7 @@
 # ZoomTime instructions
 
 Read `docs/ARCHITECTURE.md`, `docs/ITERATIVE_GUIDE.md`, and `HANDOFF.md` before changing the project.
+For a concise, tool-agnostic starting point and the current open investigations, also read `docs/AGENT_HANDOFF.md`.
 
 - User revision2026-10-17 authorizes one private group of 2–5 named members, one active call, targeted invitations and mesh WebRTC. Preserve two-person behavior in the same engine. The signaling host may leave media while its app stays open; host shutdown/sleep still ends the group. See docs/superpowers/specs/2026-10-17-group-calling-design.md. Apple Silicon (arm64) only, macOS 14+, Electron/TypeScript/plain HTML/CSS. Intel/Rosetta support was retired; preserve historical releases/artifacts.
 - One BrowserWindow and renderer own the call across normal/mini modes.

@@ -70,7 +70,7 @@ async function createWindow(): Promise<void> {
   let mode: WindowMode = 'normal';
   let switching = false;
   let saveTimer: ReturnType<typeof setTimeout> | undefined;
-  const areas = () => [screen.getPrimaryDisplay(), ...screen.getAllDisplays().filter(d => d.id !== screen.getPrimaryDisplay().id)].map(d => d.workArea);
+  const areas = () => { const primary = screen.getPrimaryDisplay(); return [primary, ...screen.getAllDisplays().filter(d => d.id !== primary.id)].map(d => d.workArea); };
   const bounds = clampBounds(remembered.normal ?? defaultBounds('normal', screen.getPrimaryDisplay().workArea), areas(), 'normal');
   const window = new BrowserWindow({ ...bounds, minWidth: 640, minHeight: 420, show: false,
     // A macOS panel can join another app's full-screen Space without activating it.
@@ -78,13 +78,13 @@ async function createWindow(): Promise<void> {
     fullscreenable: true, autoHideMenuBar: true,
     webPreferences: { preload: MAIN_WINDOW_PRELOAD_WEBPACK_ENTRY, nodeIntegration: false,
       contextIsolation: true, sandbox: true, webSecurity: true, webviewTag: false,
-      backgroundThrottling: false, devTools: !app.isPackaged },
+      backgroundThrottling: true, devTools: !app.isPackaged },
   });
   const applyAlwaysOnTop = () => window.setAlwaysOnTop(mode === 'mini' ? preferences.miniAlwaysOnTop : preferences.normalAlwaysOnTop, 'floating');
   applyAlwaysOnTop();
   remembered.normal ??= bounds;
   const state = (): WindowState => ({ mode, bounds: window.getBounds(), preferencesError, preferences, fullScreen: window.isFullScreen(), minimized: window.isMinimized(), alwaysOnTop: window.isAlwaysOnTop() });
-  const publish = () => { if (!window.isDestroyed()) window.webContents.send('window:state', state()); };
+  const publish = () => { if (!window.isDestroyed() && !window.webContents.isDestroyed()) window.webContents.send('window:state', state()); };
   const save = () => {
     clearTimeout(saveTimer);
     const failed = !writeSettings(settingsFile, remembered, preferences);
@@ -99,7 +99,7 @@ async function createWindow(): Promise<void> {
   };
   const setMode = async (next: WindowMode): Promise<WindowState> => {
     if (next === mode) return state();
-    if (next === 'mini') calling.endDeviceCheck('Device check stopped for mini mode.');
+    if (next === 'mini') { calling.endDeviceCheck('Device check stopped for mini mode.'); void screenCapture.stop(); }
     if (!window.isFullScreen() && !window.isMaximized()) remembered[mode] = window.getBounds();
     switching = true;
     try {
@@ -137,7 +137,11 @@ async function createWindow(): Promise<void> {
     if (event.sender !== window.webContents || !isTrustedIpc(event.senderFrame?.url ?? '', entry,
       event.senderFrame === window.webContents.mainFrame)) throw new Error('Unauthorized window request');
   };
+  const syncBackgroundThrottling = () => {
+    if (!window.isDestroyed() && !window.webContents.isDestroyed()) window.webContents.setBackgroundThrottling(!calling.localInUse);
+  };
   const calling = new CallingService(join(app.getPath('userData'), 'pairing.bin'), safeStorage, event => {
+    syncBackgroundThrottling();
     if (!window.isDestroyed() && !window.webContents.isDestroyed()) window.webContents.send('call:event', event);
   });
   const nativeUpdateRoot = join(app.getPath('userData'), 'updates');
@@ -226,13 +230,23 @@ async function createWindow(): Promise<void> {
   ipcMain.handle('pairing:add', (event, name: unknown) => { authorize(event); if (setupPending) throw new Error('Wait for host setup.'); calling.addMember(name); });
   ipcMain.handle('pairing:rename', (event, id: unknown, name: unknown) => { authorize(event); if (setupPending) throw new Error('Wait for host setup.'); calling.renameMember(id, name); });
   ipcMain.handle('pairing:revoke', (event, id: unknown) => { authorize(event); if (setupPending) throw new Error('Wait for host setup.'); calling.revokeMember(id); });
-  ipcMain.handle('pairing:import', async event => { authorize(event); if (setupPending) throw new Error('Wait for host setup to finish.'); const invitation = await clipboard.readText(); await openAndConnectTailscale(false); await calling.importInvitation(invitation); });
+  ipcMain.handle('pairing:import', async event => {
+    authorize(event);
+    if (setupPending) throw new Error('Wait for host setup to finish.');
+    setupPending = true;
+    try {
+      const invitation = await clipboard.readText();
+      await openAndConnectTailscale(false);
+      if (window.isDestroyed()) return;
+      await calling.importInvitation(invitation);
+    } finally { setupPending = false; }
+  });
   ipcMain.handle('pairing:reset', async event => { authorize(event); if (setupPending) throw new Error('Wait for host setup to finish.'); await calling.reset(); });
   ipcMain.handle('call:retry', async event => { authorize(event); if (setupPending) throw new Error('Wait for host setup to finish.'); await calling.retry(); });
-  ipcMain.handle('check:authorize', event => { authorize(event); if (updates.state.status === 'installing') throw new Error('Wait for the update to finish.'); calling.authorizeDeviceCheck(); });
-  ipcMain.handle('check:release', event => { authorize(event); calling.releaseDeviceCheck(); });
-  ipcMain.handle('call:authorize', (event, action: unknown) => { authorize(event); if (updates.state.status === 'installing') throw new Error('Wait for the update to finish.'); calling.authorizeCapture(action); });
-  ipcMain.handle('call:release', event => { authorize(event); calling.releaseCapture(); });
+  ipcMain.handle('check:authorize', event => { authorize(event); if (updates.state.status === 'installing') throw new Error('Wait for the update to finish.'); calling.authorizeDeviceCheck(); syncBackgroundThrottling(); });
+  ipcMain.handle('check:release', event => { authorize(event); calling.releaseDeviceCheck(); syncBackgroundThrottling(); });
+  ipcMain.handle('call:authorize', (event, action: unknown) => { authorize(event); if (updates.state.status === 'installing') throw new Error('Wait for the update to finish.'); calling.authorizeCapture(action); syncBackgroundThrottling(); });
+  ipcMain.handle('call:release', event => { authorize(event); calling.releaseCapture(); syncBackgroundThrottling(); });
   ipcMain.handle('call:send', (event, value: unknown) => { authorize(event); calling.send(value); });
   ipcMain.handle('window:getState', event => { authorize(event); return state(); });
   ipcMain.handle('window:setMode', (event, next: unknown) => {
@@ -262,8 +276,11 @@ async function createWindow(): Promise<void> {
   session.defaultSession.setDisplayMediaRequestHandler((_request, callback) => callback({}));
   session.defaultSession.setDevicePermissionHandler(() => false);
   session.defaultSession.on('will-download', event => event.preventDefault());
+  const devOrigin = app.isPackaged ? '' : new URL(entry).origin;
   session.defaultSession.webRequest.onBeforeRequest((details, callback) => {
-    const permitted = app.isPackaged ? assetPath(details.url) !== null : new URL(details.url).origin === new URL(entry).origin;
+    let permitted = false;
+    if (app.isPackaged) permitted = assetPath(details.url) !== null;
+    else { try { permitted = new URL(details.url).origin === devOrigin; } catch { permitted = false; } }
     callback({ cancel: !permitted });
   });
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
@@ -272,7 +289,7 @@ async function createWindow(): Promise<void> {
   window.webContents.on('did-start-loading', () => { void screenCapture.stop(); if (calling.inUse) calling.interrupt('App view reloaded. Start a new call explicitly.'); });
   window.webContents.on('render-process-gone', () => { void screenCapture.stop(); void calling.shutdown(); app.quit(); });
   window.webContents.on('did-fail-load', (_event, _code, _description, _url, isMainFrame) => {
-    if (isMainFrame) { dialog.showErrorBox('Window test could not load', 'Restart ZoomTime or rebuild the package.'); app.quit(); }
+    if (isMainFrame) { dialog.showErrorBox('ZoomTime could not load', 'Restart ZoomTime or rebuild the package.'); app.quit(); }
   });
   window.on('minimize', publish);
   window.on('restore', publish);
@@ -289,15 +306,23 @@ async function createWindow(): Promise<void> {
       void screenCapture.stop().finally(() => app.quit());
     }
   });
-  powerMonitor.on('suspend', () => { void screenCapture.stop(); calling.interrupt('Mac went to sleep. Start a new call after waking.', true); });
-  powerMonitor.on('resume', () => calling.interrupt('Mac woke up. Start a new call when ready.', true));
-  window.on('closed', () => { clearTimeout(saveTimer); restoreWindow = null; });
+  const onSuspend = () => { void screenCapture.stop(); calling.interrupt('Mac went to sleep. Start a new call after waking.', true); };
+  const onResume = () => calling.interrupt('Mac woke up. Start a new call when ready.', true);
+  powerMonitor.on('suspend', onSuspend);
+  powerMonitor.on('resume', onResume);
   const recoverDisplay = () => {
     if (window.isDestroyed()) return;
     window.setBounds(clampBounds(window.getBounds(), areas(), mode));
   };
   screen.on('display-removed', recoverDisplay);
   screen.on('display-metrics-changed', recoverDisplay);
+  window.on('closed', () => {
+    clearTimeout(saveTimer); restoreWindow = null;
+    powerMonitor.removeListener('suspend', onSuspend);
+    powerMonitor.removeListener('resume', onResume);
+    screen.removeListener('display-removed', recoverDisplay);
+    screen.removeListener('display-metrics-changed', recoverDisplay);
+  });
   Menu.setApplicationMenu(Menu.buildFromTemplate([
     { label: 'ZoomTime', submenu: [{ label: 'Settings…', accelerator: 'CommandOrControl+,', click: () => { void queueWindow(restore).then(() => window.webContents.send('settings:open')).catch(windowError); } }, { label: 'Check for Updates…', click: () => { void queueWindow(restore).then(() => { window.webContents.send('settings:open'); return updates.check(); }).catch(windowError); } }, { type: 'separator' }, { role: 'quit' }] },
     { label: 'Edit', submenu: [{ role: 'undo' }, { role: 'redo' }, { type: 'separator' }, { role: 'cut' }, { role: 'copy' }, { role: 'paste' }, { role: 'selectAll' }] },

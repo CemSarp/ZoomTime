@@ -52,7 +52,11 @@ export async function startNativeBroker(plan:NativePlan,cache:string,progress:(p
   if(!selected){response.writeHead(404).end();return;}
   try{
    let pending=files.get(selected.name);
-   if(!pending){pending=save(selected,directory,progress,abort.signal);files.set(selected.name,pending);}
+   if(!pending){
+    pending=save(selected,directory,progress,abort.signal).catch(error=>{files.delete(selected.name);throw error;});
+    pending.catch(()=>{});
+    files.set(selected.name,pending);
+   }
    const file=await pending;if(closed||response.destroyed)return;
    const info=await stat(file);response.writeHead(200,{'Content-Type':'application/octet-stream','Content-Length':info.size,'Cache-Control':'no-store'});
    if(request.method==='HEAD'){response.end();return;}

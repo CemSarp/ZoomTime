@@ -19,5 +19,5 @@ export async function requestMicrophone(enabled: boolean, current: Pick<MediaStr
   try {
     // Optional audio changes must not time out the established call or leak late tracks.
     return await Promise.race([capture, new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('Microphone change timed out.')), 60_000); })]);
-  } finally { expired = true; clearTimeout(timer); }
+  } finally { expired = true; clearTimeout(timer); void capture.catch(() => {}); }
 }

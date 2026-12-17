@@ -35,6 +35,19 @@ test('native broker downloads only on authorized requests, deduplicates and perm
   const results=await Promise.all([fetch(payload.url).then(r=>r.text()),fetch(payload.url).then(r=>r.text())]);assert.deepEqual(results,['full archive','full archive']);assert.equal(calls,2);
  }finally{await broker.close();}
 });
+test('native broker evicts rejected downloads so a subsequent request can retry',async()=>{
+ const native=await import('../src/native-feed.ts');
+ const selected=native.selectNativeRelease(metadata(),'0.5.0','arm64')!;
+ const plan=native.parseNativeFeed(feed(),selected,'0.5.0'),root=await mkdtemp(join(tmpdir(),'zoomtime-broker-retry-'));
+ let attempts=0;
+ const broker=await native.startNativeBroker(plan,root,()=>{},async(_asset,directory)=>{attempts++;if(attempts===1)throw Error('transient');const path=join(directory,'fixture.zip');await writeFile(path,'ok');return path;});
+ try{
+  const served=await(await fetch(broker.feedUrl)).json();const url=served.releases[0].updateTo.url;
+  assert.equal((await fetch(url)).status,500);
+  assert.equal(await(await fetch(url)).text(),'ok');
+  assert.equal(attempts,2);
+ }finally{await broker.close();}
+});
 test('feed bytes are bounded and hash checked before parsing; corrupt and truncated feeds fail',async()=>{
  const {fetchUpdateAsset}=await import('../src/updates.ts');const {createHash}=await import('node:crypto');const fetchBefore=globalThis.fetch;const bytes=Buffer.from(JSON.stringify(feed()));
  const expected={name:'feed.json',url:base+'ZoomTime-native-arm64-0.5.1.json',size:bytes.length,sha256:createHash('sha256').update(bytes).digest('hex')};

@@ -55,3 +55,17 @@ test('a private proxy with an offline host reports network failure and keeps ret
   try{client.start();await wait(()=>statuses.some(s=>s.state==='offline'));await wait(()=>requests>=2);assert.equal(statuses.some(s=>s.state==='error'),false);}
   finally{client.stop();server.closeAllConnections();await new Promise<void>(resolve=>server.close(()=>resolve()));}
 });
+test('repeated state messages do not re-emit duplicate online status events', async () => {
+  const tokens = hostFixture(2), server = await startSignaling(tokens, 0);
+  const statuses: NetworkStatus[] = []; let stateCount = 0;
+  const client = new SignalingClient(`ws://127.0.0.1:${server.port}/zoomtime`, tokens.members[1].token, m => { if (m.type === 'state') stateCount++; }, s => statuses.push(s));
+  try {
+    client.start();
+    await wait(() => stateCount >= 1 && statuses.at(-1)?.state === 'online');
+    const onlineBefore = statuses.filter(s => s.state === 'online').length;
+    client.send({ v: 2, type: 'sync' });
+    client.send({ v: 2, type: 'sync' });
+    await wait(() => stateCount >= 3);
+    assert.equal(statuses.filter(s => s.state === 'online').length, onlineBefore);
+  } finally { client.stop(); await server.close(); }
+});

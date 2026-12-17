@@ -9,10 +9,18 @@ import { emptyCallingState, type StartCall, type CallingState } from './calling-
 import type { UpdateState } from './updates.ts';
 import type { WindowState } from './bridge.ts';
 const link = document.createElement('link'); link.rel = 'stylesheet'; link.href = stylesheet; document.head.append(link);
-const element = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T;
-const show = (id: string, visible: boolean) => { element(id).hidden = !visible; };
-const disabled = (id: string, value: boolean) => { element<HTMLButtonElement>(id).disabled = value; };
-const setText = (id: string, value: string) => { if (element(id).textContent !== value) element(id).textContent = value; };
+const elements = new Map<string, HTMLElement>();
+const element = <T extends HTMLElement>(id: string): T => {
+  let node = elements.get(id);
+  if (!node) { node = document.getElementById(id)!; elements.set(id, node); }
+  return node as T;
+};
+const show = (id: string, visible: boolean) => { const node = element(id); if (node.hidden === visible) node.hidden = !visible; };
+const disabled = (id: string, value: boolean) => { const node = element<HTMLButtonElement>(id); if (node.disabled !== value) node.disabled = value; };
+const setText = (id: string, value: string) => { const node = element(id); if (node.textContent !== value) node.textContent = value; };
+const setNodeText = (node: Node, value: string) => { if (node.textContent !== value) node.textContent = value; };
+const setAttr = (node: Element, name: string, value: string) => { if (node.getAttribute(name) !== value) node.setAttribute(name, value); };
+const setData = (node: HTMLElement, key: string, value: string) => { if (node.dataset[key] !== value) node.dataset[key] = value; };
 const rendererSession = crypto.randomUUID(); document.body.dataset.rendererSession = rendererSession; element('session').textContent = rendererSession.slice(0, 8);
 const startedAt = Date.now(); let connectedAt: number | null = null;
 let windowState: WindowState | null = null;
@@ -24,6 +32,8 @@ let resizingPreview = false;
 let preferencesTimer: ReturnType<typeof setTimeout> | undefined;
 const settings = element<HTMLDialogElement>('settings');
 const selfPreview = element<HTMLDivElement>('self-preview');
+const diagnostics = document.querySelector<HTMLDetailsElement>('.diagnostics');
+let elapsedTimer: ReturnType<typeof setInterval> | undefined;
 let calling: CallingState = emptyCallingState();
 const selected = new Set<string>();
 let selectionTouched = false;
@@ -41,18 +51,22 @@ async function setup(operation: () => Promise<void>): Promise<void> {
   try { await operation(); } catch (cause) { element('toast').textContent = ''; error(cause); } finally { setupBusy = false; render(); }
 }
 function applyWindow(state: WindowState): void {
-  windowState = state; document.body.dataset.mode = state.mode;
+  const first = windowState === null;
+  const previousMode = windowState?.mode;
+  windowState = state; setData(document.body, 'mode', state.mode);
   if (state.mode === 'mini') { if (settings.open) settings.close(); if (renameDialog.open) renameDialog.close(); }
   const changedQuality = preferences.quality !== state.preferences.quality;
   const changedEcho = preferences.speakerEchoReduction !== state.preferences.speakerEchoReduction;
+  const changedPrefs = first || (Object.keys(preferences) as (keyof Preferences)[]).some(key => preferences[key] !== state.preferences[key]);
   preferences = state.preferences;
   if (changedEcho) {
     void media.setSpeakerEchoReduction(preferences.speakerEchoReduction).catch(error);
     void check.setSpeakerEchoReduction(preferences.speakerEchoReduction).catch(error);
   }
-  applyPreferences();
+  if (changedPrefs) applyPreferences();
   if (changedQuality) void media.setQuality(preferences.quality).catch(error);
-  element('size').textContent = `${state.bounds.width} × ${state.bounds.height}`; show('preferences', state.preferencesError);
+  setText('size', `${state.bounds.width} × ${state.bounds.height}`); show('preferences', state.preferencesError);
+  if (previousMode !== state.mode) syncDiagnostics();
 }
 function applyPreferences(): void {
   const outputVolume = outputVolumeDraft ?? preferences.outputVolume;
@@ -117,8 +131,8 @@ function renderCheck(): void {
   element<HTMLMeterElement>('check-level').value = state.level;
   element<HTMLSelectElement>('quality').disabled = settingsBusy || busy;
   const status = state.capturing ? 'Waiting for camera and microphone permission…' : state.active ? state.listening ? 'Devices on · listening through your output device · use headphones.' : 'Devices on · speak to check the meter. Listening is off.' : 'Devices are off.';
-  if (element('check-status').textContent !== status) element('check-status').textContent = status;
-  element('check-error').textContent = state.error; show('check-error', !!state.error);
+  setText('check-status', status);
+  setText('check-error', state.error); show('check-error', !!state.error);
 }
 function applyUpdate(state: UpdateState): void {
   element('update-version').textContent = `Installed version ${state.currentVersion}`;
@@ -133,7 +147,7 @@ function applyUpdate(state: UpdateState): void {
   element<HTMLProgressElement>('update-progress').value = state.percent ?? 0;
 }
 function openSettings(): void { show('settings-error', false); renderCheck(); if (!settings.open) settings.showModal(); }
-function applyCalling(state: CallingState): void { calling = state; if (state.call && (check.state.active || check.state.capturing)) void check.stop('Device check stopped for the call.'); media.handleState(state); render(); }
+function applyCalling(state: CallingState): void { calling = state; if (state.call && (check.state.active || check.state.capturing)) void check.stop('Device check stopped for the call.'); media.handleState(state); }
 const contactRows = new Map<string, { root: HTMLElement; input: HTMLInputElement; name: HTMLElement; status: HTMLElement; actions: HTMLButtonElement[] }>();
 function selectedMembers(): string[] {
   return [...selected].filter(id => calling.members.some(m => m.id === id && m.online && id !== calling.selfId) && !calling.call?.members.some(m => m.id === id && (m.status === 'joined' || m.status === 'invited')));
@@ -162,17 +176,19 @@ function renderContacts(): void {
     const own = member.id === calling.selfId, membership = calling.call?.members.find(m => m.id === member.id);
     const unavailable = own || !member.online || membership?.status === 'joined' || membership?.status === 'invited' || calling.busy && !calling.call;
     if (unavailable) selected.delete(member.id);
-    row.input.disabled = setupBusy || !!unavailable; row.input.checked = selected.has(member.id);
-    row.name.textContent = `${member.name}${own ? ' · You' : ''}${member.id === calling.hostId ? ' · Host' : ''}`;
-    row.input.setAttribute('aria-label', `Select ${member.name}`);
-    row.status.textContent = !member.online ? 'Offline' : membership?.status === 'joined' ? 'Joined' : membership?.status === 'invited' ? 'Invited' : membership?.status === 'declined' ? 'Declined' : membership?.status === 'expired' ? 'Invitation expired' : membership?.status === 'left' ? 'Left' : 'Online';
-    for (const button of row.actions) { button.disabled = setupBusy; button.setAttribute('aria-label', `${button.textContent?.replace('…', '')} · ${member.name}`); }
+    if (row.input.disabled !== (setupBusy || !!unavailable)) row.input.disabled = setupBusy || !!unavailable;
+    const isChecked = selected.has(member.id);
+    if (row.input.checked !== isChecked) row.input.checked = isChecked;
+    setNodeText(row.name, `${member.name}${own ? ' · You' : ''}${member.id === calling.hostId ? ' · Host' : ''}`);
+    setAttr(row.input, 'aria-label', `Select ${member.name}`);
+    setNodeText(row.status, !member.online ? 'Offline' : membership?.status === 'joined' ? 'Joined' : membership?.status === 'invited' ? 'Invited' : membership?.status === 'declined' ? 'Declined' : membership?.status === 'expired' ? 'Invitation expired' : membership?.status === 'left' ? 'Left' : 'Online');
+    for (const button of row.actions) { if (button.disabled !== setupBusy) button.disabled = setupBusy; setAttr(button, 'aria-label', `${button.textContent?.replace('…', '')} · ${member.name}`); }
   }
   disabled('add-member', setupBusy || calling.members.length >= 5);
 }
 function render(): void {
   renderCheck(); renderContacts();
-  disabled('rename-save', setupBusy); element('rename-error').textContent = uiError; show('rename-error', !!uiError);
+  disabled('rename-save', setupBusy); setText('rename-error', uiError); show('rename-error', !!uiError);
   const state = media.state, call = calling.call, own = call?.members.find(m => m.id === calling.selfId);
   const incoming = own?.status === 'invited', active = own?.status === 'joined';
   const outgoing = active && call!.pairs.length === 0;
@@ -182,16 +198,16 @@ function render(): void {
   let status = !calling.role ? 'Pair your private group' : calling.network.state !== 'online' ? calling.network.message : !call ? calling.busy ? 'Call in progress · ask for an invitation' : 'Choose who to call' :
     incoming ? `Incoming call from ${memberNames([call!.callerId])}` : outgoing ? `Calling ${memberNames(call!.members.filter(m => m.status === 'invited').map(m => m.id))}…` : reconnecting ? 'Signaling reconnecting…' : state.connection === 'connected' ? 'Connected' : state.connection === 'degraded' ? 'Some connections interrupted' : 'Connecting media…';
   if (state.capturing) status = 'Waiting for camera/microphone…';
-  document.body.dataset.paired = String(!!calling.role); document.body.dataset.online = String(calling.network.state === 'online');
+  setData(document.body, 'paired', String(!!calling.role)); setData(document.body, 'online', String(calling.network.state === 'online'));
   setText('status', status);
   show('onboarding', !calling.role); show('paired', !!calling.role || !!calling.error);
-  element('pairing-status').textContent = calling.role === 'host' ? 'This Mac hosts your private group. Keep ZoomTime open for others after leaving a call.' : calling.role === 'guest' ? 'Paired with your private group.' : 'Secure pairing needs recovery.';
+  setText('pairing-status', calling.role === 'host' ? 'This Mac hosts your private group. Keep ZoomTime open for others after leaving a call.' : calling.role === 'guest' ? 'Paired with your private group.' : 'Secure pairing needs recovery.');
   for (const id of ['host', 'manual-host', 'import', 'reset']) disabled(id, setupBusy);
   disabled('retry', setupBusy || calling.role === 'host' && calling.busy);
   show('retry', calling.network.state !== 'online');
-  element('host').textContent = setupBusy ? 'Setting up…' : 'Host on this Mac';
-  show('call', !call && !state.capturing && !localActive); disabled('call', !ready || state.capturing); element('call').textContent = names ? `Call ${names}` : 'Select people to call';
-  show('invite-members', !!active); disabled('invite-members', !targets.length || state.capturing); element('invite-members').textContent = names ? `Invite ${names}` : 'Select people to invite';
+  setText('host', setupBusy ? 'Setting up…' : 'Host on this Mac');
+  show('call', !call && !state.capturing && !localActive); disabled('call', !ready || state.capturing); setText('call', names ? `Call ${names}` : 'Select people to call');
+  show('invite-members', !!active); disabled('invite-members', !targets.length || state.capturing); setText('invite-members', names ? `Invite ${names}` : 'Select people to invite');
   show('accept', !!incoming && !state.capturing); show('reject', !!incoming && !state.capturing); show('cancel', !!outgoing || state.capturing || localActive && !call);
   for (const id of ['mute', 'camera', 'hangup']) show(id, !!active && !outgoing);
   for (const id of ['mute', 'camera', 'mini-mute', 'mini-camera']) disabled(id, !localActive || state.capturing);
@@ -201,22 +217,45 @@ function render(): void {
   for (const id of ['camera', 'mini-camera']) {
     renderMediaButton(element<HTMLButtonElement>(id), 'camera', !state.cameraOn);
   }
-  const closeLabel = incoming ? 'Decline call' : call || state.capturing || localActive ? 'Leave call' : 'Close ZoomTime'; element('close').title = closeLabel; element('close').setAttribute('aria-label', closeLabel); element('close').dataset.participating = String(!!call || state.capturing || localActive);
+  const closeLabel = incoming ? 'Decline call' : call || state.capturing || localActive ? 'Leave call' : 'Close ZoomTime';
+  const closeBtn = element('close');
+  if (closeBtn.title !== closeLabel) closeBtn.title = closeLabel;
+  setAttr(closeBtn, 'aria-label', closeLabel);
+  setData(closeBtn, 'participating', String(!!call || state.capturing || localActive));
   show('mini-people', !!calling.role);
   show('self-preview', localActive && state.cameraOn);
   const remoteJoined = call?.members.filter(m => m.id !== calling.selfId && m.status === 'joined').length ?? 0;
   show('empty', !remoteJoined); videos.render(calling.members, call, state);
-  element('partner-title').textContent = state.capturing ? 'Waiting for permission…' : incoming ? `${memberNames([call!.callerId])} is calling.` : outgoing ? 'Calling…' : calling.busy ? 'Private call in progress' : 'Your private group.';
-  element('partner-detail').textContent = incoming ? `In this call: ${memberNames(call!.members.filter(m => m.status === 'joined').map(m => m.id))}. Accept to share your camera and microphone.` : !calling.role ? 'Pair your Macs, then choose who to call.' : calling.busy && !call ? 'Ask a participant to invite you.' : 'Choose named members below. Everyone joins explicitly.';
-  const peerError = Object.values(state.peers).find(p => p.error)?.error;
+  setText('partner-title', state.capturing ? 'Waiting for permission…' : incoming ? `${memberNames([call!.callerId])} is calling.` : outgoing ? 'Calling…' : calling.busy ? 'Private call in progress' : 'Your private group.');
+  setText('partner-detail', incoming ? `In this call: ${memberNames(call!.members.filter(m => m.status === 'joined').map(m => m.id))}. Accept to share your camera and microphone.` : !calling.role ? 'Pair your Macs, then choose who to call.' : calling.busy && !call ? 'Ask a participant to invite you.' : 'Choose named members below. Everyone joins explicitly.');
+  const peerValues = Object.values(state.peers);
+  const peerError = peerValues.find(p => p.error)?.error;
   const message = uiError || calling.error || state.error || peerError || ''; setText('error', message); show('error', !!message);
-  setText('mini-status', message || status); element('mini-status').title = message || status;
+  const miniStatusText = message || status;
+  setText('mini-status', miniStatusText);
+  if (element('mini-status').title !== miniStatusText) element('mini-status').title = miniStatusText;
   show('audio-only', state.audioOnlyOffered && !state.capturing); show('devices', !!active && !!state.error && !state.capturing);
-  show('resume-audio', Object.values(state.peers).some(p => p.error === 'Click Resume audio to start participant playback.'));
+  show('resume-audio', peerValues.some(p => p.error === 'Click Resume audio to start participant playback.'));
   if (!call) connectedAt = null; else if (state.connection === 'connected' || state.connection === 'degraded') connectedAt ??= Date.now();
-  element('statistics').textContent = JSON.stringify({ signaling: calling.network.state, call: call?.id ? state.connection : calling.role ? 'ready' : 'unpaired', ...state.stats,
+  renderStatistics(state);
+}
+function renderStatistics(state = media.state): void {
+  if (diagnostics && (!diagnostics.open || windowState?.mode === 'mini')) return;
+  const call = calling.call;
+  setText('statistics', JSON.stringify({ signaling: calling.network.state, call: call?.id ? state.connection : calling.role ? 'ready' : 'unpaired', ...state.stats,
     peers: Object.fromEntries(Object.entries(state.peers).map(([id, peer]) => [id.slice(0, 8), { connection: peer.connection, stale: peer.stale, ...peer.stats }])),
-    ...(connectedAt ? { connectedSeconds: Math.floor((Date.now() - connectedAt) / 1000) } : {}) }, null, 2);
+    ...(connectedAt ? { connectedSeconds: Math.floor((Date.now() - connectedAt) / 1000) } : {}) }, null, 2));
+}
+function updateElapsed(): void {
+  const seconds = Math.floor((Date.now() - startedAt) / 1000);
+  setText('elapsed', `${Math.floor(seconds / 60).toString().padStart(2, '0')}:${(seconds % 60).toString().padStart(2, '0')}`);
+}
+function syncDiagnostics(): void {
+  const visible = !!diagnostics?.open && windowState?.mode !== 'mini';
+  if (visible) {
+    updateElapsed(); renderStatistics();
+    if (!elapsedTimer) elapsedTimer = setInterval(() => { updateElapsed(); if (connectedAt) renderStatistics(); }, 1000);
+  } else if (elapsedTimer) { clearInterval(elapsedTimer); elapsedTimer = undefined; }
 }
 element('host').addEventListener('click', () => { void setup(async () => { element('toast').textContent = 'Opening Tailscale and preparing your private endpoint…'; await window.zoomtime.setupHost(); element('toast').textContent = 'Host ready. Add named members below, then copy each person’s private invitation.'; }); });
 element('host-form').addEventListener('submit', event => { event.preventDefault(); void setup(() => window.zoomtime.createHost(element<HTMLInputElement>('endpoint').value.trim())); });
@@ -284,9 +323,13 @@ document.addEventListener('pointerdown', event => { const menu = element<HTMLDet
 window.addEventListener('beforeunload', () => { void check.stop(); media.stop(); });
 window.zoomtime.onState(applyWindow);
 window.zoomtime.onCallEvent(event => { if (event.type === 'state') applyCalling(event.state); else if (event.type === 'stop') { if (check.state.active || check.state.capturing) void check.stop(event.reason); media.stop(event.reason); } else if (event.type === 'check-stop') void check.stop(event.reason); else void media.handleSignal(event.message); });
-run(async () => { applyWindow(await window.zoomtime.getState()); applyCalling(await window.zoomtime.getCallingState()); applyUpdate(await window.zoomtime.getUpdateState()); });
-setInterval(() => { const seconds = Math.floor((Date.now() - startedAt) / 1000); element('elapsed').textContent = `${Math.floor(seconds / 60).toString().padStart(2, '0')}:${(seconds % 60).toString().padStart(2, '0')}`; }, 1000);
+diagnostics?.addEventListener('toggle', syncDiagnostics);
+run(async () => {
+  const [win, call, update] = await Promise.all([window.zoomtime.getState(), window.zoomtime.getCallingState(), window.zoomtime.getUpdateState()]);
+  applyWindow(win); applyCalling(call); applyUpdate(update);
+});
 setupScreenCapture();
+syncDiagnostics();
 render();
 
 element('rename-form').addEventListener('submit', event => { event.preventDefault(); if (renamingId) void setup(async () => { await window.zoomtime.renameMember(renamingId!, element<HTMLInputElement>('rename-name').value); renameDialog.close(); renamingId = null; }); });

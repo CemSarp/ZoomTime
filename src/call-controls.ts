@@ -1,10 +1,10 @@
 export function renderMediaButton(button: HTMLButtonElement, kind: 'microphone' | 'camera', off: boolean): void {
+  const symbol = `${kind}-${off}`;
+  if (button.dataset.symbol === symbol) return;
   const label = kind === 'microphone' ? off ? 'Unmute microphone' : 'Mute microphone' : off ? 'Turn camera on' : 'Turn camera off';
   button.title = label;
   button.setAttribute('aria-label', label);
   button.setAttribute('aria-pressed', String(off));
-  const symbol = `${kind}-${off}`;
-  if (button.dataset.symbol === symbol) return;
   button.dataset.symbol = symbol;
   button.dataset.off = String(off);
   const path = kind === 'microphone'

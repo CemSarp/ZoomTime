@@ -62,12 +62,20 @@ export class DeviceCheck {
       await this.video.play(); if (epoch !== this.epoch) return;
       this.value.active = true; this.value.capturing = false;
       const samples = new Uint8Array(analyser.fftSize);
-      const meter = () => {
+      let lastEmit = -Infinity;
+      const meter = (now = performance.now()) => {
         if (epoch !== this.epoch) return;
-        analyser.getByteTimeDomainData(samples);
-        this.value.level = Math.min(100, Math.round(Math.sqrt(samples.reduce((sum, n) => sum + ((n - 128) / 128) ** 2, 0) / samples.length) * 140));
-        this.changed(this.state); this.frame = requestAnimationFrame(meter);
+        if (now - lastEmit >= 60) {
+          lastEmit = now;
+          analyser.getByteTimeDomainData(samples);
+          let sum = 0;
+          for (let i = 0; i < samples.length; i++) { const d = (samples[i] - 128) / 128; sum += d * d; }
+          const level = Math.min(100, Math.round(Math.sqrt(sum / samples.length) * 140));
+          if (level !== this.value.level) { this.value.level = level; this.changed(this.state); }
+        }
+        this.frame = requestAnimationFrame(meter);
       };
+      this.changed(this.state);
       meter();
     } catch {
       if (epoch === this.epoch) await this.stop('Camera/microphone check failed. Check macOS camera and microphone permissions, close other camera apps, then retry.');
@@ -83,6 +91,7 @@ export class DeviceCheck {
     } catch { if (epoch === this.epoch && request === this.listenRequest) await this.stop('Audio monitoring could not start. Check your macOS output device and retry.'); }
   }
   async stop(reason = ''): Promise<void> {
+    if (!this.value.active && !this.value.capturing && !this.stream && !this.context && !this.timer && !this.frame && !reason && !this.value.error) return;
     this.epoch++; clearTimeout(this.timer); cancelAnimationFrame(this.frame);
     this.timer = undefined; this.frame = 0;
     this.monitor?.disconnect(); this.monitor = null;

@@ -8,7 +8,16 @@ import { validateHost, type HostPairing } from './pairing.ts';
 export async function startSignaling(pairing: HostPairing, port = 47831) {
   if (!validateHost(pairing)) throw new Error('Invalid host credentials');
   let current = structuredClone(pairing);
-  const coordinator = new Coordinator(current.groupId, current.hostId, current.members);
+  let clock: ReturnType<typeof setTimeout> | undefined;
+  let closed = false;
+  const schedule = () => {
+    clearTimeout(clock); clock = undefined;
+    if (closed) return;
+    const deadline = coordinator.nextDeadline();
+    if (deadline === null) return;
+    clock = setTimeout(() => { clock = undefined; if (!closed) coordinator.tick(Date.now()); }, Math.max(0, Math.min(deadline - Date.now(), 2_147_483_647)));
+  };
+  const coordinator = new Coordinator(current.groupId, current.hostId, current.members, schedule);
   const traffic = new Map<string, Map<string, number[]>>();
   const authenticated = new Map<WebSocket, string>();
   const server = createServer({ maxHeaderSize: 4096, requestTimeout: 5000, headersTimeout: 5000 }, (_request, response) => { response.writeHead(404); response.end(); });
@@ -46,14 +55,17 @@ export async function startSignaling(pairing: HostPairing, port = 47831) {
         if (!message) { ws.close(1008); return; }
         const now = Date.now();
         const buckets = traffic.get(participantId) ?? new Map<string, number[]>(); traffic.set(participantId, buckets);
+        const cutoff = now - 10_000;
+        let total = 0;
         for (const [key, times] of buckets) {
-          while (times.length && times[0] <= now - 10_000) times.shift();
-          if (!times.length) buckets.delete(key);
+          let keep = 0;
+          while (keep < times.length && times[keep] <= cutoff) keep++;
+          if (keep >= times.length) buckets.delete(key);
+          else { if (keep > 0) times.splice(0, keep); total += times.length; }
         }
         // Unknown pair IDs consume control budget; they cannot allocate unbounded buckets.
         const key = 'pairId' in message && coordinator.isPairMember(participantId, message.pairId) ? message.pairId : 'control';
         const times = buckets.get(key) ?? [];
-        const total = [...buckets.values()].reduce((sum, values) => sum + values.length, 0);
         if (times.length >= 100 || total >= 500) { ws.close(1008); return; }
         times.push(now); buckets.set(key, times);
         coordinator.receive(participantId, message, now);
@@ -64,7 +76,7 @@ export async function startSignaling(pairing: HostPairing, port = 47831) {
   });
   await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(port, '127.0.0.1', () => { server.removeListener('error', reject); resolve(); }); });
   const address = server.address(); if (!address || typeof address === 'string') throw new Error('Host did not bind loopback');
-  const clock = setInterval(() => coordinator.tick(Date.now()), 250);
+  schedule();
   server.on('error', () => coordinator.end('failed'));
   let closing: Promise<void> | null = null;
   return { port: address.port, coordinator,
@@ -75,7 +87,7 @@ export async function startSignaling(pairing: HostPairing, port = 47831) {
       for (const memberId of traffic.keys()) if (!current.members.some(m => m.id === memberId)) traffic.delete(memberId);
     },
     close: () => closing ??= (async () => {
-      clearInterval(clock); coordinator.end('peer-left');
+      closed = true; clearTimeout(clock); clock = undefined; coordinator.end('peer-left');
       for (const client of sockets.clients) client.terminate();
       sockets.close(); server.closeAllConnections();
       await new Promise<void>(resolve => server.close(() => resolve()));
