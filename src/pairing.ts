@@ -45,6 +45,11 @@ export function revokeMember(host: HostPairing, id: unknown): HostPairing {
   if (id === host.hostId || !host.members.some(m => m.id === id)) throw new Error('Only an existing guest can be revoked.');
   return { ...host, members: host.members.filter(m => m.id !== id) };
 }
+export function updatePairingEndpoint(pairing: Pairing, endpoint: string): Pairing {
+  const approved = approvedEndpoint(endpoint);
+  if (!approved) throw new Error('Use your private wss://hostname.ts.net:8443/zoomtime endpoint.');
+  return pairing.role === 'host' ? { ...pairing, endpoint: approved } : { ...pairing, endpoint: approved };
+}
 export function readPairing(file: string, codec: SecretCodec): Pairing | null {
   try {
     if (statSync(file).size > 8192 || !codec.isEncryptionAvailable()) throw storageError();

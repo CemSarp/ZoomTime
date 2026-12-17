@@ -1,9 +1,9 @@
-import { microphoneConstraints, requestMicrophone, speakerEchoStatus, type SpeakerEchoStatus } from './audio-processing.ts';
+import { appliedAudioProcessing, microphoneConstraints, requestMicrophone, speakerEchoStatus, type SpeakerEchoStatus } from './audio-processing.ts';
 import { videoConstraints, type VideoQuality } from './preferences.ts';
 import type { CallingState, CaptureAction, StartCall } from './calling-state.ts';
 import type { ClientMessage, ServerMessage } from './protocol.ts';
 import { MediaPeer, type MediaPeerState } from './media-peer.ts';
-export interface MediaState { capturing: boolean; speakerEcho: SpeakerEchoStatus; muted: boolean; cameraOn: boolean; error: string | null; audioOnlyOffered: boolean; connection: string; stale: boolean; stats: Record<string, string | number>; peers: Record<string, MediaPeerState> }
+export interface MediaState { capturing: boolean; speakerEcho: SpeakerEchoStatus; muted: boolean; cameraOn: boolean; error: string | null; audioOnlyOffered: boolean; connection: string; stale: boolean; stats: Record<string, string | number | boolean>; peers: Record<string, MediaPeerState> }
 export interface MediaBridge { authorizeCapture(action: CaptureAction): Promise<void>; releaseCapture(): Promise<void>; sendSignal(message: ClientMessage): Promise<void> }
 export interface MediaView { local: HTMLVideoElement; remote(id: string): HTMLVideoElement; removeRemote(id: string): void; changed(state: MediaState): void }
 const initial = (): MediaState => ({ capturing: false, speakerEcho: 'standard', muted: false, cameraOn: false, error: null, audioOnlyOffered: false, connection: 'idle', stale: false, stats: {}, peers: {} });
@@ -77,7 +77,8 @@ export class MediaCall {
       this.value.stale = states.some(p => p.stale);
     }
     const capture = this.stream?.getVideoTracks()[0]?.getSettings();
-    this.value.stats = { captureWidth: capture?.width ?? 0, captureHeight: capture?.height ?? 0, captureFps: Math.round(capture?.frameRate ?? 0), peers: states.length,
+    const audioProcessing = appliedAudioProcessing(this.stream?.getAudioTracks()[0]);
+    this.value.stats = { captureWidth: capture?.width ?? 0, captureHeight: capture?.height ?? 0, captureFps: Math.round(capture?.frameRate ?? 0), ...audioProcessing, peers: states.length,
       receivedVideoFrames: states.reduce((sum, p) => sum + Number(p.stats.receivedVideoFrames ?? 0), 0), receivedAudioPackets: states.reduce((sum, p) => sum + Number(p.stats.receivedAudioPackets ?? 0), 0),
       sendKbps: states.reduce((sum, p) => sum + Number(p.stats.sendKbps ?? 0), 0), receiveKbps: states.reduce((sum, p) => sum + Number(p.stats.receiveKbps ?? 0), 0) };
     this.view.changed(this.state);

@@ -38,6 +38,8 @@ const bridge: ZoomTimeBridge = {
   setFullScreen: async value => { record('fullscreen'); state.fullScreen = value; windowEvent(state); return state; },
   setPreferences: async preferences => { record('preferences'); state = { ...state, preferences }; windowEvent(state); return state; },
   setupHost: async () => { record('host'); pair(); }, createHost: async () => { record('manual-host'); pair(); }, importInvitation: async () => { record('import'); pair(); },
+  updateEndpoint: async value => { record('update-endpoint'); const next = value.startsWith('wss://') ? value : `wss://${value.trim().replace(/\.$/, '').toLowerCase()}:8443/zoomtime`; calling.endpoint = next; emit(); return next; },
+  repairHostEndpoint: async () => { record('repair-host'); const next = 'wss://synthetic-9.tail.ts.net:8443/zoomtime'; calling.endpoint = next; emit(); return next; },
   retryConnection: async () => { record('retry'); calling.network.state = 'online'; emit(); }, resetPairing: async () => { record('reset'); calling = emptyCallingState(); emit(); },
   addMember: async name => { record('add'); calling.members.push({ id: 'extra', name, online: true }); emit(); },
   renameMember: async (id, name) => { record('rename'); calling.members.find(m => m.id === id)!.name = name; emit(); },
@@ -61,8 +63,8 @@ const frame = () => new Promise(resolve => requestAnimationFrame(() => requestAn
 async function run(): Promise<void> {
   await import('../src/renderer.ts'); await wait(() => document.body.dataset.mode === 'normal', 'Renderer initialized');
   assert($('mini-people').hidden, 'Unpaired People action hidden'); assert($('mini-mute').disabled && $('mini-camera').disabled, 'No capture controls before a call');
-  assert(document.querySelectorAll('button').length === 41, 'Audit every static button');
-  pass('41 static button handlers inventoried; unpaired disabled actions');
+  assert(document.querySelectorAll('button').length === 43, 'Audit every static button');
+  pass('43 static button handlers inventoried; unpaired disabled actions');
   click('host'); await wait(() => !document.querySelector('#contacts button:disabled'), 'Host setup completes');
   assert($('retry').hidden, 'Online retry is redundant'); assert($('add-member').disabled, 'Capacity disables add');
   for (const button of document.querySelectorAll<HTMLButtonElement>('#contacts button')) assert(button.getAttribute('aria-label')?.includes(' · '), 'Member-specific action labels');
@@ -174,6 +176,8 @@ async function run(): Promise<void> {
   click('minimize-window'); await bridge.setMode('mini'); click('close'); assert(operations.includes('close'), 'Idle Mini close dispatch'); await bridge.restore();
   pass('Settings toggles/selects, updater staging/guard/errors, mocked diagnostic actions, compact errors, native action dispatch');
   calling.network.state = 'offline'; emit(); click('retry'); await wait(() => !!$('retry').hidden, 'Retry disappears on reconnect');
+  $<HTMLDetailsElement>('endpoint-recovery').open = true; click('repair-host'); await wait(() => calling.endpoint === 'wss://synthetic-9.tail.ts.net:8443/zoomtime' && !$('save-endpoint').disabled, 'Repair host endpoint');
+  $<HTMLInputElement>('update-endpoint').value = 'synthetic-10.tail.ts.net'; $('endpoint-form').dispatchEvent(new Event('submit', { cancelable: true })); await wait(() => calling.endpoint === 'wss://synthetic-10.tail.ts.net:8443/zoomtime' && !$('save-endpoint').disabled, 'Manual endpoint update');
   click('reset'); await wait(() => !calling.role, 'Reset handler'); await frame(); click('import'); await wait(() => !!calling.role, 'Import handler'); await frame();
   calling = emptyCallingState(); emit(); $<HTMLInputElement>('endpoint').value = 'wss://synthetic.tail.ts.net:8443/zoomtime'; $('host-form').dispatchEvent(new Event('submit', { cancelable: true })); await wait(() => operations.includes('manual-host'), 'Manual setup handler');
   pass('Retry/reset/import/manual setup route to existing bridge');

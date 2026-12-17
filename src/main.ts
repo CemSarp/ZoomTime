@@ -2,7 +2,7 @@ import { app, autoUpdater, BrowserWindow, Menu, dialog, ipcMain, protocol, scree
 import { readFileSync, existsSync } from 'node:fs';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { connectTailscale, setupTailscaleHost } from './tailscale.ts';
+import { connectTailscale, repairTailscaleHost, setupTailscaleHost } from './tailscale.ts';
 import { decodePreferences } from './preferences.ts';
 import { join } from 'node:path';
 import { release, homedir } from 'node:os';
@@ -239,6 +239,26 @@ async function createWindow(): Promise<void> {
       await openAndConnectTailscale(false);
       if (window.isDestroyed()) return;
       await calling.importInvitation(invitation);
+    } finally { setupPending = false; }
+  });
+  ipcMain.handle('pairing:endpoint', async (event, endpoint: unknown) => {
+    authorize(event);
+    if (setupPending) throw new Error('Wait for host setup to finish.');
+    setupPending = true;
+    try { return await calling.updateEndpoint(endpoint); } finally { setupPending = false; }
+  });
+  ipcMain.handle('pairing:repair-host', async event => {
+    authorize(event);
+    if (setupPending) throw new Error('Wait for host setup to finish.');
+    const current = calling.state;
+    if (current.role !== 'host' || !current.endpoint || current.error) throw new Error('Only a paired host can detect and update its Tailscale Serve address.');
+    if (calling.inUse) throw new Error('End all calls, hosted calls and device checks before updating the host address.');
+    setupPending = true;
+    try {
+      await openAndConnectTailscale();
+      const next = await repairTailscaleHost(tailscaleCommand, current.endpoint);
+      if (window.isDestroyed()) return next;
+      return await calling.updateEndpoint(next);
     } finally { setupPending = false; }
   });
   ipcMain.handle('pairing:reset', async event => { authorize(event); if (setupPending) throw new Error('Wait for host setup to finish.'); await calling.reset(); });

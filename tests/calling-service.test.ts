@@ -109,3 +109,27 @@ test('device check is separate, idempotent, expires after two minutes and stops 
   const service=new CallingService(join(mkdtempSync(join(tmpdir(),'zoomtime-service-')),'pairing.bin'),unavailable,e=>events.push(e),0);
   try{service.authorizeDeviceCheck();assert.equal(service.captureAllowed,false);assert.throws(()=>service.authorizeDeviceCheck());context.mock.timers.tick(119999);assert.equal(service.deviceCheckAllowed,true);context.mock.timers.tick(1);assert.equal(service.deviceCheckAllowed,false);assert.equal(events.filter(e=>e.type==='check-stop').length,1);service.endDeviceCheck('again');service.authorizeDeviceCheck();await service.shutdown();assert.equal(service.deviceCheckAllowed,false);}finally{await service.shutdown();}
 });
+test('updateEndpoint preserves group identity and tokens, rejects while in use, and keeps pairing on Keychain failure', async () => {
+  const s = await setup();
+  try {
+    s.service.addMember('Alice');
+    const alice = s.service.state.members.find(m => m.name === 'Alice')!;
+    const beforeInvite = JSON.parse(s.service.invitation(alice.id));
+    await assert.rejects(s.service.updateEndpoint('evil.example'), /Tailscale hostname/i);
+    s.service.authorizeDeviceCheck();
+    await assert.rejects(s.service.updateEndpoint('mac-9.tail.ts.net'), /End all calls/i);
+    s.service.releaseDeviceCheck();
+    s.lock(true);
+    await assert.rejects(s.service.updateEndpoint('mac-9.tail.ts.net'), /Keychain/i);
+    assert.equal(s.service.state.endpoint, endpoint);
+    s.lock(false);
+    const updated = await s.service.updateEndpoint('mac-9.tail.ts.net.');
+    assert.equal(updated, 'wss://mac-9.tail.ts.net:8443/zoomtime');
+    assert.equal(s.service.state.endpoint, updated);
+    const afterInvite = JSON.parse(s.service.invitation(alice.id));
+    assert.equal(afterInvite.endpoint, updated);
+    assert.equal(afterInvite.token, beforeInvite.token);
+    assert.equal(afterInvite.groupId, beforeInvite.groupId);
+    assert.equal(afterInvite.participantId, beforeInvite.participantId);
+  } finally { await s.close(); }
+});

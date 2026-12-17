@@ -1,5 +1,5 @@
-import { approvedEndpoint, identifier, keys, object, parseClientMessage, parseInvitation, targetIds, type ClientMessage, type ServerMessage } from './protocol.ts';
-import { identifyGuest, newHostPairing, readPairing, writePairing, registerMember, renameMember, revokeMember, type HostPairing, type Pairing, type SecretCodec } from './pairing.ts';
+import { approvedEndpoint, identifier, keys, normalizeEndpointInput, object, parseClientMessage, parseInvitation, targetIds, type ClientMessage, type ServerMessage } from './protocol.ts';
+import { identifyGuest, newHostPairing, readPairing, writePairing, registerMember, renameMember, revokeMember, updatePairingEndpoint, type HostPairing, type Pairing, type SecretCodec } from './pairing.ts';
 import { SignalingClient } from './signaling-client.ts';
 import { startSignaling } from './signaling.ts';
 import { emptyCallingState, type CallingState, type CallingEvent } from './calling-state.ts';
@@ -109,6 +109,20 @@ export class CallingService {
     if (this.hostingActiveCall) throw new Error('Keep the host open during the active group call. Retry after everyone leaves.');
     this.interrupt('Connection retried. Start a new call when ready.'); await this.disconnect(); this.value.error = null;
     this.pairing = readPairing(this.file, this.codec); await this.connect();
+  }
+  async updateEndpoint(value: unknown): Promise<string> {
+    if (!this.pairing || this.value.error) throw new Error('Pair your private group before updating its host address.');
+    if (this.inUse) throw new Error('End all calls, hosted calls and device checks before updating the host address.');
+    const endpoint = normalizeEndpointInput(value);
+    if (!endpoint) throw new Error('Enter a valid Tailscale hostname (name.tailnet.ts.net) or wss://…ts.net:8443/zoomtime endpoint.');
+    if (endpoint !== this.pairing.endpoint) {
+      const next = updatePairingEndpoint(this.pairing, endpoint);
+      writePairing(this.file, next, this.codec);
+      this.pairing = next;
+    }
+    await this.disconnect();
+    await this.connect();
+    return endpoint;
   }
   interrupt(reason: string, endHostedCall = false): void {
     if (endHostedCall) this.server?.coordinator.end('sleep');

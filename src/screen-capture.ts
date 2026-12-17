@@ -24,7 +24,7 @@ export function captureSelection(value: unknown): CaptureSelection {
   return { kind: selection.kind, ids: [...selection.ids] };
 }
 const execute = promisify(execFile);
-const PERMISSION_RECOVERY = 'Screen Recording is not authorized for this copy of ZoomTime. Open Screen Recording settings and enable the current app. If an older copy is already enabled, reauthorize this copy there, then quit and reopen it from Applications and Refresh sources. An ad-hoc build can have a different signature from the saved grant.';
+const PERMISSION_RECOVERY = 'Screen Recording is not authorized for this copy of ZoomTime. Open Screen Recording settings and enable the current app. If an older copy is already enabled (for example a legacy pre-0.5.0 ad-hoc build or a copy with a different signature), reauthorize this copy there, then quit and reopen it from Applications and Refresh sources.';
 export class ScreenCapture {
   state: ScreenCaptureState = { active: false, busy: false, message: 'Screen capture is off. Protected video capture is unsupported.', canReveal: false };
   private child: ChildProcessWithoutNullStreams | null = null;
@@ -44,7 +44,7 @@ export class ScreenCapture {
   private publish(patch: Partial<ScreenCaptureState>): void { this.state = { ...this.state, ...patch }; this.changed(this.state); }
   async openPermissionSettings(open: () => Promise<unknown>): Promise<void> {
     await open();
-    this.publish({ message: 'In Screen Recording settings, enable this copy of ZoomTime. After changing permissions, quit and reopen it from Applications, then Refresh sources. An older build’s saved grant may not authorize the current copy.' });
+    this.publish({ message: 'In Screen Recording settings, enable this copy of ZoomTime. After changing permissions, quit and reopen it from Applications, then Refresh sources. An older ad-hoc build’s saved grant may not authorize the current signed copy.' });
   }
   async discover(request: boolean): Promise<CaptureSources> {
     if (this.pending) throw new Error('Wait for the screen capture operation.');
@@ -73,6 +73,7 @@ export class ScreenCapture {
       if (epoch !== this.epoch) throw new Error('Screen capture discovery cancelled.');
       const result = JSON.parse(stdout) as CaptureSources;
       if (!Array.isArray(result.displays) || !Array.isArray(result.windows)) throw new Error('Invalid capture source response.');
+      this.permissionRequested = false;
       this.publish({ message: 'Choose a display or up to four windows. Start saves a local diagnostic file; nothing is sent to your partner.' });
       return result;
     } catch (error) {

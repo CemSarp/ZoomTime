@@ -1,7 +1,14 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { approvedEndpoint, parseClientMessage, parseInvitation, parseServerMessage } from '../src/protocol.ts';
+import { approvedEndpoint, normalizeEndpointInput, parseClientMessage, parseInvitation, parseServerMessage } from '../src/protocol.ts';
 
+test('normalizeEndpointInput accepts canonical WSS URLs or bare Tailscale hostnames only', () => {
+  assert.equal(normalizeEndpointInput('  My-Mac-9.tail123.ts.net.  '), 'wss://my-mac-9.tail123.ts.net:8443/zoomtime');
+  assert.equal(normalizeEndpointInput('wss://my-mac-9.tail123.ts.net:8443/zoomtime'), 'wss://my-mac-9.tail123.ts.net:8443/zoomtime');
+  for (const bad of ['', '   ', 'evil.example', 'https://my-mac.tail.ts.net:8443/zoomtime', 'my-mac.tail.ts.net/path', 'my-mac.tail.ts.net:9999', null, 42]) {
+    assert.equal(normalizeEndpointInput(bad), null);
+  }
+});
 test('pairing accepts only a canonical private Tailscale WSS endpoint', () => {
   assert.equal(approvedEndpoint('wss://my-mac.example-tail.ts.net:8443/zoomtime'), 'wss://my-mac.example-tail.ts.net:8443/zoomtime');
   for (const endpoint of ['ws://my-mac.example-tail.ts.net:8443/zoomtime', 'wss://evil.test:8443/zoomtime',

@@ -201,6 +201,12 @@ function render(): void {
   setData(document.body, 'paired', String(!!calling.role)); setData(document.body, 'online', String(calling.network.state === 'online'));
   setText('status', status);
   show('onboarding', !calling.role); show('paired', !!calling.role || !!calling.error);
+  show('endpoint-recovery', !!calling.role && !calling.error);
+  show('repair-host-row', calling.role === 'host');
+  setText('saved-endpoint', calling.endpoint ?? '—');
+  const endpointBusy = setupBusy || calling.busy || !!calling.call || state.capturing || localActive;
+  disabled('repair-host', endpointBusy);
+  disabled('save-endpoint', endpointBusy);
   setText('pairing-status', calling.role === 'host' ? 'This Mac hosts your private group. Keep ZoomTime open for others after leaving a call.' : calling.role === 'guest' ? 'Paired with your private group.' : 'Secure pairing needs recovery.');
   for (const id of ['host', 'manual-host', 'import', 'reset']) disabled(id, setupBusy);
   disabled('retry', setupBusy || calling.role === 'host' && calling.busy);
@@ -260,6 +266,8 @@ function syncDiagnostics(): void {
 element('host').addEventListener('click', () => { void setup(async () => { element('toast').textContent = 'Opening Tailscale and preparing your private endpoint…'; await window.zoomtime.setupHost(); element('toast').textContent = 'Host ready. Add named members below, then copy each person’s private invitation.'; }); });
 element('host-form').addEventListener('submit', event => { event.preventDefault(); void setup(() => window.zoomtime.createHost(element<HTMLInputElement>('endpoint').value.trim())); });
 element('import').addEventListener('click', () => { void setup(() => window.zoomtime.importInvitation()); });
+element('repair-host').addEventListener('click', () => { void setup(async () => { setText('toast', 'Checking Tailscale and updating your private endpoint…'); const endpoint = await window.zoomtime.repairHostEndpoint(); setText('toast', `Host address updated to ${endpoint}. Share it with guests or copy fresh invitations; existing keys were kept.`); }); });
+element('endpoint-form').addEventListener('submit', event => { event.preventDefault(); void setup(async () => { const input = element<HTMLInputElement>('update-endpoint'); const endpoint = await window.zoomtime.updateEndpoint(input.value); input.value = ''; setText('toast', calling.role === 'host' ? `Host address updated to ${endpoint}. Share it with guests; existing keys were kept.` : `Host address updated to ${endpoint}. Reconnecting…`); }); });
 element('member-form').addEventListener('submit', event => { event.preventDefault(); void setup(async () => { await window.zoomtime.addMember(element<HTMLInputElement>('member-name').value); element<HTMLInputElement>('member-name').value = ''; }); });
 element('mini-people').addEventListener('click', () => run(async () => { applyWindow(await window.zoomtime.restore()); element<HTMLDetailsElement>('call-menu').open = false; element('group').scrollIntoView({ block: 'start' }); element('group').focus(); }));
 element('retry').addEventListener('click', () => { void setup(() => window.zoomtime.retryConnection()); });

@@ -15,14 +15,20 @@ export function nativeApplication(executable:string,home:string):string {
  throw Error('Use ZoomTime or ZoomTime Experimental in Applications before updating.');
 }
 async function owned(path:string,privateMode=false){const info=await lstat(path);if(!info.isDirectory()||info.isSymbolicLink()||info.uid!==process.getuid?.()||await realpath(path)!==path||privateMode&&(info.mode&0o077))throw Error('The update location is not a safe user-owned directory.');return info;}
-async function validate(path:string,version:string,policy:SigningPolicy){await validateApplication(path,version,'arm64');await verifyPinnedCode(path,policy,policy.appId);await verifyPinnedCode(join(path,'Contents/Resources/ZoomTimeCapture'),policy,policy.helperId);}
+async function validate(path:string,version:string,policy:SigningPolicy){await validateApplication(path,version,'arm64',{verifySignature:false});await verifyPinnedCode(path,policy,policy.appId);await verifyPinnedCode(join(path,'Contents/Resources/ZoomTimeCapture'),policy,policy.helperId);}
+async function cloneOrCopyBundle(target:string,directory:string,name:string):Promise<string>{
+ const exec=promisify(execFile),cloned=join(directory,name);
+ try{await exec('/bin/cp',['-cRp',target,cloned],{timeout:60_000,maxBuffer:8192});return cloned;}
+ catch{/* Fall back to ditto on non-APFS or cross-volume destinations. */}
+ const fallbackDir=await mkdtemp(join(directory,'copy-')),copied=join(fallbackDir,name);
+ await exec('/usr/bin/ditto',[target,copied],{timeout:120_000,maxBuffer:8192});return copied;
+}
 export async function prepareNativeSession(options:{executable:string;current:string;selected:NonNullable<ReturnType<typeof selectNativeRelease>>;policy:SigningPolicy;root:string;home:string;progress:(percent:number)=>void}):Promise<NativeSession>{
  const {current,selected,policy,root,home,progress}=options,target=nativeApplication(options.executable,home);
  const original=await owned(target);await validate(target,current,policy);
  try{await access(dirname(target),constants.W_OK);}catch{throw Error('The Applications folder is not writable. Your installed app was not changed.');}
  await mkdir(root,{recursive:true,mode:0o700});await owned(root,true);
- const directory=await mkdtemp(join(root,`backup-${current}-`)),backup=join(directory,basename(target));
- await promisify(execFile)('/usr/bin/ditto',[target,backup],{timeout:120_000,maxBuffer:8192});await validate(backup,current,policy);
+ const directory=await mkdtemp(join(root,`backup-${current}-`)),backup=await cloneOrCopyBundle(target,directory,basename(target));await validate(backup,current,policy);
  const receipt={schema:1,from:current,to:selected.release.version,target,backup,at:new Date().toISOString()};
  const temporary=join(directory,'receipt.json');await writeFile(temporary,JSON.stringify(receipt),{flag:'wx',mode:0o600});
  const pointer=join(root,'pending-native.json'),staged=join(directory,'pending.json');await writeFile(staged,JSON.stringify(receipt),{flag:'wx',mode:0o600});await rename(staged,pointer);

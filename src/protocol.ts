@@ -60,6 +60,13 @@ export function approvedEndpoint(value: unknown): string | null {
     return url.href;
   } catch { return null; }
 }
+export function normalizeEndpointInput(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > 512) return null;
+  if (trimmed.startsWith('wss://')) return approvedEndpoint(trimmed);
+  return approvedEndpoint(`wss://${trimmed.replace(/\.$/, '').toLowerCase()}:8443/zoomtime`);
+}
 export function parseInvitation(value: unknown): Invitation | null {
   if (!object(value) || value.app !== 'ZoomTime' || value.role !== 'guest' || !approvedEndpoint(value.endpoint) || !validToken(value.token)) return null;
   const base = ['app', 'v', 'role', 'endpoint', 'token'];

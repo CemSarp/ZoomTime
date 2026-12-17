@@ -4,12 +4,13 @@ import { IgnorePlugin } from 'webpack';
 import { rules } from './webpack.rules';
 import { plugins } from './webpack.plugins';
 
-export const mainConfig: Configuration = {
+export const mainConfig = (_env: unknown, argv: { mode?: string } = {}): Configuration => ({
   /**
    * This is the main entry point for your application, it's the first file
    * that runs in the main process.
    */
   entry: './src/main.ts',
+  devtool: argv.mode === 'production' ? false : 'source-map',
   // Put your normal webpack config below here
   module: {
     rules,
@@ -19,4 +20,4 @@ export const mainConfig: Configuration = {
   resolve: {
     extensions: ['.js', '.ts', '.jsx', '.tsx', '.css', '.json'],
   },
-};
+});

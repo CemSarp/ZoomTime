@@ -21,7 +21,13 @@ struct ScreenPermissionFailure: LocalizedError {
 }
 func discover() async throws -> SCShareableContent {
     guard CGPreflightScreenCaptureAccess() else { throw ScreenPermissionFailure() }
-    return try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
+    do {
+        return try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
+    } catch let error as SCStreamError where error.code == .userDeclined {
+        throw ScreenPermissionFailure()
+    } catch let error as NSError where error.domain == "com.apple.ScreenCaptureKit.SCStreamErrorDomain" && error.code == -3801 {
+        throw ScreenPermissionFailure()
+    }
 }
 func allowedCaptureApplication(_ identifier: String?) -> Bool { identifier != "com.apple.FaceTime" }
 func inventory(_ content: SCShareableContent) -> [String: Any] {

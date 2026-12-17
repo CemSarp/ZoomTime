@@ -81,7 +81,7 @@ export async function extractApplication(archive: string, directory: string): Pr
     await ownedDirectory(app); return app;
   } finally { zip.close(); }
 }
-export async function validateApplication(app: string, version: string, arch: string): Promise<void> {
+export async function validateApplication(app: string, version: string, arch: string, options?: { verifySignature?: boolean }): Promise<void> {
   requireAppleSilicon(arch);
   await ownedDirectory(app);
   if (await realpath(app) !== app) throw new Error('A symbolic or translocated app cannot be updated.');
@@ -92,7 +92,7 @@ export async function validateApplication(app: string, version: string, arch: st
     const executable = join(app, 'Contents/MacOS/ZoomTime');
     if (!inside(app, await realpath(executable))) throw new Error('Escaping executable');
     await exec('/usr/bin/lipo', ['-verify_arch', 'arm64', executable], { timeout: 10_000, maxBuffer: 4096 });
-    await exec('/usr/bin/codesign', ['--verify', '--deep', '--strict', app], { timeout: 60_000, maxBuffer: 4096 });
+    if (options?.verifySignature !== false) await exec('/usr/bin/codesign', ['--verify', '--deep', '--strict', app], { timeout: 60_000, maxBuffer: 4096 });
   } catch { throw new Error('The update app failed its bundle, version, architecture or code-signature check. Your installed app was not replaced.'); }
 }
 export async function replaceApplication(target: string, incoming: string, backup: string, launch: (app: string) => Promise<unknown>): Promise<void> {

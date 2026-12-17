@@ -6,6 +6,15 @@ export function speakerEchoStatus(track: Pick<MediaStreamTrack, 'getSettings'>, 
   if (!enabled) return 'standard';
   return track.getSettings().echoCancellation === 'all' ? 'all' : 'unavailable';
 }
+export function appliedAudioProcessing(track: Pick<MediaStreamTrack, 'getSettings'> | undefined): Record<string, string | boolean> {
+  if (!track) return {};
+  const settings = track.getSettings();
+  const result: Record<string, string | boolean> = {};
+  if (typeof settings.echoCancellation === 'string' || typeof settings.echoCancellation === 'boolean') result.audioEchoCancellation = settings.echoCancellation;
+  if (typeof settings.noiseSuppression === 'boolean') result.audioNoiseSuppression = settings.noiseSuppression;
+  if (typeof settings.autoGainControl === 'boolean') result.audioAutoGainControl = settings.autoGainControl;
+  return result;
+}
 export async function requestMicrophone(enabled: boolean, current: Pick<MediaStreamTrack, 'getCapabilities'>): Promise<MediaStream> {
   let expired = false, timer: ReturnType<typeof setTimeout> | undefined;
   const audio = microphoneConstraints(enabled), mode = enabled ? 'all' : 'remote-only';

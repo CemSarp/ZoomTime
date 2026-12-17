@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { connectTailscale, setupTailscaleHost } from '../src/tailscale.ts';
+import { connectTailscale, repairTailscaleHost, setupTailscaleHost } from '../src/tailscale.ts';
 const status = JSON.stringify({ BackendState: 'Running', Self: { Online: true, DNSName: 'my-mac.tail123.ts.net.' }, CertDomains: ['my-mac.tail123.ts.net'] });
 const own = { TCP: { '8443': { HTTPS: true } }, Web: { 'my-mac.tail123.ts.net:8443': { Handlers: { '/': { Proxy: 'http://127.0.0.1:47831' } } } } };
 
@@ -78,4 +78,21 @@ test('supported host and guest CLI paths retain automatic connection of a stoppe
     }, required);
     assert.deepEqual(commands, [['status', '--json'], ['up', '--timeout=15s'], ['status', '--json']]);
   }
+});
+test('repairTailscaleHost migrates only the verified previous owned 8443 entry and refuses unrelated services', async () => {
+  const previous = 'wss://my-mac-old.tail123.ts.net:8443/zoomtime';
+  const oldOwn = { TCP: { '8443': { HTTPS: true }, '9000': { HTTPS: true } }, Web: { 'my-mac-old.tail123.ts.net:8443': { Handlers: { '/': { Proxy: 'http://127.0.0.1:47831' } } }, 'my-mac.tail123.ts.net:9000': { Handlers: { '/': { Proxy: 'http://127.0.0.1:3000' } } } } };
+  const commands: string[][] = []; let current: Record<string, unknown> = oldOwn;
+  const endpoint = await repairTailscaleHost(async args => {
+    commands.push(args);
+    if (args[0] === 'status') return status;
+    if (args[1] === '--https=8443' && args[2] === 'off') { current = { TCP: { '9000': { HTTPS: true } }, Web: { 'my-mac.tail123.ts.net:9000': { Handlers: { '/': { Proxy: 'http://127.0.0.1:3000' } } } } }; return ''; }
+    if (args[1] === '--bg') { current = own; return ''; }
+    return JSON.stringify(current);
+  }, previous);
+  assert.equal(endpoint, 'wss://my-mac.tail123.ts.net:8443/zoomtime');
+  assert.deepEqual(commands, [['status', '--json'], ['serve', 'status', '--json'], ['serve', 'status', '--json'], ['serve', '--https=8443', 'off'], ['serve', '--bg', '--https=8443', 'http://127.0.0.1:47831'], ['serve', 'status', '--json']]);
+  const foreign = { TCP: { '8443': { HTTPS: true } }, Web: { 'my-mac-old.tail123.ts.net:8443': { Handlers: { '/': { Proxy: 'http://127.0.0.1:9999' } } } } };
+  await assert.rejects(repairTailscaleHost(async args => args[0] === 'status' ? status : JSON.stringify(foreign), previous), /left it unchanged/);
+  await assert.rejects(repairTailscaleHost(async args => args[0] === 'status' ? status : JSON.stringify({ ...oldOwn, AllowFunnel: { 'my-mac-old.tail123.ts.net:8443': true } }), previous), /Funnel/);
 });

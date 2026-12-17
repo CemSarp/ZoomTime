@@ -44,6 +44,8 @@ export interface ZoomTimeBridge {
   renameMember(participantId: string, name: string): Promise<void>;
   revokeMember(participantId: string): Promise<void>;
   importInvitation(): Promise<void>;
+  updateEndpoint(endpoint: string): Promise<string>;
+  repairHostEndpoint(): Promise<string>;
   resetPairing(): Promise<void>;
   retryConnection(): Promise<void>;
   authorizeDeviceCheck(): Promise<void>;

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { microphoneConstraints, requestMicrophone, speakerEchoStatus } from '../src/audio-processing.ts';
+import { appliedAudioProcessing, microphoneConstraints, requestMicrophone, speakerEchoStatus } from '../src/audio-processing.ts';
 import { mediaEnvironment, FakeStream, FakeTrack, drain } from './media-fixtures.ts';
 
 test('disabled speaker reduction retains remote-call echo cancellation and ordinary speech processing', () => {
@@ -34,4 +34,10 @@ test('a microphone that ignores disabling broader cancellation is rejected and r
   const env = mediaEnvironment(context), track = new FakeTrack('audio'); Object.defineProperty(track, 'getSettings', { value: () => ({ echoCancellation: 'all' }) });
   env.devices.getUserMedia = async () => new FakeStream([track]);
   await assert.rejects(() => requestMicrophone(false, track), /mode could not change/); assert.equal(track.readyState, 'ended');
+});
+test('appliedAudioProcessing reports only redacted echo, noise and gain settings', () => {
+  assert.deepEqual(appliedAudioProcessing(undefined), {});
+  assert.deepEqual(appliedAudioProcessing({ getSettings: () => ({ echoCancellation: 'remote-only', noiseSuppression: true, autoGainControl: false, deviceId: 'secret-device', groupId: 'secret-group' }) }), {
+    audioEchoCancellation: 'remote-only', audioNoiseSuppression: true, audioAutoGainControl: false,
+  });
 });

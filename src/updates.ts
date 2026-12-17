@@ -123,15 +123,19 @@ export async function saveUpdate(release: UpdateAsset, downloads: string, progre
   const response = await githubResponse(release.url, signal ? AbortSignal.any([signal, AbortSignal.timeout(10 * 60_000)]) : AbortSignal.timeout(10 * 60_000));
   if (!response.body) throw new Error('GitHub returned an empty download.');
   let bytes = 0, percent = -1;
+  const hash = createHash('sha256');
   const meter = new Transform({ transform(chunk: Buffer, _encoding, callback) {
     bytes += chunk.length;
     if (bytes > release.size) { callback(new Error('The update download exceeds its expected size.')); return; }
+    hash.update(chunk);
     const next = Math.floor(bytes / release.size * 100);
     if (next !== percent) { percent = next; progress(next); }
     callback(null, chunk);
   } });
   await pipeline(Readable.fromWeb(response.body as Parameters<typeof Readable.fromWeb>[0]), meter, createWriteStream(partial, { flags: 'r+' }));
-  await verifyArchive(partial, release);
+  const info = await stat(partial);
+  if (bytes !== release.size || !info.isFile() || info.size !== release.size) throw new Error('The update download is incomplete. Try downloading it again.');
+  if (hash.digest('hex') !== release.sha256) throw new Error('The update checksum does not match. This download cannot be installed. Check again and retry.');
   const path = join(directory, release.name);
   await rename(partial, path);
   return path;
