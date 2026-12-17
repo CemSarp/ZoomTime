@@ -1,5 +1,10 @@
 # ZoomTime handoff
 
+## Post-build cleanup & single-app state — 2026-12-17
+
+- Removed duplicate `/Users/cemsarp/Applications/ZoomTime Testing/ZoomTime Experimental.app` and all disposable local build artifacts (`out/`, `.webpack/`), leaving `/Applications/ZoomTime.app` as the sole installed app in Applications and clearing duplicate Spotlight entries. User profiles/settings in `~/Library/Application Support/ZoomTime/` were preserved untouched.
+- Recorded the user's permanent post-build cleanup rule in `AGENTS.md`: after every build/release completes (once any release assets are uploaded/verified), always delete `out/` and `.webpack/` so the Mac stays clean and Spotlight does not index duplicate `ZoomTime.app` bundles.
+
 ## v0.6.0 published — 2026-12-17
 
 Published [v0.6.0 prerelease](https://github.com/CemSarp/ZoomTime/releases/tag/v0.6.0) from clean source commit `c56c68a07c6e428cc7b6a6da6047b25fbc31cf59` and annotated tag `v0.6.0` (`source.dirty: false`). Fast-forwarded `main` from `optimization` and pushed both branches and the tag. Preserved all historical releases, local installed apps, profiles, and backups. This evidence-only follow-up does not alter the signed application source or move the `v0.6.0` tag.
