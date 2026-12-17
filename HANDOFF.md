@@ -1,5 +1,12 @@
 # ZoomTime handoff
 
+## v0.6.0 release preparation — 2026-12-17 (branch `optimization`)
+
+Follow-up authorized release pass on top of `cbd96e6`:
+- `bd94992`: Added in-app Tailscale hostname-change recovery UI (`normalizeEndpointInput`, `updatePairingEndpoint`, `CallingService.updateEndpoint`, `repairTailscaleHost`, IPC `pairing:endpoint` / `pairing:repair-host`), redacted applied audio-processing diagnostics in `#statistics` (keeping `{ ideal: 'remote-only' }` unchanged per user choice), ScreenCaptureKit `userDeclined` (`-3801`) → `screen-permission` mapping and updated persistent-signing TCC recovery copy, updater staging optimizations (skipping redundant unpinned `codesign` before `verifyPinnedCode`, inline SHA-256 during `saveUpdate`, APFS `cp -cRp` clone backup with `ditto` fallback), and disabled Webpack source maps in production builds.
+- `e44be6e`: Dedicated formatting-only pass on all 33 `src/*.ts` files using `oxfmt` and `.oxfmtrc.json`.
+- Version bumped to `0.6.0` with [release notes](docs/releases/v0.6.0.md), updated README/AGENTS/AGENT_HANDOFF, ready for clean-source signed `arm64` build, verified `0.5.0 → 0.6.0` delta generation, `main` fast-forward, annotated tag `v0.6.0`, push, and GitHub prerelease publication. Final build hashes and publication evidence will be recorded below once built/published.
+
 ## Optimization and bug-fix pass — 2026-12-17 (branch `optimization`, uncommitted)
 
 Fast-forwarded local `main` to `codex/screen-capture` (`a518a96`, matching `origin/main`) and created branch `optimization` (preserving the pre-existing uncommitted 2026-11-27 handoff doc changes). No push, release, installed-app replacement, or live tailnet change was performed.

@@ -7,9 +7,9 @@
 A tiny, private video-call window that floats over your full-screen movie,<br>
 so your private group can watch together and still see each other.
 
-[![Release](https://img.shields.io/badge/release-v0.5.0_prerelease-ff6b6b?style=for-the-badge&logo=github)](https://github.com/CemSarp/ZoomTime/releases/tag/v0.5.0)
+[![Release](https://img.shields.io/badge/release-v0.6.0_prerelease-ff6b6b?style=for-the-badge&logo=github)](https://github.com/CemSarp/ZoomTime/releases/tag/v0.6.0)
 [![macOS](https://img.shields.io/badge/macOS-14%2B-000000?style=for-the-badge&logo=apple&logoColor=white)](#-get-it)
-[![Apple Silicon](https://img.shields.io/badge/Apple_Silicon-arm64-a259ff?style=for-the-badge)](https://github.com/CemSarp/ZoomTime/releases/download/v0.5.0/ZoomTime-darwin-arm64-0.5.0.zip)
+[![Apple Silicon](https://img.shields.io/badge/Apple_Silicon-arm64-a259ff?style=for-the-badge)](https://github.com/CemSarp/ZoomTime/releases/download/v0.6.0/ZoomTime-darwin-arm64-0.6.0.zip)
 
 
 [![Electron](https://img.shields.io/badge/Electron-44-47848F?style=flat-square&logo=electron&logoColor=white)](https://www.electronjs.org/)
@@ -24,7 +24,7 @@ so your private group can watch together and still see each other.
 
 </div>
 
-> **v0.5.0 prerelease:** private2–5-person calls, local overall/per-person volume, refined icon controls and live speaker echo switching. All participants should use the current release. Apple Silicon/macOS14+ required. [Release notes](docs/releases/v0.5.0.md).
+> **v0.6.0 prerelease:** private 2–5-person calls with lower idle/call power usage, in-app Tailscale hostname recovery (preserving group keys), faster incremental update staging, applied audio-mode diagnostics, and lifecycle bug fixes. Apple Silicon / macOS 14+ required. [Release notes](docs/releases/v0.6.0.md).
 > **Updates:** this is the first release with persistent signing and a native incremental updater. Migrate once from older builds; subsequent compatible releases can use signed deltas with automatic verified full fallback. **Check → Update ZoomTime → Restart to update**. No background checks. The first migration is a full download and normal macOS approvals may be needed. [Migration/update guide](docs/UPDATES.md).
 > **Local volume:** open **•••** for remembered overall call volume and a separate slider per participant, in Normal/Mini. These change only what you hear; macOS output volume still applies. **Reduce speaker echo** in Settings switches during a call without rejoining; expand **How it works** for its limits.
 > **Known screen-share/screen-capture permission bug remains unresolved:** macOS may repeatedly request Screen Recording access or refuse capture after permission is enabled. Recovery guidance is available, but this release does not claim a fix. Screen capture is local diagnostic output only; partner screen transmission and protected-video capture are not implemented.
@@ -246,10 +246,10 @@ flowchart LR
 
 | Your Mac (Apple menu → About This Mac) | Download |
 | --- | --- |
-| 🍏 Apple chip (M1, M2, M3, M4, M5…) | **[ZoomTime for Apple Silicon (arm64)](https://github.com/CemSarp/ZoomTime/releases/download/v0.5.0/ZoomTime-darwin-arm64-0.5.0.zip)** |
+| 🍏 Apple chip (M1, M2, M3, M4, M5…) | **[ZoomTime for Apple Silicon (arm64)](https://github.com/CemSarp/ZoomTime/releases/download/v0.6.0/ZoomTime-darwin-arm64-0.6.0.zip)** |
 | Intel processor / Rosetta | **Deprecated.** No future builds or updates; old releases remain in GitHub history. |
 
-New development requires **Apple Silicon (arm64), macOS 14 or later**. Historical releases, including v0.3.4, remain unchanged. You don't need Node, Xcode or any developer tools. [All release files and checksums →](https://github.com/CemSarp/ZoomTime/releases/tag/v0.5.0)
+New development requires **Apple Silicon (arm64), macOS 14 or later**. Historical releases, including v0.3.4 and v0.5.0, remain unchanged. You don't need Node, Xcode or any developer tools. [All release files and checksums →](https://github.com/CemSarp/ZoomTime/releases/tag/v0.6.0)
 
 > [!NOTE]
 > This is a free, private build. It isn't notarized by Apple, so macOS may ask you to approve it once. Use [Apple's per-app "Open Anyway" steps](https://support.apple.com/en-gb/102445) for the build you downloaded. Never turn Gatekeeper off.
@@ -262,7 +262,7 @@ For in-app installation, keep **ZoomTime.app** or **ZoomTime Experimental.app** 
 
 ```mermaid
 flowchart LR
-    S1["1️⃣ Install 0.5.0 on every participating Mac"] --> S2["2️⃣ Join the same Tailscale network, each with your own account"]
+    S1["1️⃣ Install 0.6.0 on every participating Mac"] --> S2["2️⃣ Join the same Tailscale network, each with your own account"]
     S2 --> S3["3️⃣ Host Mac: Host on this Mac, add named members and copy each invitation"]
     S3 --> S4["4️⃣ Each guest: Paste my invitation"]
     S4 --> R(["✅ Ready to call!"])
@@ -310,7 +310,8 @@ flowchart LR
     V32 --> V33["0.3.3 · Guest pairing fix"]
     V33 --> V34["0.3.4 · Updates, windows and experimental audio"]
     V34 --> V40["0.4.0 · Private group calls"]
-    V40 --> V50["0.5.0 · Signed updates, volume, live echo and refined UI"]:::now
+    V40 --> V50["0.5.0 · Signed updates, volume, live echo and refined UI"]
+    V50 --> V60["0.6.0 · Power/perf optimizations, hostname recovery & diagnostics"]:::now
     V50 --> NEXT["🧪 Real multi-Mac movie-night tests"]:::next
 
     classDef now fill:#ff6b6b,stroke:#c92a2a,color:#fff,stroke-width:2px
@@ -318,7 +319,7 @@ flowchart LR
 ```
 
 > [!IMPORTANT]
-> **v0.5.0 is a prerelease.** An earlier host full-screen test passed; Safari overlay and rapid native Spaces/Dock reliability still need physical verification. Local automated checks do not establish physical acceptance. These real-world checks are **still pending**: installing on the partner's Mac, a call between two different home networks and a three-hour movie session. ZoomTime configures no STUN/TURN; Tailscale may use its encrypted DERP relay, and some network combinations may still not connect. See [release acceptance](docs/ACCEPTANCE.md).
+> **v0.6.0 is a prerelease.** An earlier host full-screen test passed; Safari overlay and rapid native Spaces/Dock reliability still need physical verification. Local automated checks do not establish physical acceptance. These real-world checks are **still pending**: installing/updating on the partner's Mac, a call between two different home networks, quiet-room acoustic testing, real Screen Recording TCC recovery on a user-launched signed copy, and a three-hour movie session. ZoomTime configures no STUN/TURN; Tailscale may use its encrypted DERP relay, and some network combinations may still not connect. See [release acceptance](docs/ACCEPTANCE.md).
 
 ### 🙅 What ZoomTime intentionally doesn't do
 
@@ -336,7 +337,7 @@ No chat · no partner screen transmission or movie streaming · no playback sync
 | 🏛️ | [Architecture and reasons](docs/ARCHITECTURE.md) | Every design decision and why it was made |
 | ✅ | [Release acceptance](docs/ACCEPTANCE.md) | Real-world tests that must pass before a full release |
 | 🧪 | [Verification](docs/VERIFICATION.md) | Automated and packaged test evidence |
-| 📝 | [Release notes v0.5.0](docs/releases/v0.5.0.md) | What's in the current prerelease |
+| 📝 | [Release notes v0.6.0](docs/releases/v0.6.0.md) | What's in the current prerelease |
 | 🤝 | [Handoff](HANDOFF.md) | Current project status for maintainers |
 | 🤖 | [Agent handoff](docs/AGENT_HANDOFF.md) | Cross-agent orientation and open hostname and audio investigations |
 
