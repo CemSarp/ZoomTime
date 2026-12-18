@@ -74,4 +74,6 @@ export interface ZoomTimeBridge {
     callback: (action: IncomingWidgetAction) => void,
   ): () => void;
   testIncomingRing(): Promise<void>;
+  chooseRingtone(): Promise<WindowState>;
+  resetRingtone(): Promise<WindowState>;
 }

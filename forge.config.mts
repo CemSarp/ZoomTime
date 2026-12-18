@@ -29,7 +29,7 @@ const config: ForgeConfig = {
       forgeConfig.packagerConfig!.extraResource = [
         resolve('out', 'native', arch, 'ZoomTimeCapture'),
         resolve('build/signing-policy.json'),
-        resolve('build/ringtone.wav'),
+        resolve('build/ringtone.mp3'),
       ];
     },
   },

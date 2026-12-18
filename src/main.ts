@@ -54,7 +54,13 @@ import {
 } from './native-installation.ts';
 import { CallingService } from './calling-service.ts';
 import { ScreenCapture } from './screen-capture.ts';
-import { RingtonePlayer } from './ringtone.ts';
+import {
+  clearCustomRingtone,
+  installCustomRingtone,
+  resolveRingtoneFile,
+  RINGTONE_EXTENSIONS,
+  RingtonePlayer,
+} from './ringtone.ts';
 import type { IncomingWidgetData } from './incoming-preload.ts';
 import { requireAppleSilicon } from './platform.ts';
 
@@ -330,11 +336,15 @@ async function createWindow(): Promise<void> {
     if (!window.isDestroyed() && !window.webContents.isDestroyed())
       window.webContents.setBackgroundThrottling(!calling.localInUse);
   };
-  const ringtone = new RingtonePlayer(
-    app.isPackaged
-      ? join(process.resourcesPath, 'ringtone.wav')
-      : join(app.getAppPath(), 'build', 'ringtone.wav'),
-  );
+  const defaultRingtone = app.isPackaged
+    ? join(process.resourcesPath, 'ringtone.mp3')
+    : join(app.getAppPath(), 'build', 'ringtone.mp3');
+  const ringtoneDir = join(app.getPath('userData'), 'custom-ringtone');
+  const resolvedRingtone = resolveRingtoneFile(defaultRingtone, ringtoneDir);
+  if (!resolvedRingtone.custom && preferences.ringtoneName) {
+    preferences = { ...preferences, ringtoneName: null };
+  }
+  const ringtone = new RingtonePlayer(resolvedRingtone.file);
   const widgetEntry = app.isPackaged
     ? 'zoomtime://app/incoming_widget/index.html'
     : INCOMING_WIDGET_WEBPACK_ENTRY;
@@ -544,6 +554,34 @@ async function createWindow(): Promise<void> {
       tone: 0,
       preview: true,
     });
+  });
+  ipcMain.handle('ringtone:choose', async (event) => {
+    authorize(event);
+    const picked = await dialog.showOpenDialog(window, {
+      title: 'Choose ringtone',
+      buttonLabel: 'Use ringtone',
+      properties: ['openFile'],
+      filters: [{ name: 'Audio files', extensions: [...RINGTONE_EXTENSIONS] }],
+    });
+    if (picked.canceled || picked.filePaths.length === 0) return state();
+    const installed = await installCustomRingtone(
+      picked.filePaths[0],
+      ringtoneDir,
+    );
+    ringtone.setFile(installed.file);
+    preferences = { ...preferences, ringtoneName: installed.name };
+    save();
+    publish();
+    return state();
+  });
+  ipcMain.handle('ringtone:reset', async (event) => {
+    authorize(event);
+    await clearCustomRingtone(ringtoneDir);
+    ringtone.setFile(defaultRingtone);
+    preferences = { ...preferences, ringtoneName: null };
+    save();
+    publish();
+    return state();
   });
   const calling = new CallingService(
     join(app.getPath('userData'), 'pairing.bin'),
@@ -771,7 +809,7 @@ async function createWindow(): Promise<void> {
       )
     )
       throw new Error('Invalid preferences.');
-    preferences = decoded;
+    preferences = { ...decoded, ringtoneName: preferences.ringtoneName };
     nativeTheme.themeSource = preferences.theme;
     window.setBackgroundColor(windowBg());
     applyAlwaysOnTop();

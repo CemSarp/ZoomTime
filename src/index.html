@@ -212,9 +212,16 @@
         </select>
       </label>
       <label class="setting-row" for="ringtone">
-        <span><strong>Incoming call ringtone</strong><small>Play a soft chime and show the top call widget when someone calls.</small></span>
+        <span><strong>Incoming call ringtone</strong><small>Play a chime and show the top call widget when someone calls.</small></span>
         <input id="ringtone" type="checkbox" role="switch" checked />
       </label>
+      <div class="setting-row setting-action-row">
+        <span><strong>Ringtone sound</strong><small id="ringtone-name">Default</small></span>
+        <div class="setting-btn-group">
+          <button id="choose-ringtone" type="button">Choose audio...</button>
+          <button id="reset-ringtone" type="button" disabled>Use default</button>
+        </div>
+      </div>
       <div class="setting-row setting-action-row">
         <span><strong>Preview call alert</strong><small>Test the ringtone and top-of-screen incoming call widget.</small></span>
         <button id="test-ring" type="button">Test ring</button>

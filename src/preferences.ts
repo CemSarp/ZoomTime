@@ -11,6 +11,19 @@ export interface Preferences {
   speakerEchoReduction: boolean;
   theme: ThemePreference;
   ringtone: boolean;
+  ringtoneName: string | null;
+}
+function decodeRingtoneName(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const cleaned = Array.from(value)
+    .filter((ch) => {
+      const code = ch.charCodeAt(0);
+      return code >= 32 && code !== 127 && ch !== '/' && ch !== '\\';
+    })
+    .join('')
+    .trim()
+    .slice(0, 80);
+  return cleaned.length > 0 ? cleaned : null;
 }
 export function decodePreferences(value: unknown): Preferences {
   const p =
@@ -39,6 +52,7 @@ export function decodePreferences(value: unknown): Preferences {
         : 24,
     theme: p.theme === 'light' || p.theme === 'dark' ? p.theme : 'system',
     ringtone: typeof p.ringtone === 'boolean' ? p.ringtone : true,
+    ringtoneName: decodeRingtoneName(p.ringtoneName),
   };
 }
 export function videoConstraints(quality: VideoQuality): MediaTrackConstraints {

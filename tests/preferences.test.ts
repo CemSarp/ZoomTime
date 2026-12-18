@@ -4,9 +4,9 @@ import * as preferences from '../src/preferences.ts';
 
 test('untrusted preferences normalize and quality requests remain adaptable', () => {
   assert.deepEqual(preferences.decodePreferences({ mirror: false, miniSelf: true, quality: '1080p', previewSize: 35 }),
-    { mirror: false, miniSelf: true, quality: '1080p', previewSize: 35, normalAlwaysOnTop: false, miniAlwaysOnTop: true, speakerEchoReduction: false, outputVolume: 100, theme: 'system', ringtone: true });
+    { mirror: false, miniSelf: true, quality: '1080p', previewSize: 35, normalAlwaysOnTop: false, miniAlwaysOnTop: true, speakerEchoReduction: false, outputVolume: 100, theme: 'system', ringtone: true, ringtoneName: null });
   assert.deepEqual(preferences.decodePreferences({ mirror: 'yes', miniSelf: 1, quality: '4k', previewSize: Infinity }),
-    { mirror: true, miniSelf: false, quality: '720p', previewSize: 24, normalAlwaysOnTop: false, miniAlwaysOnTop: true, speakerEchoReduction: false, outputVolume: 100, theme: 'system', ringtone: true });
+    { mirror: true, miniSelf: false, quality: '720p', previewSize: 24, normalAlwaysOnTop: false, miniAlwaysOnTop: true, speakerEchoReduction: false, outputVolume: 100, theme: 'system', ringtone: true, ringtoneName: null });
   assert.equal(preferences.decodePreferences({ previewSize: 100 }).previewSize, 45);
   assert.deepEqual(preferences.videoConstraints('1080p'), { width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 30, max: 30 } });
   assert.deepEqual(preferences.videoConstraints('360p'), { width: { ideal: 640 }, height: { ideal: 360 }, frameRate: { ideal: 24, max: 24 } });
@@ -47,4 +47,8 @@ test('theme and ringtone preferences validate and migrate safely', () => {
   assert.equal(preferences.decodePreferences(null).ringtone, true);
   assert.equal(preferences.decodePreferences({ ringtone: false }).ringtone, false);
   assert.equal(preferences.decodePreferences({ ringtone: 'yes' }).ringtone, true);
+  assert.equal(preferences.decodePreferences(null).ringtoneName, null);
+  assert.equal(preferences.decodePreferences({ ringtoneName: 'bell.mp3' }).ringtoneName, 'bell.mp3');
+  assert.equal(preferences.decodePreferences({ ringtoneName: 'a/b\\c\n.mp3' }).ringtoneName, 'abc.mp3');
+  assert.equal(preferences.decodePreferences({ ringtoneName: '   ' }).ringtoneName, null);
 });

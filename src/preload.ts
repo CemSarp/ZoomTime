@@ -90,5 +90,7 @@ const bridge: ZoomTimeBridge = {
     return () => ipcRenderer.removeListener('incoming:action', handler);
   },
   testIncomingRing: () => ipcRenderer.invoke('incoming:test'),
+  chooseRingtone: () => ipcRenderer.invoke('ringtone:choose'),
+  resetRingtone: () => ipcRenderer.invoke('ringtone:reset'),
 };
 contextBridge.exposeInMainWorld('zoomtime', bridge);

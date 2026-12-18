@@ -180,6 +180,9 @@ function applyPreferences(): void {
   element<HTMLSelectElement>('theme').value = preferences.theme;
   document.documentElement.dataset.theme = preferences.theme;
   element<HTMLInputElement>('ringtone').checked = preferences.ringtone;
+  element('ringtone-name').textContent = preferences.ringtoneName ?? 'Default';
+  element<HTMLButtonElement>('reset-ringtone').disabled =
+    !preferences.ringtoneName;
   renderSpeakerEcho();
   selfPreview.style.width = `${preferences.previewSize}%`;
   element('mini-self').setAttribute(
@@ -940,6 +943,40 @@ element('ringtone').addEventListener('change', () => {
 element('test-ring').addEventListener('click', () =>
   run(() => window.zoomtime.testIncomingRing()),
 );
+element('choose-ringtone').addEventListener('click', async () => {
+  show('settings-error', false);
+  const choose = element<HTMLButtonElement>('choose-ringtone');
+  const reset = element<HTMLButtonElement>('reset-ringtone');
+  choose.disabled = true;
+  reset.disabled = true;
+  try {
+    applyWindow(await window.zoomtime.chooseRingtone());
+  } catch (cause) {
+    error(cause);
+    element('settings-error').textContent = uiError;
+    show('settings-error', true);
+  } finally {
+    choose.disabled = false;
+    reset.disabled = !preferences.ringtoneName;
+  }
+});
+element('reset-ringtone').addEventListener('click', async () => {
+  show('settings-error', false);
+  const choose = element<HTMLButtonElement>('choose-ringtone');
+  const reset = element<HTMLButtonElement>('reset-ringtone');
+  choose.disabled = true;
+  reset.disabled = true;
+  try {
+    applyWindow(await window.zoomtime.resetRingtone());
+  } catch (cause) {
+    error(cause);
+    element('settings-error').textContent = uiError;
+    show('settings-error', true);
+  } finally {
+    choose.disabled = false;
+    reset.disabled = !preferences.ringtoneName;
+  }
+});
 element('preview-size').addEventListener('input', () => {
   selfPreview.style.width = `${element<HTMLInputElement>('preview-size').value}%`;
 });
