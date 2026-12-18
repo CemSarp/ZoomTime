@@ -1,5 +1,21 @@
 # ZoomTime handoff
 
+## v0.8.0 published & installed — 2026-12-18
+
+Published [v0.8.0 prerelease](https://github.com/CemSarp/ZoomTime/releases/tag/v0.8.0) from clean source commit `ac4a051` and annotated tag `v0.8.0` (`source.dirty: false`), replaced `/Applications/ZoomTime.app` with the verified signed `0.8.0` build (preserving `~/Library/Application Support/ZoomTime/`), pushed `main` + `v0.8.0`, and deleted disposable `out/` and `.webpack/` artifacts per the permanent post-build cleanup rule.
+
+Commits included in `v0.8.0`:
+- `dd08a45`: Local-only 90-day call history & missed-call tracking + calm Activity insights dashboard, `480p`/`720p`/`1080p`/`1440p` screen capture quality wired through the Swift helper, wider two-column Settings dialog, removed top-right minimize button, and fixed full-screen always-on-top overlay bug.
+- `ac4a051`: Bumped version to `0.8.0` and added `docs/releases/v0.8.0.md`.
+
+Published `v0.8.0` assets (all 7 GitHub assets matched local sizes and SHA-256 digests):
+- `ZoomTime-darwin-arm64-0.8.0.zip`: `128453770` bytes, SHA-256 `18bc4872a6a2d55ad4540407e3bd5b6ba59e0279a47756046649ca152ec5f6da`
+- `ZoomTime-darwin-arm64-0.7.0-to-0.8.0.delta`: `75106` bytes (~99.94% smaller than full ZIP), SHA-256 `fa763d0572c5c6982e776bd414e18f8db257be0a6538d39d818afd07e1ef3eb4` (built from published `v0.7.0` base SHA-256 `a6edfafc1525340622c3afb5e59b95ef1bbda3e7d71689ab8ae52b0ab185014d` via Sparkle 2.9.5 `BinaryDelta`; reconstructed bundle matched `treeDigest` and pinned signatures byte-for-byte)
+- `ZoomTime-native-arm64-0.8.0.json`: `875` bytes, SHA-256 `4baf649c258576243569aa1203151a78335e1c3039ccb75aef6b913784549e05`
+- `ZoomTime-native-arm64-0.8.0.json.sig`: `2404` bytes, SHA-256 `bcbb517ce3fb9b0c5d71527c4296c8998d6e6b86a4fa1a56d70898188908bd30`
+- `build-manifest.json`: `1400` bytes, SHA-256 `155777d8a9c3eb66ec59ec12451057badc59fe8de6a16f1e9b773ecb539f25b2`
+- `SHA256SUMS` (`495` bytes) and `INSTALL.md` (`3784` bytes)
+
 ## Call history & activity dashboard, 480p–1440p screen quality, wide Settings & full-screen overlay fix — 2026-12-18 (on `main`, unpublished)
 
 Implemented on `main` on top of `d839de0` (no push, release publication, or `/Applications/ZoomTime.app` replacement yet):
