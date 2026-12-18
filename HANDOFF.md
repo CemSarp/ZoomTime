@@ -1,5 +1,23 @@
 # ZoomTime handoff
 
+## v0.7.0 published, installed & branches closed — 2026-12-18
+
+Published [v0.7.0 prerelease](https://github.com/CemSarp/ZoomTime/releases/tag/v0.7.0) from clean source commit `c418081` and annotated tag `v0.7.0` (`source.dirty: false`), replaced `/Applications/ZoomTime.app` with the verified signed `0.7.0` build (preserving `~/Library/Application Support/ZoomTime/`), fast-forwarded and pushed `main`, closed `optimization` and `codex/screen-capture` locally and on `origin` (only `main` remains on `origin`; local-only `codex/group-calls` remains checked out in external worktree `/Users/cemsarp/.codex/worktrees/group-calls/ZoomTime`), and deleted disposable `out/` and `.webpack/` artifacts per the permanent post-build cleanup rule.
+
+Commits included in `v0.7.0`:
+- `6acdb6c`: Screen Recording TCC root-cause fix & explicit **Reset saved entry** (`tccutil`), custom pastel app icon, pastel Light & Dark UI redesign, and incoming-call ringtone + stateless zero-media notch widget.
+- `c418081`: Replaced default ringtone with user-provided MP3 (`build/ringtone.mp3`), added custom user ringtone picker/reset in Settings (stored privately under `userData/custom-ringtone/` with `0o600` permissions, validated via `/usr/bin/afinfo`), added `docs/releases/v0.7.0.md`, and bumped version to `0.7.0`.
+
+Published `v0.7.0` assets (all 7 GitHub assets matched local sizes and SHA-256 digests):
+- `ZoomTime-darwin-arm64-0.7.0.zip`: `128445534` bytes, SHA-256 `a6edfafc1525340622c3afb5e59b95ef1bbda3e7d71689ab8ae52b0ab185014d`
+- `ZoomTime-darwin-arm64-0.6.0-to-0.7.0.delta`: `1428066` bytes (~98.9% smaller than full ZIP), SHA-256 `7bc8914efe80737349bddbbda77b92401180ffb71e96f71f17095e3271656ede` (built from published `v0.6.0` base SHA-256 `1b44ee88c72a2d3c160cad7f3b1d4306ed88b6d9b2d7108688e3f94521c28f95` via Sparkle 2.9.5 `BinaryDelta`; reconstructed bundle matched `treeDigest` and pinned signatures byte-for-byte)
+- `ZoomTime-native-arm64-0.7.0.json`: `877` bytes, SHA-256 `728220944e6c14b035b55267da1928533c2dd6485800dd9644d8fb7c65c02479`
+- `ZoomTime-native-arm64-0.7.0.json.sig`: `2404` bytes, SHA-256 `53432e1afae53c0fee779fde0d4b428b6440e87e3f4d3c79aeb2f28d31bdb15b`
+- `build-manifest.json`: `1402` bytes, SHA-256 `1d01287acea6bde4a29b4b9ed21b00d352b026b3cee29d68b54fd0a881aa48ce`
+- `SHA256SUMS` (`495` bytes) and `INSTALL.md` (`3784` bytes)
+
+Verification: 165/165 unit tests, `tsc --noEmit`, `oxlint` (0 warnings/errors), `npm run test:ui` (8/8 groups, 47 static buttons), `git diff --check`, pinned `codesign --verify --deep --strict` on installed `/Applications/ZoomTime.app` and `ZoomTimeCapture`, and byte-for-byte delta reconstruction. Pending physical gates: confirming first real Screen Recording grant after TCC reset, two-Mac incoming call + ringtone test, quiet-room acoustics, two-network/no-TURN, Safari/Spaces, and 3-hour session.
+
 ## Screen Recording TCC fix, pastel icon, Light/Dark redesign & incoming-call ringtone/widget — 2026-12-18 (branch `optimization`, unpublished)
 
 Implemented on `optimization` on top of `8382c0e` (no push, GitHub release, `/Applications/ZoomTime.app` replacement, or live tailnet change):
