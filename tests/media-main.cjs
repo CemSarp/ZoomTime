@@ -7,7 +7,7 @@ const root = process.cwd();
 const startedAt=Date.now();
 const windows = new Map(), clients = new Map(), reports = new Map(), ready = new Set(), timers = new Set();
 const identityReports=new Map(),dropRequests=new Set(),pendingCaptures=new Set();let snapshot=new Map();
-const authorized=new Set(),permissionResults=new Map(),qualityResults=new Map(),checkResults=new Map(),checkRaceResults=new Map(),echoResults=new Map(),echoChanges=new Map();
+const authorized=new Set(),permissionResults=new Map(),qualityResults=new Map(),checkResults=new Map(),checkRaceResults=new Map(),echoResults=new Map(),echoChanges=new Map(),screenShareResults=new Map();
 const entry='zoomtime://app/main_window/index.html';
 protocol.registerSchemesAsPrivileged([{scheme:'zoomtime',privileges:{standard:true,secure:true,supportFetchAPI:true}}]);
 let server;
@@ -57,7 +57,7 @@ app.whenReady().then(async () => {
     const role = [...windows].find(([,w]) => w.webContents === event.sender)?.[0];
     if (result.type === 'echo-probe') echoResults.set(role,result);
     if (result.type === 'echo-change') echoChanges.set(role,result);
-    if (result.type === 'ready') ready.add(role); else { reports.set(role, result); if(result.type==='report')identityReports.set(role,result); if(result.type==='capture-pending')pendingCaptures.add(role); if(result.type==='permission-probe')permissionResults.set(role,result); if(result.type==='quality')qualityResults.set(role,result); if(result.type==='check')checkResults.set(role,result); if(result.type==='check-race')checkRaceResults.set(role,result); }
+    if (result.type === 'ready') ready.add(role); else { reports.set(role, result); if(result.type==='report')identityReports.set(role,result); if(result.type==='capture-pending')pendingCaptures.add(role); if(result.type==='permission-probe')permissionResults.set(role,result); if(result.type==='quality')qualityResults.set(role,result); if(result.type==='check')checkResults.set(role,result); if(result.type==='check-race')checkRaceResults.set(role,result); if(result.type==='screen-share')screenShareResults.set(role,result); }
   });
   const makeWindow=async role=>{
     const window = new BrowserWindow({ width: 400, height: 300, show: true, webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: false, autoplayPolicy: 'no-user-gesture-required', preload: join(root, 'tests/media-preload.cjs') } });
@@ -108,6 +108,12 @@ app.whenReady().then(async () => {
   action('host','check-start'); await wait(()=>checkResults.get('host')?.state.active,'Device check can restart after failure');
   action('host','check-stop'); await wait(()=>checkResults.get('host')?.liveTracks===0,'Repeated check releases devices');
   if (process.argv.includes('--check-only')) { console.log('DEVICE_CHECK_TEST_PASS: camera, meter, explicit monitor, latest Off wins, stop, late capture cancellation, failure and retry; generated devices, no hardware.'); return; }
+  action('host','screen-share');
+  await wait(()=>screenShareResults.has('host'),'Screen-share decode produces a result');
+  const screenShare=screenShareResults.get('host');
+  assert.equal(screenShare.trackAppeared,true,`ScreenShare decodes encoded H.264 into a track (${JSON.stringify(screenShare)})`);
+  assert.equal(screenShare.trackLive,true,'The decoded screen track is live');
+  assert.equal(screenShare.trackAfterStop,'ended','Stopping ScreenShare ends its track');
   const requestStarted=Date.now();dropRequests.add('host');action('host','start');await wait(()=>reports.get('host')?.liveTracks===2,'Outgoing capture awaits a deliberately lost call request');
   await wait(()=>reports.get('host')?.liveTracks===0,'Lost call-request acknowledgement must end capture within 30 seconds',35000);
   const requestTimeoutMs=Date.now()-requestStarted;
