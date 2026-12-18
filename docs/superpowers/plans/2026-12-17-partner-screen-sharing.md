@@ -1,8 +1,9 @@
 # Partner screen sharing — analysis and implementation plan
 
 Date: 2026-12-17, re-analyzed against v0.8.0 on 2026-12-18. Status: **Phase 0 complete;
-Step 1 (native transport + indicator exclusion) and Step 2 (main-process call-session capture
-+ frame relay) implemented and verified on 2026-12-18.**
+Step 1 (native transport + indicator exclusion), Step 2 (main-process call-session capture
++ frame relay), Step 3 (bridge methods) and Step 4 (renderer decode helper + generated-media
+decode check) implemented and verified on 2026-12-18.**
 This extends the 2026-10-17 native screen-capture scope revision, which explicitly deferred
 partner transmission ("Partner screen transmission is not implemented", confirmed again in
 the v0.7.0 and v0.8.0 release notes).
@@ -74,6 +75,20 @@ unchanged since before this feature. The unit suite (`npm test`, 171/171), `type
 and `test:capture` are the per-step gates and are green; the UI suite's device-check step is an
 environment limitation here (AudioContext/fake-device timing), so Step 6 UI verification must
 interpret UI-suite results with this known failure in mind.
+
+### Test environment note — `test:media` frozen-video (2026-12-18)
+
+`npm run test:media` fails at "One frozen-video outage must not cause repeated ICE
+restarts" (the second-call frozen-video phase). Confirmed **pre-existing**: the identical
+failure occurs with this feature's media-harness additions stashed, and the call engine
+(`media-call.ts`/`media-peer.ts`/`coordinator.ts`) is byte-identical to `main`. Root
+cause: the `apply()` generation-change `last.frameAt` reset introduced in `cbd96e6` (on
+`main`) clears the receiver's sticky stale state after the first host-led ICE restart, so
+one continuous frozen-video outage re-arms and drives a second restart (generation 3+).
+The `VERIFICATION.md` 30.019s bounded-recovery pass predates that commit (`6a7bdc4`,
+2026-10-14). `test:media` is not a per-step gate, and the Step 4 screen-share decode check
+passes before this phase. A focused engine fix — bounded recovery must survive a generation
+change — is pending and tracked separately from this feature.
 
 ## 0. Baseline update — what changed since the 2026-12-17 analysis (v0.6.0 → v0.8.0)
 
