@@ -38,6 +38,11 @@ export interface ZoomTimeBridge {
   onScreenCaptureState(
     callback: (state: ScreenCaptureState) => void,
   ): () => void;
+  startCallScreenCapture(selection: CaptureSelection): Promise<void>;
+  stopCallScreenCapture(): Promise<void>;
+  onScreenFrame(
+    callback: (frame: ArrayBuffer, keyframe: boolean) => void,
+  ): () => void;
   getUpdateState(): Promise<UpdateState>;
   checkForUpdates(): Promise<void>;
   downloadUpdate(): Promise<void>;

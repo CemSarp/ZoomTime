@@ -65,6 +65,16 @@ Evidence under `out/verification/phase0/` (`e1-e3-probe.json`, `e3-dot-compariso
   helper restart, and the resetPermission guard. Full suite 171/171, `typecheck`, `lint`, and
   both `test:capture` checks clean.
 
+### Test environment note (2026-12-18)
+
+`npm run test:ui` fails on this Mac at "Device check starts explicitly"
+(`tests/ui-browser.ts` device-check step). Verified **pre-existing**: a pure `main`
+(`a4e372f`) worktree fails identically, and `src/device-check.ts` / the device-check test are
+unchanged since before this feature. The unit suite (`npm test`, 171/171), `typecheck`, `lint`,
+and `test:capture` are the per-step gates and are green; the UI suite's device-check step is an
+environment limitation here (AudioContext/fake-device timing), so Step 6 UI verification must
+interpret UI-suite results with this known failure in mind.
+
 ## 0. Baseline update — what changed since the 2026-12-17 analysis (v0.6.0 → v0.8.0)
 
 Verified by `git diff 8382c0e..main` (main @ `a4e372f`, "Record v0.8.0 publication

@@ -28,6 +28,17 @@ const bridge: ZoomTimeBridge = {
     ipcRenderer.on('screen:state', handler);
     return () => ipcRenderer.removeListener('screen:state', handler);
   },
+  startCallScreenCapture: (selection) =>
+    ipcRenderer.invoke('screen:call-start', selection),
+  stopCallScreenCapture: () => ipcRenderer.invoke('screen:call-stop'),
+  onScreenFrame: (callback) => {
+    const handler = (
+      _event: Electron.IpcRendererEvent,
+      payload: { frame: ArrayBuffer; keyframe: boolean },
+    ) => callback(payload.frame, payload.keyframe);
+    ipcRenderer.on('screen:frame', handler);
+    return () => ipcRenderer.removeListener('screen:frame', handler);
+  },
   getUpdateState: () => ipcRenderer.invoke('updates:state'),
   checkForUpdates: () => ipcRenderer.invoke('updates:check'),
   downloadUpdate: () => ipcRenderer.invoke('updates:download'),
