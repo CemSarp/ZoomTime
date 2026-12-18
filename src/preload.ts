@@ -1,5 +1,9 @@
 import { contextBridge, ipcRenderer } from 'electron';
-import type { WindowState, ZoomTimeBridge } from './bridge.ts';
+import type {
+  IncomingWidgetAction,
+  WindowState,
+  ZoomTimeBridge,
+} from './bridge.ts';
 import type { UpdateState } from './updates.ts';
 import type { CallingEvent } from './calling-state.ts';
 import type { ScreenCaptureState } from './screen-capture.ts';
@@ -7,6 +11,8 @@ import type { ScreenCaptureState } from './screen-capture.ts';
 const bridge: ZoomTimeBridge = {
   getScreenCaptureState: () => ipcRenderer.invoke('screen:state'),
   openScreenCaptureSettings: () => ipcRenderer.invoke('screen:settings'),
+  resetScreenCapturePermission: () =>
+    ipcRenderer.invoke('screen:reset-permission'),
   discoverScreenSources: (request) =>
     ipcRenderer.invoke('screen:discover', request),
   startScreenCapture: (selection) =>
@@ -75,5 +81,14 @@ const bridge: ZoomTimeBridge = {
     ipcRenderer.on('window:state', handler);
     return () => ipcRenderer.removeListener('window:state', handler);
   },
+  onIncomingAction: (callback) => {
+    const handler = (
+      _event: Electron.IpcRendererEvent,
+      action: IncomingWidgetAction,
+    ) => callback(action);
+    ipcRenderer.on('incoming:action', handler);
+    return () => ipcRenderer.removeListener('incoming:action', handler);
+  },
+  testIncomingRing: () => ipcRenderer.invoke('incoming:test'),
 };
 contextBridge.exposeInMainWorld('zoomtime', bridge);

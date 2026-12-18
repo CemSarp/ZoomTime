@@ -59,6 +59,14 @@ Local evidence may contain visible private desktop content. It stays ignored und
 
 Primary references: [Apple ScreenCaptureKit](https://developer.apple.com/documentation/screencapturekit), [hardware-required VideoToolbox encoding](https://developer.apple.com/documentation/videotoolbox/kvtvideoencoderspecification_requirehardwareacceleratedvideoencoder), plus the installed SDK's `SCStream.h`, `CGWindow.h`, `CGDirectDisplay.h`, `CGDisplayStream.h`, `IOSurfaceRef.h` and `VTCompressionSession.h` declarations. Runtime observations above take precedence over assumptions about what an obsolete/private symbol might do.
 
+## Root cause diagnosed and recovery added — 2026-12-18
+
+Reproduced the persistent permission-denied state on an isolated LaunchServices launch of `/Applications/ZoomTime.app` (`open -n /Applications/ZoomTime.app --args --user-data-dir=/tmp/zt-tcc-test --remote-debugging-port=19229 --remote-debugging-address=127.0.0.1`) while streaming `/usr/bin/log`. `tccd` reported `Failed to match existing code requirement for subject com.cemsarp.zoomtime and service kTCCServiceScreenCapture` (status `-67050`): a stale legacy ad-hoc `cdhash H"3438cec7f5091e56f8472661e21d70b98d8b7bc9"` remained stored in TCC instead of the persistent certificate requirement `identifier "com.cemsarp.zoomtime" and certificate leaf = H"2abadd82414f937713ddf997982fdacfa6b19207"`. (By contrast, `kTCCServiceAudioCapture` already carried the persistent certificate requirement and returned `status: 0`.)
+
+Toggling the switch off and on in System Settings does **not** overwrite an existing `csreq`. Clearing the stale row on this Mac with `/usr/bin/tccutil reset ScreenCapture com.cemsarp.zoomtime` (exit 0, no root required) immediately resolved the mismatch so subsequent launches evaluate cleanly as `Unknown (None)`.
+
+Under user revision 2026-12-18, Settings now explains removing the old entry with **−** and re-adding `/Applications/ZoomTime.app` with **+**, and provides an explicit **Reset saved entry** button (`screen:reset-permission` → `/usr/bin/tccutil reset ScreenCapture com.cemsarp.zoomtime` via `execFile` with fixed arguments, no shell, rejected while capture is active, resetting `permissionRequested = false`). It is never invoked automatically. Confirming the first real user grant after the reset (reopening `/Applications/ZoomTime.app` and clicking **Refresh sources**) remains pending until the user completes the System Settings toggle.
+
 ## Earlier pipeline run record (before the permission correction)
 
 - `npm test`: **90/90**, zero skipped/failed; `out/verification/capture-unit-suite-complete.log`.

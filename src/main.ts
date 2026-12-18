@@ -5,6 +5,7 @@ import {
   Menu,
   dialog,
   ipcMain,
+  nativeTheme,
   protocol,
   screen,
   session,
@@ -36,7 +37,9 @@ import {
 import {
   assetPath,
   CONTENT_SECURITY_POLICY,
+  WIDGET_CONTENT_SECURITY_POLICY,
   CALL_PERMISSIONS_POLICY,
+  PROBE_PERMISSIONS_POLICY,
   allowCallMedia,
   isTrustedIpc,
   isWindowMode,
@@ -51,6 +54,8 @@ import {
 } from './native-installation.ts';
 import { CallingService } from './calling-service.ts';
 import { ScreenCapture } from './screen-capture.ts';
+import { RingtonePlayer } from './ringtone.ts';
+import type { IncomingWidgetData } from './incoming-preload.ts';
 import { requireAppleSilicon } from './platform.ts';
 
 protocol.registerSchemesAsPrivileged([
@@ -126,6 +131,7 @@ async function createWindow(): Promise<void> {
           : relative.endsWith('.css')
             ? 'text/css'
             : 'text/javascript';
+        const isWidget = relative.startsWith('incoming_widget/');
         return new Response(
           new Uint8Array(
             readFileSync(
@@ -135,8 +141,12 @@ async function createWindow(): Promise<void> {
           {
             headers: {
               'Content-Type': `${mime}; charset=utf-8`,
-              'Content-Security-Policy': CONTENT_SECURITY_POLICY,
-              'Permissions-Policy': CALL_PERMISSIONS_POLICY,
+              'Content-Security-Policy': isWidget
+                ? WIDGET_CONTENT_SECURITY_POLICY
+                : CONTENT_SECURITY_POLICY,
+              'Permissions-Policy': isWidget
+                ? PROBE_PERMISSIONS_POLICY
+                : CALL_PERMISSIONS_POLICY,
             },
           },
         );
@@ -169,6 +179,9 @@ async function createWindow(): Promise<void> {
     areas(),
     'normal',
   );
+  nativeTheme.themeSource = preferences.theme;
+  const windowBg = () =>
+    nativeTheme.shouldUseDarkColors ? '#141318' : '#faf8f4';
   const window = new BrowserWindow({
     ...bounds,
     minWidth: 640,
@@ -178,7 +191,8 @@ async function createWindow(): Promise<void> {
     type: 'panel',
     title: 'ZoomTime',
     titleBarStyle: 'hiddenInset',
-    backgroundColor: '#17191e',
+    trafficLightPosition: { x: 16, y: 16 },
+    backgroundColor: windowBg(),
     fullscreenable: true,
     autoHideMenuBar: true,
     webPreferences: {
@@ -316,11 +330,254 @@ async function createWindow(): Promise<void> {
     if (!window.isDestroyed() && !window.webContents.isDestroyed())
       window.webContents.setBackgroundThrottling(!calling.localInUse);
   };
+  const ringtone = new RingtonePlayer(
+    app.isPackaged
+      ? join(process.resourcesPath, 'ringtone.wav')
+      : join(app.getAppPath(), 'build', 'ringtone.wav'),
+  );
+  const widgetEntry = app.isPackaged
+    ? 'zoomtime://app/incoming_widget/index.html'
+    : INCOMING_WIDGET_WEBPACK_ENTRY;
+  interface ActiveIncoming {
+    callId: string;
+    invitationId: string;
+    callerName: string;
+    subtitle: string;
+    tone: number;
+    preview: boolean;
+  }
+  let widgetWindow: BrowserWindow | null = null;
+  let widgetReady: Promise<void> | null = null;
+  let activeIncoming: ActiveIncoming | null = null;
+  let bounceId = -1;
+  let previewTimer: ReturnType<typeof setTimeout> | undefined;
+  const nameTone = (text: string) => {
+    let hash = 0;
+    for (let i = 0; i < text.length; i++)
+      hash = (hash * 31 + text.charCodeAt(i)) | 0;
+    return Math.abs(hash) % 5;
+  };
+  const isNotchedDisplay = () => {
+    const d = screen.getPrimaryDisplay();
+    return d.workArea.y - d.bounds.y >= 32;
+  };
+  const positionWidget = (w: BrowserWindow, notched: boolean) => {
+    const d = screen.getPrimaryDisplay();
+    const width = 424;
+    const height = notched ? 148 : 132;
+    const x = Math.round(d.bounds.x + (d.bounds.width - width) / 2);
+    const y = notched ? d.bounds.y : d.workArea.y + 4;
+    w.setBounds({ x, y, width, height });
+  };
+  const ensureWidget = async (): Promise<BrowserWindow> => {
+    if (widgetWindow && !widgetWindow.isDestroyed()) {
+      await widgetReady;
+      return widgetWindow;
+    }
+    const w = new BrowserWindow({
+      width: 424,
+      height: 148,
+      show: false,
+      frame: false,
+      transparent: true,
+      hasShadow: true,
+      resizable: false,
+      movable: false,
+      minimizable: false,
+      maximizable: false,
+      fullscreenable: false,
+      skipTaskbar: true,
+      type: 'panel',
+      backgroundColor: '#00000000',
+      webPreferences: {
+        preload: INCOMING_WIDGET_PRELOAD_WEBPACK_ENTRY,
+        nodeIntegration: false,
+        contextIsolation: true,
+        sandbox: true,
+        webSecurity: true,
+        webviewTag: false,
+        devTools: false,
+      },
+    });
+    w.setAlwaysOnTop(true, 'pop-up-menu');
+    w.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+    w.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    w.webContents.on('will-navigate', (e) => e.preventDefault());
+    w.webContents.on('will-attach-webview', (e) => e.preventDefault());
+    widgetWindow = w;
+    widgetReady = w.loadURL(widgetEntry);
+    await widgetReady;
+    return w;
+  };
+  const sendWidgetData = () => {
+    if (
+      !activeIncoming ||
+      !widgetWindow ||
+      widgetWindow.isDestroyed() ||
+      widgetWindow.webContents.isDestroyed()
+    )
+      return;
+    const payload: IncomingWidgetData = {
+      callerName: activeIncoming.callerName,
+      subtitle: activeIncoming.subtitle,
+      tone: activeIncoming.tone,
+      muted: ringtone.isMuted || !preferences.ringtone,
+      notched: isNotchedDisplay(),
+      preview: activeIncoming.preview,
+    };
+    widgetWindow.webContents.send('incoming:data', payload);
+  };
+  const dismissIncoming = () => {
+    clearTimeout(previewTimer);
+    previewTimer = undefined;
+    activeIncoming = null;
+    ringtone.stop();
+    if (bounceId >= 0) {
+      app.dock?.cancelBounce(bounceId);
+      bounceId = -1;
+    }
+    if (widgetWindow && !widgetWindow.isDestroyed()) widgetWindow.hide();
+  };
+  const showIncoming = (info: ActiveIncoming) => {
+    const same =
+      activeIncoming &&
+      !activeIncoming.preview &&
+      !info.preview &&
+      activeIncoming.invitationId === info.invitationId;
+    activeIncoming = info;
+    if (!same) {
+      clearTimeout(previewTimer);
+      previewTimer = undefined;
+      if (preferences.ringtone) {
+        ringtone.start({
+          loop: !info.preview,
+          volume: Math.max(0.15, preferences.outputVolume / 100),
+        });
+      }
+      if (!info.preview && bounceId < 0) {
+        bounceId = app.dock?.bounce('informational') ?? -1;
+      }
+    }
+    if (info.preview) {
+      previewTimer = setTimeout(() => {
+        if (activeIncoming?.preview) dismissIncoming();
+      }, 6000);
+    }
+    void ensureWidget()
+      .then((w) => {
+        if (
+          !activeIncoming ||
+          activeIncoming.invitationId !== info.invitationId
+        )
+          return;
+        if (w.isDestroyed()) return;
+        positionWidget(w, isNotchedDisplay());
+        sendWidgetData();
+        w.showInactive();
+      })
+      .catch(() => {});
+  };
+  const authorizeWidget = (event: IpcMainInvokeEvent) => {
+    if (
+      !widgetWindow ||
+      widgetWindow.isDestroyed() ||
+      event.sender !== widgetWindow.webContents ||
+      !isTrustedIpc(
+        event.senderFrame?.url ?? '',
+        widgetEntry,
+        event.senderFrame === widgetWindow.webContents.mainFrame,
+      )
+    )
+      throw new Error('Unauthorized incoming-widget request');
+  };
+  ipcMain.handle('incoming:accept', (event, audioOnly: unknown) => {
+    authorizeWidget(event);
+    const current = activeIncoming;
+    dismissIncoming();
+    if (!current || current.preview) return;
+    if (
+      !window.isDestroyed() &&
+      (!window.isVisible() || window.isMinimized())
+    ) {
+      void queueWindow(restore).catch(() => {});
+    } else if (!window.isDestroyed()) {
+      window.show();
+    }
+    if (!window.isDestroyed() && !window.webContents.isDestroyed()) {
+      window.webContents.send('incoming:action', {
+        type: audioOnly === true ? 'accept-audio' : 'accept',
+        callId: current.callId,
+        invitationId: current.invitationId,
+      });
+    }
+  });
+  ipcMain.handle('incoming:decline', (event) => {
+    authorizeWidget(event);
+    const current = activeIncoming;
+    dismissIncoming();
+    if (!current || current.preview) return;
+    if (!window.isDestroyed() && !window.webContents.isDestroyed()) {
+      window.webContents.send('incoming:action', {
+        type: 'decline',
+        callId: current.callId,
+        invitationId: current.invitationId,
+      });
+    }
+  });
+  ipcMain.handle('incoming:mute', (event) => {
+    authorizeWidget(event);
+    ringtone.setMuted(!ringtone.isMuted);
+    sendWidgetData();
+  });
+  ipcMain.handle('incoming:open', (event) => {
+    authorizeWidget(event);
+    restoreWindow?.();
+  });
+  ipcMain.handle('incoming:test', (event) => {
+    authorize(event);
+    if (activeIncoming && !activeIncoming.preview) return;
+    showIncoming({
+      callId: 'preview',
+      invitationId: `preview-${Date.now()}`,
+      callerName: 'Alex',
+      subtitle: 'Incoming call · Preview',
+      tone: 0,
+      preview: true,
+    });
+  });
   const calling = new CallingService(
     join(app.getPath('userData'), 'pairing.bin'),
     safeStorage,
     (event) => {
       syncBackgroundThrottling();
+      if (event.type === 'state') {
+        const call = event.state.call;
+        const own = call?.members.find((m) => m.id === event.state.selfId);
+        if (call && own?.status === 'invited' && own.invitationId) {
+          const caller = event.state.members.find(
+            (m) => m.id === call.callerId,
+          );
+          const callerName = caller?.name ?? 'Private call';
+          const joinedCount = call.members.filter(
+            (m) => m.status === 'joined',
+          ).length;
+          showIncoming({
+            callId: call.id,
+            invitationId: own.invitationId,
+            callerName,
+            subtitle:
+              joinedCount > 1
+                ? `Incoming group call · ${joinedCount} in call`
+                : 'Incoming call',
+            tone: nameTone(call.callerId),
+            preview: false,
+          });
+        } else if (activeIncoming && !activeIncoming.preview) {
+          dismissIncoming();
+        }
+      } else if (event.type === 'stop') {
+        if (activeIncoming && !activeIncoming.preview) dismissIncoming();
+      }
       if (!window.isDestroyed() && !window.webContents.isDestroyed())
         window.webContents.send('call:event', event);
     },
@@ -387,6 +644,12 @@ async function createWindow(): Promise<void> {
         'x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture',
       ),
     );
+  });
+  ipcMain.handle('screen:reset-permission', async (event) => {
+    authorize(event);
+    if (updates.state.status === 'installing')
+      throw new Error('Wait for the update to finish.');
+    await screenCapture.resetPermission();
   });
   ipcMain.handle('screen:discover', async (event, request: unknown) => {
     authorize(event);
@@ -509,6 +772,8 @@ async function createWindow(): Promise<void> {
     )
       throw new Error('Invalid preferences.');
     preferences = decoded;
+    nativeTheme.themeSource = preferences.theme;
+    window.setBackgroundColor(windowBg());
     applyAlwaysOnTop();
     save();
     publish();
@@ -617,6 +882,7 @@ async function createWindow(): Promise<void> {
     if (updates.state.status === 'installing')
       throw new Error('Wait for the update to finish.');
     calling.authorizeCapture(action);
+    if (activeIncoming && !activeIncoming.preview) dismissIncoming();
     syncBackgroundThrottling();
   });
   ipcMain.handle('call:release', (event) => {
@@ -712,11 +978,13 @@ async function createWindow(): Promise<void> {
     event.preventDefault(),
   );
   window.webContents.on('did-start-loading', () => {
+    dismissIncoming();
     void screenCapture.stop();
     if (calling.inUse)
       calling.interrupt('App view reloaded. Start a new call explicitly.');
   });
   window.webContents.on('render-process-gone', () => {
+    dismissIncoming();
     void screenCapture.stop();
     void calling.shutdown();
     app.quit();
@@ -740,6 +1008,7 @@ async function createWindow(): Promise<void> {
   window.on('move', captureBounds);
   window.on('resize', captureBounds);
   window.on('close', () => {
+    dismissIncoming();
     void screenCapture.stop();
     calling.interrupt('App closed');
     void calling.shutdown();
@@ -749,6 +1018,7 @@ async function createWindow(): Promise<void> {
   });
   let captureQuitPending = false;
   app.on('before-quit', (event) => {
+    dismissIncoming();
     void calling.shutdown();
     if (screenCapture.inUse && !captureQuitPending) {
       event.preventDefault();
@@ -757,6 +1027,7 @@ async function createWindow(): Promise<void> {
     }
   });
   const onSuspend = () => {
+    dismissIncoming();
     void screenCapture.stop();
     calling.interrupt(
       'Mac went to sleep. Start a new call after waking.',
@@ -773,9 +1044,17 @@ async function createWindow(): Promise<void> {
   };
   screen.on('display-removed', recoverDisplay);
   screen.on('display-metrics-changed', recoverDisplay);
+  const onThemeUpdated = () => {
+    if (!window.isDestroyed()) window.setBackgroundColor(windowBg());
+  };
+  nativeTheme.on('updated', onThemeUpdated);
   window.on('closed', () => {
     clearTimeout(saveTimer);
+    dismissIncoming();
+    if (widgetWindow && !widgetWindow.isDestroyed()) widgetWindow.destroy();
+    widgetWindow = null;
     restoreWindow = null;
+    nativeTheme.removeListener('updated', onThemeUpdated);
     powerMonitor.removeListener('suspend', onSuspend);
     powerMonitor.removeListener('resume', onResume);
     screen.removeListener('display-removed', recoverDisplay);

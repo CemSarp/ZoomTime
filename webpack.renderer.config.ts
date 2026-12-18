@@ -7,7 +7,19 @@ export const rendererConfig = (_env: unknown, argv: { mode?: string } = {}): Con
   devtool: argv.mode === 'production' ? false : 'source-map',
   output: { publicPath: '../' },
   module: {
-    rules: [...rules, { test: /\.css$/, type: 'asset/resource', generator: { filename: 'main_window/index.css' } }],
+    rules: [
+      ...rules,
+      {
+        test: /\.css$/,
+        type: 'asset/resource',
+        generator: {
+          filename: (pathData: { filename?: string }) =>
+            pathData.filename?.endsWith('incoming-widget.css')
+              ? 'incoming_widget/index.css'
+              : 'main_window/index.css',
+        },
+      },
+    ],
   },
   plugins,
   resolve: {

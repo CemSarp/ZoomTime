@@ -7,106 +7,290 @@
   <title>ZoomTime</title>
 </head>
 <body>
-  <header class="titlebar"><strong>ZoomTime</strong><span>Your private group.</span><span class="spacer"></span><button id="minimize-window" class="title-action" type="button" title="Minimize to Dock (⌘M)" aria-label="Minimize to Dock">−</button></header>
+  <header class="titlebar">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="currentColor"><rect x="2.5" y="6.5" width="13" height="11" rx="3.5"/><path d="M16.5 10.2 21 7.6a1.1 1.1 0 0 1 1.65.95v6.9a1.1 1.1 0 0 1-1.65.95l-4.5-2.6Z"/></svg>
+      </span>
+      <strong>ZoomTime</strong>
+    </div>
+    <span id="status" class="connection-status" role="status">Pair your Macs</span>
+    <span class="spacer"></span>
+    <div class="titlebar-actions">
+      <button id="open-settings" class="title-pill" type="button" title="Settings (⌘,)">
+        <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/></svg>
+        <span>Settings</span>
+      </button>
+      <button id="minimize-window" class="title-action" type="button" title="Minimize to Dock (⌘M)" aria-label="Minimize to Dock">−</button>
+    </div>
+  </header>
+
   <main>
-    <div class="heading"><div><p class="eyebrow">YOUR PRIVATE SPACE</p><h1>A little closer.</h1></div><span id="status" class="connection-status" role="status">Pair your Macs</span></div>
-    <section class="stage" aria-label="Group video">
-      <div id="remote-grid" class="remote-grid" data-count="0" data-pinned="false"></div>
-      <details id="call-menu" class="call-menu"><summary aria-label="Call volume, participant and view actions" title="Call volume, people and video view"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="currentColor"><circle cx="5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="19" cy="12" r="1.7"/></svg></summary><div><label for="focus-person">Video view</label><select id="focus-person" aria-label="Pin a participant or show everyone"><option value="">Show everyone</option></select><label class="output-volume" for="output-volume">Call volume <output id="output-volume-value">100%</output></label><input id="output-volume" type="range" min="0" max="100" step="1" value="100" aria-label="Overall call volume" aria-describedby="volume-help" /><p id="volume-help" class="volume-help">Only what you hear. macOS output volume still applies.</p><div id="participant-volumes" role="group" aria-label="Participant volumes"></div><button id="mini-people" type="button">People and invitations</button></div></details>
-      <div id="empty"><span class="avatar" aria-hidden="true">♡</span><h2 id="partner-title">Make room for each other.</h2><p id="partner-detail">One private call. An evening together.</p></div>
-      <div id="self-preview" class="self-preview" hidden><video id="local" autoplay muted playsinline disablepictureinpicture aria-label="Your muted self-preview"></video><span aria-hidden="true">You</span></div>
-      <span id="mini-status" role="status">Ready when you are</span>
-      <div class="mini-controls" role="group" aria-label="Call and window controls">
-        <button id="mini-mute" type="button" title="Mute microphone" aria-label="Mute microphone" class="media-button" disabled></button>
-        <button id="mini-camera" type="button" title="Turn camera off" aria-label="Turn camera off" class="media-button" disabled></button>
-        <button id="mini-self" type="button" title="Show your camera preview" aria-label="Show your camera preview" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="3"/><rect x="13" y="11" width="5" height="6" rx="1"/></svg></button>
-        <button id="restore" type="button" title="Restore normal window (Escape)" aria-label="Restore normal window"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4h6v6M20 4l-7 7M4 14v6h6M4 20l7-7"/></svg></button>
-        <button id="close" class="danger" type="button" title="Close ZoomTime" aria-label="Close ZoomTime"><svg class="close-call" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 14v-3c5-5 13-5 18 0v3l-5 1v-4a13 13 0 0 0-8 0v4z"/></svg><svg class="close-window" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
+    <div class="workspace">
+      <div class="stage-column">
+        <section class="stage" aria-label="Group video">
+          <div id="remote-grid" class="remote-grid" data-count="0" data-pinned="false"></div>
+          <details id="call-menu" class="call-menu">
+            <summary aria-label="Call volume, participant and view actions" title="Call volume, people and video view">
+              <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="currentColor"><circle cx="5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="19" cy="12" r="1.7"/></svg>
+            </summary>
+            <div>
+              <label for="focus-person">Video view</label>
+              <select id="focus-person" aria-label="Pin a participant or show everyone"><option value="">Show everyone</option></select>
+              <label class="output-volume" for="output-volume">Call volume <output id="output-volume-value">100%</output></label>
+              <input id="output-volume" type="range" min="0" max="100" step="1" value="100" aria-label="Overall call volume" aria-describedby="volume-help" />
+              <p id="volume-help" class="volume-help">Only what you hear. macOS output volume still applies.</p>
+              <div id="participant-volumes" role="group" aria-label="Participant volumes"></div>
+              <button id="mini-people" type="button">People and invitations</button>
+            </div>
+          </details>
+          <div id="empty">
+            <span class="avatar" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="currentColor"><rect x="2.5" y="6.5" width="13" height="11" rx="3.5"/><path d="M16.5 10.2 21 7.6a1.1 1.1 0 0 1 1.65.95v6.9a1.1 1.1 0 0 1-1.65.95l-4.5-2.6Z"/></svg>
+            </span>
+            <h2 id="partner-title">A little closer</h2>
+            <p id="partner-detail">One private call for an evening together.</p>
+          </div>
+          <div id="self-preview" class="self-preview" hidden>
+            <video id="local" autoplay muted playsinline disablepictureinpicture aria-label="Your muted self-preview"></video>
+            <span aria-hidden="true">You</span>
+          </div>
+          <span id="mini-status" role="status">Ready when you are</span>
+          <div class="mini-controls" role="group" aria-label="Call and window controls">
+            <button id="mini-mute" type="button" title="Mute microphone" aria-label="Mute microphone" class="media-button" disabled></button>
+            <button id="mini-camera" type="button" title="Turn camera off" aria-label="Turn camera off" class="media-button" disabled></button>
+            <button id="mini-self" type="button" title="Show your camera preview" aria-label="Show your camera preview" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="3"/><rect x="13" y="11" width="5" height="6" rx="1"/></svg></button>
+            <button id="restore" type="button" title="Restore normal window (Escape)" aria-label="Restore normal window"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4h6v6M20 4l-7 7M4 14v6h6M4 20l7-7"/></svg></button>
+            <button id="close" class="danger" type="button" title="Close ZoomTime" aria-label="Close ZoomTime"><svg class="close-call" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 14v-3c5-5 13-5 18 0v3l-5 1v-4a13 13 0 0 0-8 0v4z"/></svg><svg class="close-window" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
+          </div>
+        </section>
+
+        <div class="controls" role="group" aria-label="Call controls">
+          <button id="call" class="primary pill-btn" type="button" disabled>Select people to call</button>
+          <button id="accept" class="accept-btn pill-btn" type="button" hidden>Accept call</button>
+          <button id="reject" class="pill-btn" type="button" hidden>Decline</button>
+          <button id="cancel" class="pill-btn" type="button" hidden>Cancel</button>
+          <button id="mute" class="media-button" type="button" hidden aria-label="Mute microphone"></button>
+          <button id="camera" class="media-button" type="button" hidden aria-label="Turn camera off"></button>
+          <button id="hangup" class="danger pill-btn" type="button" hidden>Leave call</button>
+          <button id="invite-members" class="pill-btn" type="button" hidden>Select people to invite</button>
+          <span class="spacer"></span>
+          <button id="mini" class="pill-btn subtle-btn" type="button" title="Float above other windows (⌘⇧M)">Mini window ↘</button>
+        </div>
+
+        <p id="error" class="notice" role="alert" hidden></p>
+        <div class="recovery">
+          <button id="audio-only" type="button" hidden>Try microphone only</button>
+          <button id="devices" type="button" hidden>Recover devices</button>
+          <button id="resume-audio" type="button" hidden>Resume audio</button>
+        </div>
+        <p id="toast" role="status" class="toast-msg"></p>
       </div>
-    </section>
-    <div class="controls" role="group" aria-label="Call controls">
-      <button id="call" class="primary" type="button" disabled>Select people to call</button>
-      <button id="accept" class="primary" type="button" hidden>Accept call</button>
-      <button id="reject" type="button" hidden>Decline</button><button id="cancel" type="button" hidden>Cancel</button>
-      <button id="mute" class="media-button" type="button" hidden aria-label="Mute microphone"></button><button id="camera" class="media-button" type="button" hidden aria-label="Turn camera off"></button>
-      <button id="hangup" class="danger" type="button" hidden>Leave call</button>
-      <button id="invite-members" type="button" hidden>Select people to invite</button>
-      <span class="spacer"></span><button id="mini" type="button" title="Float above other windows (⌘⇧M)">Mini window ↘</button>
+
+      <aside class="side-column">
+        <section id="group" class="card people-card" aria-labelledby="group-title" tabindex="-1" hidden>
+          <div class="card-head">
+            <h2 id="group-title">People</h2>
+            <span class="card-meta">Up to 5</span>
+          </div>
+          <p class="card-sub">Select who to call or invite. Everyone joins explicitly.</p>
+          <div id="contacts" role="group" aria-label="Named group members"></div>
+          <div id="member-management" class="member-management" hidden>
+            <form id="member-form" class="inline-form">
+              <label for="member-name" class="sr-only">New member’s name</label>
+              <input id="member-name" type="text" maxlength="40" required autocomplete="off" placeholder="Add someone by name" />
+              <button id="add-member" class="primary" type="submit">Add</button>
+            </form>
+            <p class="hint">Share each member’s private invitation separately.</p>
+          </div>
+        </section>
+
+        <section id="paired" class="card connection-card" hidden>
+          <div class="card-head">
+            <h2>Connection</h2>
+            <div class="row compact-row">
+              <button id="retry" type="button">Retry</button>
+              <button id="reset" class="danger-soft" type="button">Reset…</button>
+            </div>
+          </div>
+          <p id="pairing-status" class="card-sub"></p>
+          <details id="endpoint-recovery" class="disclosure" hidden>
+            <summary>Update host address</summary>
+            <div class="disclosure-body">
+              <p class="hint">Current address <code id="saved-endpoint">—</code>. Members and keys stay intact.</p>
+              <div id="repair-host-row" class="row" hidden>
+                <button id="repair-host" class="full-width" type="button">Detect current Tailscale name</button>
+              </div>
+              <form id="endpoint-form" class="stack-form">
+                <label for="update-endpoint" class="field-label">Tailscale hostname or endpoint</label>
+                <div class="inline-form">
+                  <input id="update-endpoint" type="text" maxlength="512" autocomplete="off" spellcheck="false" placeholder="mac-name.tailnet.ts.net" required />
+                  <button id="save-endpoint" type="submit">Save</button>
+                </div>
+              </form>
+            </div>
+          </details>
+          <details class="diagnostics disclosure">
+            <summary>Connection details</summary>
+            <div class="disclosure-body">
+              <p class="meta-line">Session <span id="session">—</span> · Uptime <span id="elapsed">00:00</span> · <span id="size">900 × 600</span></p>
+              <pre id="statistics">No active media connection.</pre>
+            </div>
+          </details>
+        </section>
+      </aside>
     </div>
-    <p id="error" class="notice" role="alert" hidden></p>
-    <div class="recovery"><button id="audio-only" type="button" hidden>Try microphone only</button><button id="devices" type="button" hidden>Recover devices</button><button id="resume-audio" type="button" hidden>Resume audio</button></div>
-    <section id="onboarding" class="pairing">
-      <div class="pairing-intro"><h2>Connect your private group</h2><p>Everyone needs Tailscale, signed in to the same private network with your own accounts.</p></div>
+
+    <section id="onboarding" class="onboarding-wrap">
+      <div class="onboarding-head">
+        <h1>Connect your private group</h1>
+        <p>Everyone needs Tailscale signed in to the same private network with their own account.</p>
+      </div>
       <div class="setup-options">
-        <div class="setup-option"><span class="step">1</span><div><h3>On the host’s Mac</h3><p>We’ll open Tailscale and set up the private connection.</p><button id="host" class="primary" type="button">Host on this Mac</button></div></div>
-        <div class="setup-option"><span class="step">2</span><div><h3>On each guest’s Mac</h3><p>Copy the host’s invitation, then join here.</p><button id="import" type="button">Paste my invitation</button></div></div>
+        <div class="setup-option tone-peach">
+          <span class="step">1</span>
+          <div class="setup-copy">
+            <h3>Host on this Mac</h3>
+            <p>Opens Tailscale and configures your private signaling address.</p>
+            <button id="host" class="primary pill-btn" type="button">Host on this Mac</button>
+          </div>
+        </div>
+        <div class="setup-option tone-lavender">
+          <span class="step">2</span>
+          <div class="setup-copy">
+            <h3>Join a group</h3>
+            <p>Copy the private invitation from your host, then paste it here.</p>
+            <button id="import" class="pill-btn" type="button">Paste my invitation</button>
+          </div>
+        </div>
       </div>
-      <details class="advanced"><summary>Manual host setup</summary><form id="host-form"><label for="endpoint">Private Tailscale endpoint</label><div class="row"><input id="endpoint" type="url" maxlength="512" autocomplete="off" spellcheck="false" placeholder="wss://your-mac.your-tailnet.ts.net:8443/zoomtime" required /><button id="manual-host" type="submit">Use endpoint</button></div><p class="small">Use only if private Serve is already configured on port 8443 → localhost:47831.</p></form></details>
+      <details class="disclosure manual-host">
+        <summary>Manual host setup</summary>
+        <form id="host-form" class="disclosure-body stack-form">
+          <label for="endpoint" class="field-label">Private Tailscale endpoint</label>
+          <div class="inline-form">
+            <input id="endpoint" type="url" maxlength="512" autocomplete="off" spellcheck="false" placeholder="wss://your-mac.your-tailnet.ts.net:8443/zoomtime" required />
+            <button id="manual-host" type="submit">Use endpoint</button>
+          </div>
+          <p class="hint">Use only if private Serve is already configured on port 8443 → localhost:47831.</p>
+        </form>
+      </details>
     </section>
-    <section id="paired" class="pairing" hidden><div class="row"><span id="pairing-status"></span><button id="retry" type="button">Retry connection</button><button id="reset" class="danger" type="button">Reset pairing…</button></div><details id="endpoint-recovery" class="advanced" hidden><summary>Update host address</summary><p class="small">Current address: <code id="saved-endpoint">—</code>. Group members and keys stay intact.</p><div id="repair-host-row" class="row" hidden><button id="repair-host" type="button">Detect current Tailscale name</button></div><form id="endpoint-form"><label for="update-endpoint">New Tailscale hostname or endpoint</label><div class="row"><input id="update-endpoint" type="text" maxlength="512" autocomplete="off" spellcheck="false" placeholder="mac-name.your-tailnet.ts.net" required /><button id="save-endpoint" type="submit">Save address</button></div></form></details></section>
-    <section id="group" class="pairing" aria-labelledby="group-title" tabindex="-1" hidden>
-      <h2 id="group-title">People · up to five</h2><p>Select who to call or invite. Each person accepts before sharing media.</p>
-      <div id="contacts" role="group" aria-label="Named group members"></div>
-      <div id="member-management" hidden><form id="member-form" class="row"><label for="member-name">New member’s name</label><input id="member-name" type="text" maxlength="40" required autocomplete="off" /><button id="add-member" type="submit">Add member</button></form><p>Copy each member’s own invitation and send it privately. All Macs must update before calling.</p></div>
-    </section>
-    <p id="toast" role="status" class="small"></p>
-    <details class="diagnostics"><summary>Connection details</summary><p>Session <span id="session">—</span> · Uptime <span id="elapsed">00:00</span> · Window <span id="size">900 × 600</span></p><pre id="statistics">No active media connection.</pre></details>
+
     <p id="preferences" class="notice" role="status" hidden>Preferences could not be saved. Check available disk space, then retry.</p>
-    <footer><span>Private by design <span aria-hidden="true">·</span> Capture only when started</span><span class="spacer"></span><button id="open-settings" type="button" title="Settings (⌘,)">Settings</button></footer>
   </main>
-  <dialog id="rename-member" aria-labelledby="rename-title"><form id="rename-form"><h2 id="rename-title">Rename member</h2><label for="rename-name">Name (1–40 characters)</label><input id="rename-name" type="text" maxlength="40" required autocomplete="off" autofocus /><div class="row"><button id="rename-save" class="primary" type="submit">Save name</button><button id="rename-cancel" type="button">Cancel</button></div><p id="rename-error" role="alert" hidden></p></form></dialog>
+
+  <dialog id="rename-member" aria-labelledby="rename-title">
+    <form id="rename-form">
+      <h2 id="rename-title">Rename member</h2>
+      <label for="rename-name" class="field-label">Name (1–40 characters)</label>
+      <input id="rename-name" type="text" maxlength="40" required autocomplete="off" autofocus />
+      <div class="dialog-actions">
+        <button id="rename-cancel" type="button">Cancel</button>
+        <button id="rename-save" class="primary" type="submit">Save name</button>
+      </div>
+      <p id="rename-error" role="alert" hidden></p>
+    </form>
+  </dialog>
+
   <dialog id="settings" aria-labelledby="settings-title">
-    <div class="settings-header"><div><p class="eyebrow">MAKE IT YOURS</p><h2 id="settings-title">Call settings</h2></div><button id="settings-close" type="button" aria-label="Close settings">Done</button></div>
-    <p class="settings-description">Changes apply to this Mac and are remembered for your next call.</p>
-    <div class="settings-group">
-      <label class="setting-row" for="normal-always-on-top"><span><strong>Regular window always on top</strong><small>Keep the regular call window above other windows.</small></span><input id="normal-always-on-top" type="checkbox" role="switch" /></label>
-      <label class="setting-row" for="mini-always-on-top"><span><strong>Mini window always on top</strong><small>Keep Mini above other windows. Turn off to let other windows cover it.</small></span><input id="mini-always-on-top" type="checkbox" role="switch" /></label>
+    <div class="settings-header">
+      <div>
+        <h2 id="settings-title">Settings</h2>
+        <p class="settings-description">Saved on this Mac for future calls.</p>
+      </div>
+      <button id="settings-close" type="button" aria-label="Close settings">Done</button>
     </div>
+
+    <div class="settings-group">
+      <label class="setting-row" for="theme">
+        <span><strong>Appearance</strong><small>Match macOS or choose warm light or dark mode.</small></span>
+        <select id="theme">
+          <option value="system">System</option>
+          <option value="light">Light</option>
+          <option value="dark">Dark</option>
+        </select>
+      </label>
+      <label class="setting-row" for="ringtone">
+        <span><strong>Incoming call ringtone</strong><small>Play a soft chime and show the top call widget when someone calls.</small></span>
+        <input id="ringtone" type="checkbox" role="switch" checked />
+      </label>
+      <div class="setting-row setting-action-row">
+        <span><strong>Preview call alert</strong><small>Test the ringtone and top-of-screen incoming call widget.</small></span>
+        <button id="test-ring" type="button">Test ring</button>
+      </div>
+    </div>
+
+    <div class="settings-group">
+      <label class="setting-row" for="normal-always-on-top"><span><strong>Regular window always on top</strong><small>Keep the main window above other apps.</small></span><input id="normal-always-on-top" type="checkbox" role="switch" /></label>
+      <label class="setting-row" for="mini-always-on-top"><span><strong>Mini window always on top</strong><small>Keep Mini floating above other apps and full-screen video.</small></span><input id="mini-always-on-top" type="checkbox" role="switch" /></label>
+    </div>
+
     <div class="settings-group">
       <label class="setting-row" for="quality"><span><strong>Camera quality</strong><small>The video you send to each participant.</small></span><select id="quality"><option value="360p">360p · Data saver</option><option value="720p">720p · HD</option><option value="1080p">1080p · Full HD</option></select></label>
-      <p class="setting-help">720p balances detail and bandwidth. 1080p uses more power and data. Actual quality depends on your camera and connection.</p>
-      <label class="setting-row" for="mirror"><span><strong>Mirror my preview</strong><small>Flip your own view horizontally. Other participants’ views stay unchanged.</small></span><input id="mirror" type="checkbox" role="switch" /></label>
-    </div>
-    <div class="settings-group">
+      <p class="setting-help">720p balances detail and bandwidth. 1080p uses more power and data.</p>
+      <label class="setting-row" for="mirror"><span><strong>Mirror my preview</strong><small>Flip your own view horizontally. Others stay unchanged.</small></span><input id="mirror" type="checkbox" role="switch" /></label>
       <label class="setting-row" for="mini-self-setting"><span><strong>Show me in mini mode</strong><small>Keep a small self-preview alongside your group.</small></span><input id="mini-self-setting" type="checkbox" role="switch" /></label>
-      <label class="setting-row" for="preview-size"><span><strong>Self-preview size</strong><small>Applies in both modes. You can also drag its bottom-right corner.</small></span><input id="preview-size" type="range" min="18" max="45" step="1" aria-label="Self-preview size" /></label>
+      <label class="setting-row" for="preview-size"><span><strong>Self-preview size</strong><small>Applies in both modes. Drag its corner to resize directly.</small></span><input id="preview-size" type="range" min="18" max="45" step="1" aria-label="Self-preview size" /></label>
     </div>
+
     <div class="settings-group">
-      <label class="setting-row" for="speaker-echo-reduction"><span><strong>Reduce speaker echo</strong><small>Reduce movie and other Mac playback picked up by your microphone.</small></span><input id="speaker-echo-reduction" type="checkbox" role="switch" aria-describedby="speaker-echo-status" /></label>
+      <label class="setting-row" for="speaker-echo-reduction"><span><strong>Reduce speaker echo</strong><small>Reduce movie and Mac playback picked up by your microphone.</small></span><input id="speaker-echo-reduction" type="checkbox" role="switch" aria-describedby="speaker-echo-status" /></label>
       <p id="speaker-echo-status" class="setting-help" role="status"></p>
       <details id="speaker-echo-info" class="speaker-echo-info"><summary>How it works</summary><p id="speaker-echo-help" class="setting-help">Uses WebRTC echo cancellation to reduce speaker audio picked up by your microphone. Switch during a call or device check; your microphone may briefly pause. Off keeps normal call echo cancellation. macOS may ask for system-audio access. Results vary; headphones work best.</p></details>
     </div>
+
     <section class="settings-group device-check" aria-labelledby="check-title">
-      <h3 id="check-title">Camera &amp; microphone check</h3>
-      <p id="check-help" class="setting-help">Preview yourself and test your voice before calling. Nothing is sent or recorded. End your call before running a check.</p>
-      <div class="row"><button id="check-start" type="button">Start camera &amp; mic check</button><button id="check-stop" type="button" hidden>Stop check</button></div>
+      <h3 id="check-title">Camera and microphone check</h3>
+      <p id="check-help" class="setting-help">Preview yourself and test your voice before calling. Nothing is sent or recorded.</p>
+      <div class="row"><button id="check-start" type="button">Start check</button><button id="check-stop" type="button" hidden>Stop check</button></div>
       <p id="check-status" class="setting-help" role="status">Devices are off.</p>
       <video id="check-video" autoplay muted playsinline disablepictureinpicture aria-label="Local camera check preview" hidden></video>
-      <div id="check-audio" hidden><label for="check-level" class="setting-help">Microphone level</label><meter id="check-level" min="0" max="100" value="0" aria-label="Microphone input level"></meter>
-      <label class="setting-row" for="check-listen"><span><strong>Listen to my microphone</strong><small>Use headphones to prevent speaker feedback. Listening starts only when you turn this on.</small></span><input id="check-listen" type="checkbox" role="switch" disabled /></label></div>
+      <div id="check-audio" hidden>
+        <label for="check-level" class="setting-help">Microphone level</label>
+        <meter id="check-level" min="0" max="100" value="0" aria-label="Microphone input level"></meter>
+        <label class="setting-row" for="check-listen"><span><strong>Listen to my microphone</strong><small>Use headphones to prevent speaker feedback.</small></span><input id="check-listen" type="checkbox" role="switch" disabled /></label>
+      </div>
       <p id="check-error" class="notice" role="alert" hidden></p>
     </section>
+
     <section class="settings-group" aria-labelledby="screen-title">
-      <h3 id="screen-title">Screen capture · Local diagnostic</h3>
-      <p class="setting-help">Allow checks an existing grant before requesting access. If macOS keeps asking or capture is still denied, open Screen Recording settings and authorize this copy of ZoomTime, then quit and reopen it from Applications. Start saves local H.264/PNG; nothing is sent to other participants. Closing Settings stops capture. Protected video is unsupported.</p>
-      <div class="row"><button id="screen-request" type="button">Allow screen access</button><button id="screen-settings" type="button">Screen Recording settings</button><button id="screen-refresh" type="button">Refresh sources</button></div>
+      <h3 id="screen-title">Screen capture diagnostic</h3>
+      <p class="setting-help">Saves a local H.264/PNG diagnostic only; nothing is sent to participants. If macOS still reports denied after toggling the switch, click <strong>Reset saved entry</strong> (or remove ZoomTime with <strong>−</strong> in System Settings), then click <strong>Allow screen access</strong> and reopen from Applications.</p>
+      <div class="row">
+        <button id="screen-request" type="button">Allow screen access</button>
+        <button id="screen-settings" type="button">Screen Recording settings</button>
+        <button id="screen-reset" type="button">Reset saved entry</button>
+        <button id="screen-refresh" type="button">Refresh sources</button>
+      </div>
       <label class="setting-row" for="screen-kind"><span>Capture source</span><select id="screen-kind"><option value="display">Display</option><option value="window">Windows · up to four</option></select></label>
       <label for="screen-sources" class="setting-help">Select sources (Command-click for multiple windows)</label>
       <select id="screen-sources" aria-label="Screen capture sources"></select>
-      <div class="row"><button id="screen-start" type="button" disabled>Start local capture</button><button id="screen-stop" type="button" disabled>Stop capture</button><button id="screen-reveal" type="button" hidden>Show local output</button></div>
+      <div class="row">
+        <button id="screen-start" type="button" disabled>Start local capture</button>
+        <button id="screen-stop" type="button" disabled>Stop capture</button>
+        <button id="screen-reveal" type="button" hidden>Show local output</button>
+      </div>
       <p id="screen-status" class="setting-help" role="status" aria-live="polite">Screen capture is off.</p>
       <details><summary>Capture performance</summary><pre id="screen-statistics"></pre></details>
     </section>
+
     <section class="settings-group" aria-labelledby="updates-title">
       <h3 id="updates-title">App updates</h3>
       <p id="update-version" class="setting-help"></p>
       <p id="update-status" class="setting-help" role="status" aria-live="polite">Updates are checked only when you ask.</p>
       <progress id="update-progress" max="100" value="0" aria-label="Update download progress" hidden></progress>
-      <div class="row"><button id="update-check" type="button">Check for updates</button><button id="update-download" type="button" hidden>Update ZoomTime</button><button id="update-install" type="button" hidden>Restart to update</button><button id="update-reveal" type="button" hidden>Show recovery backup</button></div>
-      <p class="setting-help">From CemSarp/ZoomTime on GitHub, including clearly labeled prereleases. Update downloads changed bytes where possible, verifies the result, and prepares installation on the next quit. Restart finishes now; the previous version is kept as a backup. End calls first; pairing and preferences stay on this Mac. macOS may ask you to approve this private build.</p>
+      <div class="row">
+        <button id="update-check" type="button">Check for updates</button>
+        <button id="update-download" type="button" hidden>Update ZoomTime</button>
+        <button id="update-install" type="button" hidden>Restart to update</button>
+        <button id="update-reveal" type="button" hidden>Show recovery backup</button>
+      </div>
+      <p class="setting-help">Signed updates from CemSarp/ZoomTime on GitHub. Pairing and preferences stay on this Mac, and your previous version is kept as a backup.</p>
     </section>
+
     <p id="settings-error" class="notice" role="alert" hidden></p>
-    <p class="setting-help">Each Mac plays its own movie. ⌘⇧M toggles the floating mini window. Escape restores it or exits full screen.</p>
+    <p class="setting-help settings-footnote">Press <kbd>⌘⇧M</kbd> for Mini window · <kbd>Esc</kbd> to restore or exit full screen.</p>
   </dialog>
 </body>
 </html>

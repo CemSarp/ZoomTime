@@ -2,6 +2,7 @@ import stylesheet from './index.css';
 import {
   decodePreferences,
   type Preferences,
+  type ThemePreference,
   type VideoQuality,
 } from './preferences.ts';
 import { DeviceCheck } from './device-check.ts';
@@ -176,6 +177,9 @@ function applyPreferences(): void {
   element<HTMLInputElement>('preview-size').value = String(
     preferences.previewSize,
   );
+  element<HTMLSelectElement>('theme').value = preferences.theme;
+  document.documentElement.dataset.theme = preferences.theme;
+  element<HTMLInputElement>('ringtone').checked = preferences.ringtone;
   renderSpeakerEcho();
   selfPreview.style.width = `${preferences.previewSize}%`;
   element('mini-self').setAttribute(
@@ -199,8 +203,7 @@ async function updatePreferences(patch: Partial<Preferences>): Promise<void> {
   }
   clearTimeout(preferencesTimer);
   const next = { ...preferences, ...patch };
-  settingsBusy = true;
-  for (const id of [
+  const preferenceControls = [
     'quality',
     'mirror',
     'mini-self-setting',
@@ -210,7 +213,11 @@ async function updatePreferences(patch: Partial<Preferences>): Promise<void> {
     'mini-always-on-top',
     'speaker-echo-reduction',
     'output-volume',
-  ])
+    'theme',
+    'ringtone',
+  ];
+  settingsBusy = true;
+  for (const id of preferenceControls)
     (element(id) as HTMLInputElement).disabled = true;
   show('settings-error', false);
   try {
@@ -229,17 +236,7 @@ async function updatePreferences(patch: Partial<Preferences>): Promise<void> {
     show('settings-error', true);
   } finally {
     settingsBusy = false;
-    for (const id of [
-      'quality',
-      'mirror',
-      'mini-self-setting',
-      'preview-size',
-      'mini-self',
-      'normal-always-on-top',
-      'mini-always-on-top',
-      'speaker-echo-reduction',
-      'output-volume',
-    ])
+    for (const id of preferenceControls)
       (element(id) as HTMLInputElement).disabled = false;
     renderCheck();
   }
@@ -328,11 +325,17 @@ const contactRows = new Map<
   {
     root: HTMLElement;
     input: HTMLInputElement;
+    avatar: HTMLElement;
     name: HTMLElement;
     status: HTMLElement;
     actions: HTMLButtonElement[];
   }
 >();
+function memberTone(id: string): string {
+  let hash = 0;
+  for (let i = 0; i < id.length; i++) hash = (hash * 31 + id.charCodeAt(i)) | 0;
+  return String(Math.abs(hash) % 5);
+}
 function selectedMembers(): string[] {
   return [...selected].filter(
     (id) =>
@@ -374,12 +377,16 @@ function renderContacts(): void {
       const root = document.createElement('div'),
         label = document.createElement('label'),
         input = document.createElement('input'),
+        avatar = document.createElement('span'),
         name = document.createElement('span'),
         status = document.createElement('span');
       root.className = 'contact-row';
       root.dataset.memberId = member.id;
       input.type = 'checkbox';
       input.value = member.id;
+      avatar.className = 'contact-avatar';
+      avatar.setAttribute('aria-hidden', 'true');
+      avatar.dataset.tone = memberTone(member.id);
       status.className = 'contact-status';
       input.addEventListener('change', () => {
         selectionTouched = true;
@@ -387,10 +394,12 @@ function renderContacts(): void {
         else selected.delete(member.id);
         render();
       });
-      label.append(input, name);
+      label.append(input, avatar, name);
       root.append(label, status);
       const actions: HTMLButtonElement[] = [];
       if (calling.role === 'host') {
+        const actionsWrap = document.createElement('div');
+        actionsWrap.className = 'contact-actions';
         const button = (text: string, operation: () => Promise<void>) => {
           const b = document.createElement('button');
           b.type = 'button';
@@ -399,7 +408,7 @@ function renderContacts(): void {
             void setup(operation);
           });
           actions.push(b);
-          root.append(b);
+          actionsWrap.append(b);
         };
         if (member.id !== calling.selfId)
           button('Copy invitation', async () => {
@@ -422,9 +431,10 @@ function renderContacts(): void {
             )
               await window.zoomtime.revokeMember(member.id);
           });
+        root.append(actionsWrap);
       }
       element('contacts').append(root);
-      row = { root, input, name, status, actions };
+      row = { root, input, avatar, name, status, actions };
       contactRows.set(member.id, row);
     }
     const own = member.id === calling.selfId,
@@ -440,6 +450,9 @@ function renderContacts(): void {
       row.input.disabled = setupBusy || !!unavailable;
     const isChecked = selected.has(member.id);
     if (row.input.checked !== isChecked) row.input.checked = isChecked;
+    setData(row.root, 'online', String(member.online));
+    const initial = member.name.trim()[0]?.toUpperCase() ?? '?';
+    setNodeText(row.avatar, initial);
     setNodeText(
       row.name,
       `${member.name}${own ? ' · You' : ''}${member.id === calling.hostId ? ' · Host' : ''}`,
@@ -914,6 +927,19 @@ element('quality').addEventListener('change', () => {
     quality: element<HTMLSelectElement>('quality').value as VideoQuality,
   });
 });
+element('theme').addEventListener('change', () => {
+  void updatePreferences({
+    theme: element<HTMLSelectElement>('theme').value as ThemePreference,
+  });
+});
+element('ringtone').addEventListener('change', () => {
+  void updatePreferences({
+    ringtone: element<HTMLInputElement>('ringtone').checked,
+  });
+});
+element('test-ring').addEventListener('click', () =>
+  run(() => window.zoomtime.testIncomingRing()),
+);
 element('preview-size').addEventListener('input', () => {
   selfPreview.style.width = `${element<HTMLInputElement>('preview-size').value}%`;
 });
@@ -982,6 +1008,30 @@ window.zoomtime.onCallEvent((event) => {
     media.stop(event.reason);
   } else if (event.type === 'check-stop') void check.stop(event.reason);
   else void media.handleSignal(event.message);
+});
+window.zoomtime.onIncomingAction((incoming) => {
+  if (incoming.type === 'decline') {
+    media.hangup();
+    return;
+  }
+  const call = calling.call,
+    own = call?.members.find((m) => m.id === calling.selfId);
+  if (
+    !call ||
+    call.id !== incoming.callId ||
+    !own?.invitationId ||
+    own.invitationId !== incoming.invitationId
+  )
+    return;
+  action = {
+    action: 'accept',
+    callId: call.id,
+    invitationId: own.invitationId,
+  };
+  run(async () => {
+    await check.stop();
+    await media.start(action!, incoming.type === 'accept-audio');
+  });
 });
 diagnostics?.addEventListener('toggle', syncDiagnostics);
 run(async () => {

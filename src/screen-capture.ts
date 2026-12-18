@@ -48,7 +48,7 @@ export function captureSelection(value: unknown): CaptureSelection {
 }
 const execute = promisify(execFile);
 const PERMISSION_RECOVERY =
-  'Screen Recording is not authorized for this copy of ZoomTime. Open Screen Recording settings and enable the current app. If an older copy is already enabled (for example a legacy pre-0.5.0 ad-hoc build or a copy with a different signature), reauthorize this copy there, then quit and reopen it from Applications and Refresh sources.';
+  'Screen Recording is not authorized for this copy of ZoomTime. Simply toggling the switch in System Settings will not replace an older signature: select ZoomTime, click "−" to remove it, then click "+" to add ZoomTime from Applications (or click Reset saved entry here, then Allow screen access). Quit and reopen ZoomTime from Applications, then click Refresh sources.';
 export class ScreenCapture {
   state: ScreenCaptureState = {
     active: false,
@@ -86,8 +86,40 @@ export class ScreenCapture {
     await open();
     this.publish({
       message:
-        'In Screen Recording settings, enable this copy of ZoomTime. After changing permissions, quit and reopen it from Applications, then Refresh sources. An older ad-hoc build’s saved grant may not authorize the current signed copy.',
+        'In Screen Recording settings, if ZoomTime is already listed, select it and click "−" to remove the old entry, then click "+" to add /Applications/ZoomTime.app. Quit and reopen ZoomTime from Applications, then click Refresh sources.',
     });
+  }
+  async resetPermission(
+    reset: () => Promise<unknown> = () =>
+      execute(
+        '/usr/bin/tccutil',
+        ['reset', 'ScreenCapture', 'com.cemsarp.zoomtime'],
+        {
+          timeout: 15_000,
+          maxBuffer: 8192,
+        },
+      ),
+  ): Promise<void> {
+    if (this.pending || this.child)
+      throw new Error('Stop screen capture before resetting permission.');
+    this.pending = true;
+    this.publish({ busy: true });
+    try {
+      await reset();
+      this.permissionRequested = false;
+      this.publish({
+        message:
+          'Cleared the old Screen Recording entry for ZoomTime. Click Allow screen access, enable ZoomTime in System Settings, then quit and reopen ZoomTime from Applications.',
+      });
+    } catch {
+      const message =
+        'Could not reset the saved Screen Recording entry automatically. Open Screen Recording settings, select ZoomTime, click "−" to remove it, then add it again with "+".';
+      this.publish({ message });
+      throw new Error(message);
+    } finally {
+      this.pending = false;
+      this.publish({ busy: false });
+    }
   }
   async discover(request: boolean): Promise<CaptureSources> {
     if (this.pending) throw new Error('Wait for the screen capture operation.');

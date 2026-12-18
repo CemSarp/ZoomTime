@@ -21,9 +21,15 @@ export interface WindowState {
   minimized: boolean;
   alwaysOnTop: boolean;
 }
+export interface IncomingWidgetAction {
+  type: 'accept' | 'accept-audio' | 'decline';
+  callId: string;
+  invitationId: string;
+}
 export interface ZoomTimeBridge {
   getScreenCaptureState(): Promise<ScreenCaptureState>;
   openScreenCaptureSettings(): Promise<void>;
+  resetScreenCapturePermission(): Promise<void>;
   discoverScreenSources(requestPermission: boolean): Promise<CaptureSources>;
   startScreenCapture(selection: CaptureSelection): Promise<void>;
   stopScreenCapture(): Promise<void>;
@@ -64,4 +70,8 @@ export interface ZoomTimeBridge {
   releaseCapture(): Promise<void>;
   sendSignal(message: ClientMessage): Promise<void>;
   onCallEvent(callback: (event: CallingEvent) => void): () => void;
+  onIncomingAction(
+    callback: (action: IncomingWidgetAction) => void,
+  ): () => void;
+  testIncomingRing(): Promise<void>;
 }

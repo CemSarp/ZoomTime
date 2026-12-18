@@ -26,11 +26,16 @@ const config: ForgeConfig = {
     prePackage: async (forgeConfig, _platform, arch) => {
       requireAppleSilicon(arch);
       execFileSync(process.execPath, ['scripts/build-capture.mjs', arch], { stdio: 'inherit' });
-      forgeConfig.packagerConfig!.extraResource = [resolve('out', 'native', arch, 'ZoomTimeCapture'), resolve('build/signing-policy.json')];
+      forgeConfig.packagerConfig!.extraResource = [
+        resolve('out', 'native', arch, 'ZoomTimeCapture'),
+        resolve('build/signing-policy.json'),
+        resolve('build/ringtone.wav'),
+      ];
     },
   },
   packagerConfig: {
     asar: true,
+    icon: resolve('build/icon'),
     appBundleId: 'com.cemsarp.zoomtime',
     appCategoryType: 'public.app-category.social-networking',
     appCopyright: 'Private ZoomTime prototype',
@@ -69,6 +74,14 @@ const config: ForgeConfig = {
             name: 'main_window',
             preload: {
               js: './src/preload.ts',
+            },
+          },
+          {
+            html: './src/incoming-widget.html',
+            js: './src/incoming-widget.ts',
+            name: 'incoming_widget',
+            preload: {
+              js: './src/incoming-preload.ts',
             },
           },
         ],

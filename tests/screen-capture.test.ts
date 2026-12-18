@@ -167,7 +167,8 @@ test('permission recovery opens settings only on explicit action and starts no c
   assert.equal(opened, 0);
   await service.openPermissionSettings(async () => { opened += 1; });
   assert.equal(opened, 1); assert.equal(service.inUse, false); assert.equal(service.state.active, false);
-  assert.match(service.state.message, /this copy of ZoomTime/);
+  assert.match(service.state.message, /remove the old entry/);
+  assert.match(service.state.message, /ZoomTime\.app/);
   assert.match(service.state.message, /reopen/i);
   await assert.rejects(stat(join(root, 'captures')), { code: 'ENOENT' });
 });
@@ -181,4 +182,22 @@ test('missing capture helper binary clears inUse instead of stranding state, and
   await until(() => !service.inUse && /could not start/i.test(service.state.message));
   assert.equal(service.state.active, false);
   assert.equal(service.state.busy, false);
+});
+test('resetPermission clears stale session request flag, allows retry, and rejects while active', async () => {
+  const { root, binary } = await fixture();
+  const service = new ScreenCapture(binary, join(root, 'captures'), () => {});
+  await assert.rejects(service.discover(true), /this copy of ZoomTime/);
+  const firstPid = readFileSync(join(root, 'request-pid'), 'utf8');
+  let resets = 0;
+  await service.resetPermission(async () => { resets += 1; });
+  assert.equal(resets, 1);
+  assert.match(service.state.message, /Cleared the old Screen Recording entry/);
+  await assert.rejects(service.discover(true), /this copy of ZoomTime/);
+  assert.notEqual(readFileSync(join(root, 'request-pid'), 'utf8'), firstPid);
+  await assert.rejects(service.resetPermission(async () => { throw new Error('tcc failed'); }), /Could not reset/);
+  await writeFile(join(root, 'allowed'), '');
+  await service.start({ kind: 'display', ids: [1] });
+  await until(() => service.state.active);
+  await assert.rejects(service.resetPermission(async () => {}), /Stop screen capture/);
+  await service.stop();
 });

@@ -29,8 +29,12 @@ test('the packaged scheme serves only explicitly bundled assets', () => {
   assert.equal(assetPath(expected), 'main_window/index.html');
   assert.equal(assetPath('zoomtime://app/main_window/index.js'), 'main_window/index.js');
   assert.equal(assetPath('zoomtime://app/main_window/index.css'), 'main_window/index.css');
+  assert.equal(assetPath('zoomtime://app/incoming_widget/index.html'), 'incoming_widget/index.html');
+  assert.equal(assetPath('zoomtime://app/incoming_widget/index.js'), 'incoming_widget/index.js');
+  assert.equal(assetPath('zoomtime://app/incoming_widget/index.css'), 'incoming_widget/index.css');
   for (const url of ['file:///etc/passwd', 'zoomtime://evil/main_window/index.js',
     'zoomtime://app/../../package.json', 'zoomtime://app/main_window/index.js.map',
+    'zoomtime://app/incoming_widget/index.js.map',
     'zoomtime://app/main_window/index.html?file=secret', 'not-a-url']) {
     assert.equal(assetPath(url), null);
   }

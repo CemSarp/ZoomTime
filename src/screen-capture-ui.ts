@@ -42,6 +42,8 @@ export function setupScreenCapture(): void {
       state.busy || discovering;
     get<HTMLButtonElement>('screen-refresh').disabled =
       state.busy || discovering;
+    get<HTMLButtonElement>('screen-reset').disabled =
+      state.busy || discovering || state.active;
     get<HTMLButtonElement>('screen-reveal').hidden = !state.canReveal;
     if (get('screen-status').textContent !== state.message)
       get('screen-status').textContent = state.message;
@@ -98,6 +100,9 @@ export function setupScreenCapture(): void {
   });
   get('screen-refresh').addEventListener('click', () => {
     void run(() => discover(false));
+  });
+  get('screen-reset').addEventListener('click', () => {
+    void run(() => window.zoomtime.resetScreenCapturePermission());
   });
   mode.addEventListener('change', populate);
   choices.addEventListener('change', render);

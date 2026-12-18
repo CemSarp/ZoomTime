@@ -32,7 +32,7 @@ function join(count: number, operationId = 'ui-operation'): void {
 }
 const bridge: ZoomTimeBridge = {
   getState: async () => state, getCallingState: async () => calling, getUpdateState: async () => update, getScreenCaptureState: async () => capture,
-  onState: fn => { windowEvent = fn; return () => {}; }, onCallEvent: fn => { callEvent = fn; return () => {}; }, onUpdateState: fn => { updateEvent = fn; return () => {}; }, onScreenCaptureState: fn => { captureEvent = fn; return () => {}; }, onSettings: () => () => {},
+  onState: fn => { windowEvent = fn; return () => {}; }, onCallEvent: fn => { callEvent = fn; return () => {}; }, onUpdateState: fn => { updateEvent = fn; return () => {}; }, onScreenCaptureState: fn => { captureEvent = fn; return () => {}; }, onSettings: () => () => {}, onIncomingAction: () => () => {},
   setMode: async mode => { state = { ...state, mode }; record(mode); await window.uiHarness.resize(mode === 'mini' ? 320 : 900, mode === 'mini' ? 180 : 700); windowEvent(state); return state; },
   restore: async () => { record('restore'); return bridge.setMode('normal'); }, minimize: async () => { record('minimize'); }, close: async () => { record('close'); },
   setFullScreen: async value => { record('fullscreen'); state.fullScreen = value; windowEvent(state); return state; },
@@ -48,7 +48,7 @@ const bridge: ZoomTimeBridge = {
   authorizeCapture: async () => { record('capture-authorize'); }, releaseCapture: async () => { record('capture-release'); },
   sendSignal: async message => { record(message.type); if (message.type === 'request' || message.type === 'accept') join(2, message.operationId);
     if (message.type === 'hangup' || message.type === 'cancel' || message.type === 'reject') { calling.call = null; emit(); } },
-  openScreenCaptureSettings: async () => { record('screen-settings'); }, discoverScreenSources: async request => { record(request ? 'screen-request' : 'screen-refresh'); return { displays: [{ id: 1, width: 1920, height: 1080 }], windows: [] }; },
+  openScreenCaptureSettings: async () => { record('screen-settings'); }, resetScreenCapturePermission: async () => { record('screen-reset'); }, testIncomingRing: async () => { record('incoming-test'); }, discoverScreenSources: async request => { record(request ? 'screen-request' : 'screen-refresh'); return { displays: [{ id: 1, width: 1920, height: 1080 }], windows: [] }; },
   startScreenCapture: async () => { record('screen-start'); capture = { ...capture, active: true, canReveal: true, message: 'Synthetic diagnostic running' }; captureEvent(capture); },
   stopScreenCapture: async () => { record('screen-stop'); capture = { ...capture, active: false, message: 'Screen capture is off.' }; captureEvent(capture); }, revealScreenCapture: async () => { record('screen-reveal'); },
   checkForUpdates: async () => { record('update-check'); update = { ...update, status: 'available', version: '0.5.1', message: 'Synthetic update available' }; updateEvent(update); },
@@ -63,8 +63,8 @@ const frame = () => new Promise(resolve => requestAnimationFrame(() => requestAn
 async function run(): Promise<void> {
   await import('../src/renderer.ts'); await wait(() => document.body.dataset.mode === 'normal', 'Renderer initialized');
   assert($('mini-people').hidden, 'Unpaired People action hidden'); assert($('mini-mute').disabled && $('mini-camera').disabled, 'No capture controls before a call');
-  assert(document.querySelectorAll('button').length === 43, 'Audit every static button');
-  pass('43 static button handlers inventoried; unpaired disabled actions');
+  assert(document.querySelectorAll('button').length === 45, `Audit every static button (got ${document.querySelectorAll('button').length})`);
+  pass('45 static button handlers inventoried; unpaired disabled actions');
   click('host'); await wait(() => !document.querySelector('#contacts button:disabled'), 'Host setup completes');
   assert($('retry').hidden, 'Online retry is redundant'); assert($('add-member').disabled, 'Capacity disables add');
   for (const button of document.querySelectorAll<HTMLButtonElement>('#contacts button')) assert(button.getAttribute('aria-label')?.includes(' · '), 'Member-specific action labels');
@@ -168,9 +168,10 @@ async function run(): Promise<void> {
   for (const enabled of [false, true]) { click('speaker-echo-reduction'); await wait(() => !$('speaker-echo-reduction').disabled, 'Device check echo change finishes'); assert(checkStream.getAudioTracks()[0].getSettings().echoCancellation === (enabled ? 'all' : 'remote-only'), 'Check echo mode actually changes'); }
   assert(checkMicrophone.readyState === 'ended' && checkStream === $<HTMLVideoElement>('check-video').srcObject && checkCamera === checkStream.getVideoTracks()[0] && checkCamera.readyState === 'live' && $<HTMLInputElement>('check-listen').checked, 'Live check echo retains camera, preview, meter graph and listening');
   click('check-listen'); click('check-stop'); await wait(() => !$<HTMLVideoElement>('check-video').srcObject, 'Stop check releases devices');
-  click('screen-request'); await frame(); click('screen-refresh'); await frame(); click('screen-settings'); click('screen-start'); await frame(); click('screen-reveal'); click('screen-stop');
+  click('screen-request'); await frame(); click('screen-refresh'); await frame(); click('screen-settings'); click('screen-reset'); click('test-ring'); click('screen-start'); await frame(); click('screen-reveal'); click('screen-stop');
   await frame(); assert(!capture.active, 'Screen stop handler');
-  for (const theme of ['light', 'dark'] as const) { await window.uiHarness.theme(theme); await new Promise(resolve => setTimeout(resolve, 180)); assert(getComputedStyle($('settings-close')).backgroundColor === (theme === 'light' ? 'rgb(255, 255, 255)' : 'rgb(48, 51, 61)'), 'Theme keeps button surface legible'); $('settings').scrollTop = 0; await frame(); await window.uiHarness.snapshot(`settings-${theme}`); }
+  assert(!$<HTMLSelectElement>('theme').disabled && !$<HTMLInputElement>('ringtone').disabled, 'Theme and ringtone controls stay enabled after preference updates');
+  for (const theme of ['light', 'dark'] as const) { await window.uiHarness.theme(theme); await new Promise(resolve => setTimeout(resolve, 180)); assert(getComputedStyle($('settings-close')).backgroundColor === (theme === 'light' ? 'rgb(255, 255, 255)' : 'rgb(30, 28, 37)'), `Theme keeps button surface legible (${theme}: ${getComputedStyle($('settings-close')).backgroundColor})`); $('settings').scrollTop = 0; await frame(); await window.uiHarness.snapshot(`settings-${theme}`); }
   click('settings-close'); click('mini'); await wait(() => state.mode === 'mini', 'Mini button');
   assert($('mini-status').textContent === 'Synthetic recovery error', 'Mini retains actionable error feedback'); click('mini-self'); await wait(() => !$('mini-self').disabled, 'Mini self-preview preference'); click('restore'); await wait(() => state.mode === 'normal', 'Restore button');
   click('minimize-window'); await bridge.setMode('mini'); click('close'); assert(operations.includes('close'), 'Idle Mini close dispatch'); await bridge.restore();

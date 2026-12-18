@@ -25,6 +25,9 @@ export function assetPath(url: string): string | null {
       'main_window/index.html',
       'main_window/index.js',
       'main_window/index.css',
+      'incoming_widget/index.html',
+      'incoming_widget/index.js',
+      'incoming_widget/index.css',
     ].includes(path)
       ? path
       : null;
@@ -35,6 +38,8 @@ export function assetPath(url: string): string | null {
 
 export const CONTENT_SECURITY_POLICY =
   "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'none'; media-src 'self' blob:; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'";
+export const WIDGET_CONTENT_SECURITY_POLICY =
+  "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'none'; media-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'";
 export const PROBE_PERMISSIONS_POLICY =
   'camera=(), microphone=(), display-capture=()';
 export const CALL_PERMISSIONS_POLICY =
