@@ -7,9 +7,9 @@
 A tiny, private video-call window that floats over your full-screen movie,<br>
 so your private group can watch together and still see each other.
 
-[![Release](https://img.shields.io/badge/release-v0.6.0_prerelease-ff6b6b?style=for-the-badge&logo=github)](https://github.com/CemSarp/ZoomTime/releases/tag/v0.6.0)
+[![Release](https://img.shields.io/badge/release-v0.8.0_prerelease-ff6b6b?style=for-the-badge&logo=github)](https://github.com/CemSarp/ZoomTime/releases/tag/v0.8.0)
 [![macOS](https://img.shields.io/badge/macOS-14%2B-000000?style=for-the-badge&logo=apple&logoColor=white)](#-get-it)
-[![Apple Silicon](https://img.shields.io/badge/Apple_Silicon-arm64-a259ff?style=for-the-badge)](https://github.com/CemSarp/ZoomTime/releases/download/v0.6.0/ZoomTime-darwin-arm64-0.6.0.zip)
+[![Apple Silicon](https://img.shields.io/badge/Apple_Silicon-arm64-a259ff?style=for-the-badge)](https://github.com/CemSarp/ZoomTime/releases/download/v0.8.0/ZoomTime-darwin-arm64-0.8.0.zip)
 
 
 [![Electron](https://img.shields.io/badge/Electron-44-47848F?style=flat-square&logo=electron&logoColor=white)](https://www.electronjs.org/)
@@ -24,11 +24,9 @@ so your private group can watch together and still see each other.
 
 </div>
 
-> **v0.6.0 prerelease:** private 2–5-person calls with lower idle/call power usage, in-app Tailscale hostname recovery (preserving group keys), faster incremental update staging, applied audio-mode diagnostics, and lifecycle bug fixes. Apple Silicon / macOS 14+ required. [Release notes](docs/releases/v0.6.0.md).
-> **Updates:** this is the first release with persistent signing and a native incremental updater. Migrate once from older builds; subsequent compatible releases can use signed deltas with automatic verified full fallback. **Check → Update ZoomTime → Restart to update**. No background checks. The first migration is a full download and normal macOS approvals may be needed. [Migration/update guide](docs/UPDATES.md).
-> **Local volume:** open **•••** for remembered overall call volume and a separate slider per participant, in Normal/Mini. These change only what you hear; macOS output volume still applies. **Reduce speaker echo** in Settings switches during a call without rejoining; expand **How it works** for its limits.
-> **Known screen-share/screen-capture permission bug remains unresolved:** macOS may repeatedly request Screen Recording access or refuse capture after permission is enabled. Recovery guidance is available, but this release does not claim a fix. Screen capture is local diagnostic output only; partner screen transmission and protected-video capture are not implemented.
-> **Physical acceptance remains pending:** real multi-Mac/network calls, acoustics, permission continuity, Safari/full-screen overlays, rapid Spaces/Dock behavior and long-session performance. A prerelease is available for testing; local automated results do not establish these gates. [Acceptance matrix](docs/superpowers/plans/2026-10-17-group-calling-acceptance.md).
+> **v0.8.0 prerelease:** private 2–5-person Mac calls with a pastel Light & Dark UI, custom app icon, incoming-call ringtone (with custom audio picker) and notch-style alert widget, local 90-day call history & activity insights, selectable `480p`–`1440p` local screen capture quality, a wider two-column Settings dialog, and fixed macOS full-screen always-on-top behavior. Apple Silicon / macOS 14+ required. [Release notes](docs/releases/v0.8.0.md).
+> **Updates:** signed incremental updates with automatic verified full fallback via **Settings → Check for updates → Update ZoomTime → Restart to update**. No background checks. [Update guide](docs/UPDATES.md).
+> **Physical acceptance remains pending:** real multi-Mac/network calls, acoustics, permission continuity, Safari/full-screen overlays, rapid Spaces/Dock behavior and long-session performance. Local automated checks do not establish these gates. [Acceptance matrix](docs/superpowers/plans/2026-10-17-group-calling-acceptance.md).
 
 
 
@@ -89,7 +87,7 @@ Watching a movie "together" over a normal video call quickly becomes awkward:
 <td width="50%" valign="top">
 
 ### 🪟 Floating mini window
-- Floats over full-screen movies
+- Floats over full-screen movies when **always on top** is enabled (and stays on its own Space when off)
 - Starts at **320 × 180** and resizes down to **160 × 90**
 - Video fits the window without stretching
 - Controls show up on hover or <kbd>Tab</kbd>
@@ -100,9 +98,9 @@ Watching a movie "together" over a normal video call quickly becomes awkward:
 
 ### 🎥 Look and sound your best
 - Camera quality: **360p**, **720p** (default) or **1080p**
+- Local screen capture diagnostic quality: **480p**, **720p**, **1080p** or **1440p**
 - Mirror your own preview (your partner sees you normally)
-- Optional, resizable self-preview in mini mode
-- Overall/per-person listening volume; live speaker echo reduction
+- Overall & per-person listening volume (`•••` menu); live speaker echo reduction
 - **Camera & mic check** before calling, with a live level meter
 
 </td>
@@ -114,16 +112,16 @@ Watching a movie "together" over a normal video call quickly becomes awkward:
 - Encrypted WebRTC audio and video
 - Pairing credentials encrypted on this Mac with **Keychain-backed storage**
 - Camera/mic turn on only when you press **Call** or **Accept**
-- No call recording, analytics, chat logs or call history. The explicit local screen diagnostic saves H.264/PNG only after Start.
+- Local-only **90-day call history & activity insights** (who, duration, date/time, saved privately on this Mac; no call recording, analytics or chat logs)
 
 </td>
 <td width="50%" valign="top">
 
 ### 🧩 Easy to live with
-- **Host on this Mac** sets up the private connection for you
-- Reconnects on its own after short network blips
-- Explicit **Check → Update → Restart**, signed updates and retained backups
-- Follows macOS light and dark mode
+- Pastel **Light & Dark mode** (`System`, `Light` or `Dark`) and custom app icon
+- **Incoming-call ringtone** (custom audio file picker + **Test ring**) and notch-style call alert widget
+- **Host on this Mac** setup & in-app Tailscale hostname recovery
+- Explicit **Check → Update → Restart** signed incremental updates
 
 </td>
 </tr>
@@ -137,9 +135,7 @@ ZoomTime uses one private group of **up to five Macs**, with one **host** runnin
 
 Media uses a full mesh: each Mac captures once and sends directly to every other participant over encrypted WebRTC. Five participants mean four connections per Mac and ten links overall. Every pair needs a usable route; reaching only the host is insufficient. The host can **Leave call** and stop its camera/microphone while keeping ZoomTime open for the remaining guests. Quitting or sleeping the host ends the room. Pairing/quality/Mini controls remain available for two-person calls through the same engine.
 
-The0.5.0 UI uses microphone/camera symbols in both modes; slashed symbols show when they are off. Hover for each action, or use keyboard/screen-reader labels. The **•••** menu has no disclosure arrow and contains local call/participant volume and view actions. **Reduce speaker echo** in Settings can now change during a call or device check; no rejoin is needed. Expand **How it works** for a short explanation. A microphone swap may briefly pause your outgoing voice; camera and mute stay intact. Spacing, switches, focus, compact layouts and error feedback have been reviewed; see the [control-by-control UI review](docs/UI_UX_REVIEW.md) for verification and remaining physical tests.
-
-The following diagrams show the two-person case. Group media adds direct guest-to-guest links. Screen transmission is deferred; native capture remains local-only.
+The following diagrams show the two-person case. Group media adds direct guest-to-guest links. Native screen capture remains local diagnostic output only; partner screen transmission is not implemented.
 
 ```mermaid
 flowchart TB
@@ -246,10 +242,10 @@ flowchart LR
 
 | Your Mac (Apple menu → About This Mac) | Download |
 | --- | --- |
-| 🍏 Apple chip (M1, M2, M3, M4, M5…) | **[ZoomTime for Apple Silicon (arm64)](https://github.com/CemSarp/ZoomTime/releases/download/v0.6.0/ZoomTime-darwin-arm64-0.6.0.zip)** |
+| 🍏 Apple chip (M1, M2, M3, M4, M5…) | **[ZoomTime for Apple Silicon (arm64)](https://github.com/CemSarp/ZoomTime/releases/download/v0.8.0/ZoomTime-darwin-arm64-0.8.0.zip)** |
 | Intel processor / Rosetta | **Deprecated.** No future builds or updates; old releases remain in GitHub history. |
 
-New development requires **Apple Silicon (arm64), macOS 14 or later**. Historical releases, including v0.3.4 and v0.5.0, remain unchanged. You don't need Node, Xcode or any developer tools. [All release files and checksums →](https://github.com/CemSarp/ZoomTime/releases/tag/v0.6.0)
+Requires **Apple Silicon (arm64), macOS 14 or later**. You don't need Node, Xcode or any developer tools. [All release files and checksums →](https://github.com/CemSarp/ZoomTime/releases/tag/v0.8.0)
 
 > [!NOTE]
 > This is a free, private build. It isn't notarized by Apple, so macOS may ask you to approve it once. Use [Apple's per-app "Open Anyway" steps](https://support.apple.com/en-gb/102445) for the build you downloaded. Never turn Gatekeeper off.
@@ -262,7 +258,7 @@ For in-app installation, keep **ZoomTime.app** or **ZoomTime Experimental.app** 
 
 ```mermaid
 flowchart LR
-    S1["1️⃣ Install 0.6.0 on every participating Mac"] --> S2["2️⃣ Join the same Tailscale network, each with your own account"]
+    S1["1️⃣ Install 0.8.0 on every participating Mac"] --> S2["2️⃣ Join the same Tailscale network, each with your own account"]
     S2 --> S3["3️⃣ Host Mac: Host on this Mac, add named members and copy each invitation"]
     S3 --> S4["4️⃣ Each guest: Paste my invitation"]
     S4 --> R(["✅ Ready to call!"])
@@ -299,27 +295,10 @@ flowchart LR
 
 ---
 
-## 🗺️ Where the project is
-
-```mermaid
-flowchart LR
-    V1["0.1.0 · Window probe"] --> V2["0.2.0 · Real private calling"]
-    V2 --> V3["0.3.0 · Camera quality, mirror, one-click Host"]
-    V3 --> V31["0.3.1 · Camera and mic check"]
-    V31 --> V32["0.3.2 · Check for updates"]
-    V32 --> V33["0.3.3 · Guest pairing fix"]
-    V33 --> V34["0.3.4 · Updates, windows and experimental audio"]
-    V34 --> V40["0.4.0 · Private group calls"]
-    V40 --> V50["0.5.0 · Signed updates, volume, live echo and refined UI"]
-    V50 --> V60["0.6.0 · Power/perf optimizations, hostname recovery & diagnostics"]:::now
-    V50 --> NEXT["🧪 Real multi-Mac movie-night tests"]:::next
-
-    classDef now fill:#ff6b6b,stroke:#c92a2a,color:#fff,stroke-width:2px
-    classDef next fill:#fff,stroke:#868e96,color:#000,stroke-dasharray: 5 5
-```
+## 🗺️ Current status
 
 > [!IMPORTANT]
-> **v0.6.0 is a prerelease.** An earlier host full-screen test passed; Safari overlay and rapid native Spaces/Dock reliability still need physical verification. Local automated checks do not establish physical acceptance. These real-world checks are **still pending**: installing/updating on the partner's Mac, a call between two different home networks, quiet-room acoustic testing, real Screen Recording TCC recovery on a user-launched signed copy, and a three-hour movie session. ZoomTime configures no STUN/TURN; Tailscale may use its encrypted DERP relay, and some network combinations may still not connect. See [release acceptance](docs/ACCEPTANCE.md).
+> **v0.8.0 is a prerelease.** Local automated checks do not establish physical acceptance. Real-world checks still pending: installing/updating on a partner's Mac, calling between two different home networks, quiet-room acoustic testing, confirming Screen Recording grant recovery after TCC reset on a user-launched signed copy, Safari overlay / rapid Spaces reliability, and a three-hour movie session. ZoomTime configures no STUN/TURN; Tailscale may use its encrypted DERP relay, and some network combinations may still not connect. See [release acceptance](docs/ACCEPTANCE.md).
 
 ### 🙅 What ZoomTime intentionally doesn't do
 
@@ -337,7 +316,7 @@ No chat · no partner screen transmission or movie streaming · no playback sync
 | 🏛️ | [Architecture and reasons](docs/ARCHITECTURE.md) | Every design decision and why it was made |
 | ✅ | [Release acceptance](docs/ACCEPTANCE.md) | Real-world tests that must pass before a full release |
 | 🧪 | [Verification](docs/VERIFICATION.md) | Automated and packaged test evidence |
-| 📝 | [Release notes v0.6.0](docs/releases/v0.6.0.md) | What's in the current prerelease |
+| 📝 | [Release notes v0.8.0](docs/releases/v0.8.0.md) | What's in the current prerelease |
 | 🤝 | [Handoff](HANDOFF.md) | Current project status for maintainers |
 | 🤖 | [Agent handoff](docs/AGENT_HANDOFF.md) | Cross-agent orientation and open hostname and audio investigations |
 
