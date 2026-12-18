@@ -139,7 +139,9 @@ export class CallingService {
     )
       throw new Error('Capture requires an explicit available call action.');
     if (
-      (value.action === 'camera' || value.action === 'devices') &&
+      (value.action === 'camera' ||
+        value.action === 'devices' ||
+        value.action === 'screen') &&
       keys(value, ['action', 'callId']) &&
       value.callId === call?.id &&
       own?.status === 'joined' &&

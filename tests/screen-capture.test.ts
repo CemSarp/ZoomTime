@@ -44,14 +44,28 @@ else if (process.argv[2] === 'discover') {
   if (!allowed) process.exit(1);
   send({displays: [{id:1,width:1280,height:720}],windows: []});
 } else {
-  fs.writeFileSync(process.argv[4], 'fixture only', {flag:'wx'});
+  const pipe = process.argv[5] === '--transport=pipe';
+  if (!pipe) fs.writeFileSync(process.argv[4], 'fixture only', {flag:'wx'});
   send({type:'selected'});
+  const writeFrame = (flags, payload) => {
+    const header = Buffer.alloc(5);
+    header.writeUInt32BE(payload.length, 0);
+    header.writeUInt8(flags, 4);
+    try { fs.writeSync(3, Buffer.concat([header, payload])); } catch {}
+  };
+  if (pipe) {
+    writeFrame(1, Buffer.from([0,0,0,1,0x67,0x42,0x00]));
+    writeFrame(0, Buffer.from([0,0,0,1,0x61,0x10]));
+  }
   if (JSON.parse(process.argv[3]).ids[0]===88) send({type:'error',message:'Output write failed'});
   require('node:readline').createInterface({input:process.stdin}).on('line', line => {
     if (line==='stop') { send({type:'stopped',encoder:{encoded:JSON.parse(process.argv[3]).ids[0]===77?0:1}}); process.exit(0); }
     const selection = JSON.parse(line);
     if (selection.ids[0]===99) send({type:'selection-error',message:'Window no longer available'});
-    else send({type:'selected'});
+    else {
+      send({type:'selected'});
+      if (pipe) writeFrame(1, Buffer.from([0,0,0,1,0x67,0x42,0x00]));
+    }
   });
 }
 `, { mode: 0o700 });
@@ -204,4 +218,62 @@ test('resetPermission clears stale session request flag, allows retry, and rejec
   await until(() => service.state.active);
   await assert.rejects(service.resetPermission(async () => {}), /Stop screen capture/);
   await service.stop();
+});
+
+test('call capture relays length-prefixed frames over fd 3 and stops cleanly', async () => {
+  const { root, binary } = await fixture();
+  const service = new ScreenCapture(binary, join(root, 'captures'), () => {});
+  const frames: { keyframe: boolean; size: number }[] = [];
+  await service.startCallCapture({ kind: 'display', ids: [1] }, (frame, keyframe) => {
+    frames.push({ keyframe, size: frame.byteLength });
+  });
+  await until(() => service.callState.active);
+  assert.equal(service.callInUse, true);
+  await until(() => frames.length >= 2);
+  assert.ok(frames.some((f) => f.keyframe), 'at least one keyframe');
+  assert.ok(frames.some((f) => !f.keyframe), 'at least one delta frame');
+  assert.ok(frames.every((f) => f.size > 0), 'frames carry payload');
+  await service.stopCallCapture();
+  assert.equal(service.callInUse, false);
+  assert.equal(service.callState.active, false);
+  assert.equal(service.callState.busy, false);
+});
+
+test('call capture is refused while a local diagnostic capture runs', async () => {
+  const { root, binary } = await fixture();
+  const service = new ScreenCapture(binary, join(root, 'captures'), () => {});
+  await service.start({ kind: 'display', ids: [1] });
+  await until(() => service.state.active);
+  await assert.rejects(
+    service.startCallCapture({ kind: 'display', ids: [1] }, () => {}),
+    /Stop the local screen capture/,
+  );
+  await service.stop();
+  assert.equal(service.callInUse, false);
+});
+
+test('call capture switches sources without restarting the helper', async () => {
+  const { root, binary } = await fixture();
+  const service = new ScreenCapture(binary, join(root, 'captures'), () => {});
+  let frames = 0;
+  const onFrame = () => { frames += 1; };
+  await service.startCallCapture({ kind: 'display', ids: [1] }, onFrame);
+  await until(() => service.callState.active);
+  await until(() => frames > 0);
+  await service.startCallCapture({ kind: 'window', ids: [2] }, onFrame);
+  await until(() => !service.callState.busy);
+  assert.equal(service.callState.active, true);
+  assert.equal(service.callInUse, true);
+  await service.stopCallCapture();
+  assert.equal(service.callInUse, false);
+});
+
+test('resetPermission is refused while a call share is active', async () => {
+  const { root, binary } = await fixture();
+  const service = new ScreenCapture(binary, join(root, 'captures'), () => {});
+  await service.startCallCapture({ kind: 'display', ids: [1] }, () => {});
+  await until(() => service.callState.active);
+  await assert.rejects(service.resetPermission(async () => {}), /Stop screen capture/);
+  await service.stopCallCapture();
+  assert.equal(service.callInUse, false);
 });

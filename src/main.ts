@@ -711,6 +711,10 @@ async function createWindow(): Promise<void> {
       if (!window.isDestroyed() && !window.webContents.isDestroyed())
         window.webContents.send('screen:state', state);
     },
+    (state) => {
+      if (!window.isDestroyed() && !window.webContents.isDestroyed())
+        window.webContents.send('screen:call-state', state);
+    },
   );
   ipcMain.handle('screen:state', (event) => {
     authorize(event);
@@ -751,6 +755,23 @@ async function createWindow(): Promise<void> {
   ipcMain.handle('screen:reveal', (event) => {
     authorize(event);
     shell.showItemInFolder(screenCapture.outputPath());
+  });
+  ipcMain.handle('screen:call-start', async (event, selection: unknown) => {
+    authorize(event);
+    if (updates.state.status === 'installing')
+      throw new Error('Wait for the update to finish.');
+    await screenCapture.startCallCapture(selection, (frame, keyframe) => {
+      if (!window.isDestroyed() && !window.webContents.isDestroyed())
+        window.webContents.send('screen:frame', { frame, keyframe });
+    });
+  });
+  ipcMain.handle('screen:call-stop', async (event) => {
+    authorize(event);
+    await screenCapture.stopCallCapture();
+  });
+  ipcMain.handle('screen:call-state', (event) => {
+    authorize(event);
+    return screenCapture.callState;
   });
   const resultArgument = process.argv.indexOf('--zoomtime-update-result');
   if (resultArgument !== -1) {
@@ -1064,12 +1085,14 @@ async function createWindow(): Promise<void> {
   window.webContents.on('did-start-loading', () => {
     dismissIncoming();
     void screenCapture.stop();
+    void screenCapture.stopCallCapture();
     if (calling.inUse)
       calling.interrupt('App view reloaded. Start a new call explicitly.');
   });
   window.webContents.on('render-process-gone', () => {
     dismissIncoming();
     void screenCapture.stop();
+    void screenCapture.stopCallCapture();
     void calling.shutdown();
     app.quit();
   });
@@ -1108,15 +1131,22 @@ async function createWindow(): Promise<void> {
   app.on('before-quit', (event) => {
     dismissIncoming();
     void calling.shutdown();
-    if (screenCapture.inUse && !captureQuitPending) {
+    if (
+      (screenCapture.inUse || screenCapture.callInUse) &&
+      !captureQuitPending
+    ) {
       event.preventDefault();
       captureQuitPending = true;
-      void screenCapture.stop().finally(() => app.quit());
+      void Promise.all([
+        screenCapture.stop(),
+        screenCapture.stopCallCapture(),
+      ]).finally(() => app.quit());
     }
   });
   const onSuspend = () => {
     dismissIncoming();
     void screenCapture.stop();
+    void screenCapture.stopCallCapture();
     calling.interrupt(
       'Mac went to sleep. Start a new call after waking.',
       true,
