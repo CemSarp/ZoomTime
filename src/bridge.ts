@@ -12,6 +12,7 @@ import type {
   CaptureSources,
   ScreenCaptureState,
 } from './screen-capture.ts';
+import type { CallHistoryEntry } from './call-history.ts';
 export interface WindowState {
   mode: WindowMode;
   bounds: Bounds;
@@ -76,4 +77,7 @@ export interface ZoomTimeBridge {
   testIncomingRing(): Promise<void>;
   chooseRingtone(): Promise<WindowState>;
   resetRingtone(): Promise<WindowState>;
+  getCallHistory(): Promise<CallHistoryEntry[]>;
+  clearCallHistory(): Promise<CallHistoryEntry[]>;
+  onCallHistory(callback: (entries: CallHistoryEntry[]) => void): () => void;
 }

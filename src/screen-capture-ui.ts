@@ -1,4 +1,5 @@
 import type { CaptureSources, ScreenCaptureState } from './screen-capture.ts';
+import type { ScreenQuality } from './preferences.ts';
 
 export function setupScreenCapture(): void {
   const cache = new Map<string, HTMLElement>();
@@ -113,6 +114,8 @@ export function setupScreenCapture(): void {
         ids: Array.from(choices.selectedOptions, (option) =>
           Number(option.value),
         ),
+        quality: get<HTMLSelectElement>('screen-quality')
+          .value as ScreenQuality,
       }),
     );
   });

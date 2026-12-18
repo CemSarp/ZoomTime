@@ -140,7 +140,7 @@ final class VideoEncoder {
         return ["encoded": encoded, "dropped": dropped, "pending": pending, "hardware": hardware,
                 "meanEncodeMs": encoded == 0 ? 0 : latencyTotal / Double(encoded), "maxEncodeMs": latencyMax]
     }
-    init(width: Int, height: Int, transport: Transport) throws {
+    init(width: Int, height: Int, bitrate: Int = 4_000_000, transport: Transport) throws {
         self.transport = transport
         try check(VTCompressionSessionCreate(allocator: nil, width: Int32(width), height: Int32(height), codecType: kCMVideoCodecType_H264,
             encoderSpecification: [kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder: true] as CFDictionary,
@@ -149,7 +149,7 @@ final class VideoEncoder {
             for (key, value) in [(kVTCompressionPropertyKey_RealTime, true as CFTypeRef),
                 (kVTCompressionPropertyKey_AllowFrameReordering, false as CFTypeRef),
                 (kVTCompressionPropertyKey_ProfileLevel, kVTProfileLevel_H264_Main_AutoLevel as CFTypeRef),
-                (kVTCompressionPropertyKey_AverageBitRate, 4_000_000 as CFTypeRef),
+                (kVTCompressionPropertyKey_AverageBitRate, bitrate as CFTypeRef),
                 (kVTCompressionPropertyKey_ExpectedFrameRate, 30 as CFTypeRef),
                 (kVTCompressionPropertyKey_MaxKeyFrameInterval, 60 as CFTypeRef)] {
                 try check(VTSessionSetProperty(session!, key: key, value: value), "Encoder property \(key)")

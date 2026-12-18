@@ -12,6 +12,10 @@ test('capture selection validates ids, count and exclusive display/window modes'
   }
   assert.deepEqual(module.captureSelection({ kind: 'display', ids: [1] }), { kind: 'display', ids: [1] });
   assert.deepEqual(module.captureSelection({ kind: 'window', ids: [1, 2] }), { kind: 'window', ids: [1, 2] });
+  for (const quality of ['480p', '720p', '1080p', '1440p'] as const) {
+    assert.deepEqual(module.captureSelection({ kind: 'display', ids: [1], quality }), { kind: 'display', ids: [1], quality });
+  }
+  assert.throws(() => module.captureSelection({ kind: 'display', ids: [1], quality: '4k' }));
 });
 
 import { ScreenCapture } from '../src/screen-capture.ts';

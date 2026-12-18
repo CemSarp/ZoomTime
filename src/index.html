@@ -21,7 +21,6 @@
         <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/></svg>
         <span>Settings</span>
       </button>
-      <button id="minimize-window" class="title-action" type="button" title="Minimize to Dock (⌘M)" aria-label="Minimize to Dock">−</button>
     </div>
   </header>
 
@@ -141,6 +140,53 @@
       </aside>
     </div>
 
+    <section id="dashboard-row" class="dashboard-row" aria-label="Call history and activity" hidden>
+      <article id="history-card" class="card history-card">
+        <div class="card-head">
+          <div class="history-title-wrap">
+            <h2>Recent calls</h2>
+            <span id="history-missed-badge" class="missed-badge" hidden>0 missed</span>
+          </div>
+          <div class="history-controls">
+            <div class="segmented" role="group" aria-label="Filter call history">
+              <button id="history-filter-all" type="button" class="seg-btn" aria-pressed="true">All</button>
+              <button id="history-filter-missed" type="button" class="seg-btn" aria-pressed="false">Missed</button>
+            </div>
+            <button id="history-clear" type="button" class="ghost-btn" disabled>Clear</button>
+          </div>
+        </div>
+        <div id="history-list" class="history-list" role="list"></div>
+        <p id="history-empty" class="history-empty">No calls recorded in the last 90 days.</p>
+        <p class="card-sub history-note">Saved privately on this Mac and kept for 3 months.</p>
+      </article>
+
+      <article id="insights-card" class="card insights-card">
+        <div class="card-head">
+          <h2>Activity</h2>
+          <span class="card-meta">Last 90 days</span>
+        </div>
+        <div class="insight-stats">
+          <div class="stat-tile tone-lavender">
+            <strong id="insight-total">0</strong>
+            <span>Calls</span>
+          </div>
+          <div class="stat-tile tone-sage">
+            <strong id="insight-duration">0m</strong>
+            <span>Talk time</span>
+          </div>
+          <div class="stat-tile tone-peach">
+            <strong id="insight-missed">0</strong>
+            <span>Missed</span>
+          </div>
+        </div>
+        <div class="chart-head">
+          <span>Daily talk time</span>
+          <span id="insight-chart-range" class="card-meta">Past 14 days</span>
+        </div>
+        <div id="insight-chart" class="insight-chart" role="img" aria-label="Daily call minutes over the past 14 days"></div>
+      </article>
+    </section>
+
     <section id="onboarding" class="onboarding-wrap">
       <div class="onboarding-head">
         <h1>Connect your private group</h1>
@@ -202,99 +248,106 @@
       <button id="settings-close" type="button" aria-label="Close settings">Done</button>
     </div>
 
-    <div class="settings-group">
-      <label class="setting-row" for="theme">
-        <span><strong>Appearance</strong><small>Match macOS or choose warm light or dark mode.</small></span>
-        <select id="theme">
-          <option value="system">System</option>
-          <option value="light">Light</option>
-          <option value="dark">Dark</option>
-        </select>
-      </label>
-      <label class="setting-row" for="ringtone">
-        <span><strong>Incoming call ringtone</strong><small>Play a chime and show the top call widget when someone calls.</small></span>
-        <input id="ringtone" type="checkbox" role="switch" checked />
-      </label>
-      <div class="setting-row setting-action-row">
-        <span><strong>Ringtone sound</strong><small id="ringtone-name">Default</small></span>
-        <div class="setting-btn-group">
-          <button id="choose-ringtone" type="button">Choose audio...</button>
-          <button id="reset-ringtone" type="button" disabled>Use default</button>
+    <div class="settings-grid">
+      <div class="settings-col">
+        <div class="settings-group">
+          <label class="setting-row" for="theme">
+            <span><strong>Appearance</strong><small>Match macOS or choose warm light or dark mode.</small></span>
+            <select id="theme">
+              <option value="system">System</option>
+              <option value="light">Light</option>
+              <option value="dark">Dark</option>
+            </select>
+          </label>
+          <label class="setting-row" for="ringtone">
+            <span><strong>Incoming call ringtone</strong><small>Play a chime and show the top call widget when someone calls.</small></span>
+            <input id="ringtone" type="checkbox" role="switch" checked />
+          </label>
+          <div class="setting-row setting-action-row">
+            <span><strong>Ringtone sound</strong><small id="ringtone-name">Default</small></span>
+            <div class="setting-btn-group">
+              <button id="choose-ringtone" type="button">Choose audio...</button>
+              <button id="reset-ringtone" type="button" disabled>Use default</button>
+            </div>
+          </div>
+          <div class="setting-row setting-action-row">
+            <span><strong>Preview call alert</strong><small>Test the ringtone and top-of-screen incoming call widget.</small></span>
+            <button id="test-ring" type="button">Test ring</button>
+          </div>
+        </div>
+
+        <div class="settings-group">
+          <label class="setting-row" for="normal-always-on-top"><span><strong>Regular window always on top</strong><small>Keep the main window above other apps and full-screen spaces.</small></span><input id="normal-always-on-top" type="checkbox" role="switch" /></label>
+          <label class="setting-row" for="mini-always-on-top"><span><strong>Mini window always on top</strong><small>Keep Mini floating above other apps and full-screen video.</small></span><input id="mini-always-on-top" type="checkbox" role="switch" /></label>
+        </div>
+
+        <div class="settings-group">
+          <label class="setting-row" for="quality"><span><strong>Camera quality</strong><small>The video you send to each participant.</small></span><select id="quality"><option value="360p">360p · Data saver</option><option value="720p">720p · HD</option><option value="1080p">1080p · Full HD</option></select></label>
+          <p class="setting-help">720p balances detail and bandwidth. 1080p uses more power and data.</p>
+          <label class="setting-row" for="mirror"><span><strong>Mirror my preview</strong><small>Flip your own view horizontally. Others stay unchanged.</small></span><input id="mirror" type="checkbox" role="switch" /></label>
+          <label class="setting-row" for="mini-self-setting"><span><strong>Show me in mini mode</strong><small>Keep a small self-preview alongside your group.</small></span><input id="mini-self-setting" type="checkbox" role="switch" /></label>
+          <label class="setting-row" for="preview-size"><span><strong>Self-preview size</strong><small>Applies in both modes. Drag its corner to resize directly.</small></span><input id="preview-size" type="range" min="18" max="45" step="1" aria-label="Self-preview size" /></label>
+        </div>
+
+        <div class="settings-group">
+          <label class="setting-row" for="speaker-echo-reduction"><span><strong>Reduce speaker echo</strong><small>Reduce movie and Mac playback picked up by your microphone.</small></span><input id="speaker-echo-reduction" type="checkbox" role="switch" aria-describedby="speaker-echo-status" /></label>
+          <p id="speaker-echo-status" class="setting-help" role="status"></p>
+          <details id="speaker-echo-info" class="speaker-echo-info"><summary>How it works</summary><p id="speaker-echo-help" class="setting-help">Uses WebRTC echo cancellation to reduce speaker audio picked up by your microphone. Switch during a call or device check; your microphone may briefly pause. Off keeps normal call echo cancellation. macOS may ask for system-audio access. Results vary; headphones work best.</p></details>
         </div>
       </div>
-      <div class="setting-row setting-action-row">
-        <span><strong>Preview call alert</strong><small>Test the ringtone and top-of-screen incoming call widget.</small></span>
-        <button id="test-ring" type="button">Test ring</button>
+
+      <div class="settings-col">
+        <section class="settings-group device-check" aria-labelledby="check-title">
+          <h3 id="check-title">Camera and microphone check</h3>
+          <p id="check-help" class="setting-help">Preview yourself and test your voice before calling. Nothing is sent or recorded.</p>
+          <div class="row"><button id="check-start" type="button">Start check</button><button id="check-stop" type="button" hidden>Stop check</button></div>
+          <p id="check-status" class="setting-help" role="status">Devices are off.</p>
+          <video id="check-video" autoplay muted playsinline disablepictureinpicture aria-label="Local camera check preview" hidden></video>
+          <div id="check-audio" hidden>
+            <label for="check-level" class="setting-help">Microphone level</label>
+            <meter id="check-level" min="0" max="100" value="0" aria-label="Microphone input level"></meter>
+            <label class="setting-row" for="check-listen"><span><strong>Listen to my microphone</strong><small>Use headphones to prevent speaker feedback.</small></span><input id="check-listen" type="checkbox" role="switch" disabled /></label>
+          </div>
+          <p id="check-error" class="notice" role="alert" hidden></p>
+        </section>
+
+        <section class="settings-group" aria-labelledby="screen-title">
+          <h3 id="screen-title">Screen capture diagnostic</h3>
+          <p class="setting-help">Saves a local H.264/PNG diagnostic only; nothing is sent to participants. If macOS still reports denied after toggling the switch, click <strong>Reset saved entry</strong> (or remove ZoomTime with <strong>−</strong> in System Settings), then click <strong>Allow screen access</strong> and reopen from Applications.</p>
+          <div class="row">
+            <button id="screen-request" type="button">Allow screen access</button>
+            <button id="screen-settings" type="button">Screen Recording settings</button>
+            <button id="screen-reset" type="button">Reset saved entry</button>
+            <button id="screen-refresh" type="button">Refresh sources</button>
+          </div>
+          <label class="setting-row" for="screen-quality"><span><strong>Screen quality</strong><small>Resolution for local screen capture.</small></span><select id="screen-quality"><option value="480p">480p · Data saver</option><option value="720p">720p · HD</option><option value="1080p">1080p · Full HD</option><option value="1440p">1440p · QHD</option></select></label>
+          <label class="setting-row" for="screen-kind"><span>Capture source</span><select id="screen-kind"><option value="display">Display</option><option value="window">Windows · up to four</option></select></label>
+          <label for="screen-sources" class="setting-help">Select sources (Command-click for multiple windows)</label>
+          <select id="screen-sources" aria-label="Screen capture sources"></select>
+          <div class="row">
+            <button id="screen-start" type="button" disabled>Start local capture</button>
+            <button id="screen-stop" type="button" disabled>Stop capture</button>
+            <button id="screen-reveal" type="button" hidden>Show local output</button>
+          </div>
+          <p id="screen-status" class="setting-help" role="status" aria-live="polite">Screen capture is off.</p>
+          <details><summary>Capture performance</summary><pre id="screen-statistics"></pre></details>
+        </section>
+
+        <section class="settings-group" aria-labelledby="updates-title">
+          <h3 id="updates-title">App updates</h3>
+          <p id="update-version" class="setting-help"></p>
+          <p id="update-status" class="setting-help" role="status" aria-live="polite">Updates are checked only when you ask.</p>
+          <progress id="update-progress" max="100" value="0" aria-label="Update download progress" hidden></progress>
+          <div class="row">
+            <button id="update-check" type="button">Check for updates</button>
+            <button id="update-download" type="button" hidden>Update ZoomTime</button>
+            <button id="update-install" type="button" hidden>Restart to update</button>
+            <button id="update-reveal" type="button" hidden>Show recovery backup</button>
+          </div>
+          <p class="setting-help">Signed updates from CemSarp/ZoomTime on GitHub. Pairing and preferences stay on this Mac, and your previous version is kept as a backup.</p>
+        </section>
       </div>
     </div>
-
-    <div class="settings-group">
-      <label class="setting-row" for="normal-always-on-top"><span><strong>Regular window always on top</strong><small>Keep the main window above other apps.</small></span><input id="normal-always-on-top" type="checkbox" role="switch" /></label>
-      <label class="setting-row" for="mini-always-on-top"><span><strong>Mini window always on top</strong><small>Keep Mini floating above other apps and full-screen video.</small></span><input id="mini-always-on-top" type="checkbox" role="switch" /></label>
-    </div>
-
-    <div class="settings-group">
-      <label class="setting-row" for="quality"><span><strong>Camera quality</strong><small>The video you send to each participant.</small></span><select id="quality"><option value="360p">360p · Data saver</option><option value="720p">720p · HD</option><option value="1080p">1080p · Full HD</option></select></label>
-      <p class="setting-help">720p balances detail and bandwidth. 1080p uses more power and data.</p>
-      <label class="setting-row" for="mirror"><span><strong>Mirror my preview</strong><small>Flip your own view horizontally. Others stay unchanged.</small></span><input id="mirror" type="checkbox" role="switch" /></label>
-      <label class="setting-row" for="mini-self-setting"><span><strong>Show me in mini mode</strong><small>Keep a small self-preview alongside your group.</small></span><input id="mini-self-setting" type="checkbox" role="switch" /></label>
-      <label class="setting-row" for="preview-size"><span><strong>Self-preview size</strong><small>Applies in both modes. Drag its corner to resize directly.</small></span><input id="preview-size" type="range" min="18" max="45" step="1" aria-label="Self-preview size" /></label>
-    </div>
-
-    <div class="settings-group">
-      <label class="setting-row" for="speaker-echo-reduction"><span><strong>Reduce speaker echo</strong><small>Reduce movie and Mac playback picked up by your microphone.</small></span><input id="speaker-echo-reduction" type="checkbox" role="switch" aria-describedby="speaker-echo-status" /></label>
-      <p id="speaker-echo-status" class="setting-help" role="status"></p>
-      <details id="speaker-echo-info" class="speaker-echo-info"><summary>How it works</summary><p id="speaker-echo-help" class="setting-help">Uses WebRTC echo cancellation to reduce speaker audio picked up by your microphone. Switch during a call or device check; your microphone may briefly pause. Off keeps normal call echo cancellation. macOS may ask for system-audio access. Results vary; headphones work best.</p></details>
-    </div>
-
-    <section class="settings-group device-check" aria-labelledby="check-title">
-      <h3 id="check-title">Camera and microphone check</h3>
-      <p id="check-help" class="setting-help">Preview yourself and test your voice before calling. Nothing is sent or recorded.</p>
-      <div class="row"><button id="check-start" type="button">Start check</button><button id="check-stop" type="button" hidden>Stop check</button></div>
-      <p id="check-status" class="setting-help" role="status">Devices are off.</p>
-      <video id="check-video" autoplay muted playsinline disablepictureinpicture aria-label="Local camera check preview" hidden></video>
-      <div id="check-audio" hidden>
-        <label for="check-level" class="setting-help">Microphone level</label>
-        <meter id="check-level" min="0" max="100" value="0" aria-label="Microphone input level"></meter>
-        <label class="setting-row" for="check-listen"><span><strong>Listen to my microphone</strong><small>Use headphones to prevent speaker feedback.</small></span><input id="check-listen" type="checkbox" role="switch" disabled /></label>
-      </div>
-      <p id="check-error" class="notice" role="alert" hidden></p>
-    </section>
-
-    <section class="settings-group" aria-labelledby="screen-title">
-      <h3 id="screen-title">Screen capture diagnostic</h3>
-      <p class="setting-help">Saves a local H.264/PNG diagnostic only; nothing is sent to participants. If macOS still reports denied after toggling the switch, click <strong>Reset saved entry</strong> (or remove ZoomTime with <strong>−</strong> in System Settings), then click <strong>Allow screen access</strong> and reopen from Applications.</p>
-      <div class="row">
-        <button id="screen-request" type="button">Allow screen access</button>
-        <button id="screen-settings" type="button">Screen Recording settings</button>
-        <button id="screen-reset" type="button">Reset saved entry</button>
-        <button id="screen-refresh" type="button">Refresh sources</button>
-      </div>
-      <label class="setting-row" for="screen-kind"><span>Capture source</span><select id="screen-kind"><option value="display">Display</option><option value="window">Windows · up to four</option></select></label>
-      <label for="screen-sources" class="setting-help">Select sources (Command-click for multiple windows)</label>
-      <select id="screen-sources" aria-label="Screen capture sources"></select>
-      <div class="row">
-        <button id="screen-start" type="button" disabled>Start local capture</button>
-        <button id="screen-stop" type="button" disabled>Stop capture</button>
-        <button id="screen-reveal" type="button" hidden>Show local output</button>
-      </div>
-      <p id="screen-status" class="setting-help" role="status" aria-live="polite">Screen capture is off.</p>
-      <details><summary>Capture performance</summary><pre id="screen-statistics"></pre></details>
-    </section>
-
-    <section class="settings-group" aria-labelledby="updates-title">
-      <h3 id="updates-title">App updates</h3>
-      <p id="update-version" class="setting-help"></p>
-      <p id="update-status" class="setting-help" role="status" aria-live="polite">Updates are checked only when you ask.</p>
-      <progress id="update-progress" max="100" value="0" aria-label="Update download progress" hidden></progress>
-      <div class="row">
-        <button id="update-check" type="button">Check for updates</button>
-        <button id="update-download" type="button" hidden>Update ZoomTime</button>
-        <button id="update-install" type="button" hidden>Restart to update</button>
-        <button id="update-reveal" type="button" hidden>Show recovery backup</button>
-      </div>
-      <p class="setting-help">Signed updates from CemSarp/ZoomTime on GitHub. Pairing and preferences stay on this Mac, and your previous version is kept as a backup.</p>
-    </section>
 
     <p id="settings-error" class="notice" role="alert" hidden></p>
     <p class="setting-help settings-footnote">Press <kbd>⌘⇧M</kbd> for Mini window · <kbd>Esc</kbd> to restore or exit full screen.</p>

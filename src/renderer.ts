@@ -2,9 +2,11 @@ import stylesheet from './index.css';
 import {
   decodePreferences,
   type Preferences,
+  type ScreenQuality,
   type ThemePreference,
   type VideoQuality,
 } from './preferences.ts';
+import type { CallHistoryEntry } from './call-history.ts';
 import { DeviceCheck } from './device-check.ts';
 import { setupScreenCapture } from './screen-capture-ui.ts';
 import { MediaCall } from './media-call.ts';
@@ -174,6 +176,8 @@ function applyPreferences(): void {
   element<HTMLInputElement>('mirror').checked = preferences.mirror;
   element<HTMLInputElement>('mini-self-setting').checked = preferences.miniSelf;
   element<HTMLSelectElement>('quality').value = preferences.quality;
+  element<HTMLSelectElement>('screen-quality').value =
+    preferences.screenQuality;
   element<HTMLInputElement>('preview-size').value = String(
     preferences.previewSize,
   );
@@ -208,6 +212,7 @@ async function updatePreferences(patch: Partial<Preferences>): Promise<void> {
   const next = { ...preferences, ...patch };
   const preferenceControls = [
     'quality',
+    'screen-quality',
     'mirror',
     'mini-self-setting',
     'preview-size',
@@ -535,6 +540,7 @@ function render(): void {
   setText('status', status);
   show('onboarding', !calling.role);
   show('paired', !!calling.role || !!calling.error);
+  show('dashboard-row', !!calling.role);
   show('endpoint-recovery', !!calling.role && !calling.error);
   show('repair-host-row', calling.role === 'host');
   setText('saved-endpoint', calling.endpoint ?? '—');
@@ -840,9 +846,6 @@ element('close').addEventListener('click', () => {
   if (calling.call || media.state.capturing || local.srcObject) media.hangup();
   else run(() => window.zoomtime.close());
 });
-element('minimize-window').addEventListener('click', () =>
-  run(() => window.zoomtime.minimize()),
-);
 element('open-settings').addEventListener('click', openSettings);
 element('update-check').addEventListener('click', () =>
   run(() => window.zoomtime.checkForUpdates()),
@@ -928,6 +931,12 @@ element('mini-self').addEventListener('click', () => {
 element('quality').addEventListener('change', () => {
   void updatePreferences({
     quality: element<HTMLSelectElement>('quality').value as VideoQuality,
+  });
+});
+element('screen-quality').addEventListener('change', () => {
+  void updatePreferences({
+    screenQuality: element<HTMLSelectElement>('screen-quality')
+      .value as ScreenQuality,
   });
 });
 element('theme').addEventListener('change', () => {
@@ -1070,16 +1079,247 @@ window.zoomtime.onIncomingAction((incoming) => {
     await media.start(action!, incoming.type === 'accept-audio');
   });
 });
+let callHistory: CallHistoryEntry[] = [];
+let historyFilter: 'all' | 'missed' = 'all';
+
+function formatCallDuration(durationMs: number): string {
+  if (!durationMs || durationMs <= 0) return '—';
+  const totalSeconds = Math.max(1, Math.round(durationMs / 1000));
+  const hours = Math.floor(totalSeconds / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+  const seconds = totalSeconds % 60;
+  if (hours > 0) return `${hours}h ${String(minutes).padStart(2, '0')}m`;
+  if (minutes > 0) return `${minutes}m ${String(seconds).padStart(2, '0')}s`;
+  return `${seconds}s`;
+}
+
+function formatTotalDuration(durationMs: number): string {
+  const totalMinutes = Math.round(durationMs / 60_000);
+  if (totalMinutes < 60) return `${totalMinutes}m`;
+  const hours = Math.floor(totalMinutes / 60);
+  const minutes = totalMinutes % 60;
+  return minutes > 0 ? `${hours}h ${minutes}m` : `${hours}h`;
+}
+
+function formatCallTimestamp(timestamp: number): string {
+  const date = new Date(timestamp);
+  const now = new Date();
+  const startOfToday = new Date(
+    now.getFullYear(),
+    now.getMonth(),
+    now.getDate(),
+  ).getTime();
+  const startOfEntry = new Date(
+    date.getFullYear(),
+    date.getMonth(),
+    date.getDate(),
+  ).getTime();
+  const dayDiff = Math.round((startOfToday - startOfEntry) / 86_400_000);
+  const time = date.toLocaleTimeString([], {
+    hour: 'numeric',
+    minute: '2-digit',
+  });
+  if (dayDiff === 0) return `Today · ${time}`;
+  if (dayDiff === 1) return `Yesterday · ${time}`;
+  const day = date.toLocaleDateString([], { month: 'short', day: 'numeric' });
+  return `${day} · ${time}`;
+}
+
+function avatarTone(label: string): string {
+  let hash = 0;
+  for (let i = 0; i < label.length; i++)
+    hash = (hash * 31 + label.charCodeAt(i)) | 0;
+  return String(Math.abs(hash) % 5);
+}
+
+function renderHistory(): void {
+  const missedCount = callHistory.filter((e) => e.outcome === 'missed').length;
+  const badge = element('history-missed-badge');
+  badge.textContent = `${missedCount} missed`;
+  badge.hidden = missedCount === 0;
+  element('history-filter-all').setAttribute(
+    'aria-pressed',
+    String(historyFilter === 'all'),
+  );
+  element('history-filter-missed').setAttribute(
+    'aria-pressed',
+    String(historyFilter === 'missed'),
+  );
+  element<HTMLButtonElement>('history-clear').disabled =
+    callHistory.length === 0;
+
+  const visible =
+    historyFilter === 'missed'
+      ? callHistory.filter((e) => e.outcome === 'missed')
+      : callHistory;
+  const list = element('history-list');
+  list.replaceChildren();
+  const empty = element('history-empty');
+  empty.hidden = visible.length > 0;
+  empty.textContent =
+    historyFilter === 'missed'
+      ? 'No missed calls in the last 90 days.'
+      : 'No calls recorded in the last 90 days.';
+
+  for (const entry of visible.slice(0, 50)) {
+    const row = document.createElement('div');
+    row.className = 'history-item';
+    row.setAttribute('role', 'listitem');
+
+    const whoText = entry.participants.join(', ');
+    const avatar = document.createElement('span');
+    avatar.className = 'history-avatar';
+    avatar.dataset.tone = avatarTone(whoText);
+    avatar.setAttribute('aria-hidden', 'true');
+    avatar.textContent = (whoText.trim()[0] ?? '?').toUpperCase();
+
+    const main = document.createElement('div');
+    main.className = 'history-main';
+    const who = document.createElement('span');
+    who.className = 'history-who';
+    who.textContent = whoText;
+    const meta = document.createElement('div');
+    meta.className = 'history-meta';
+    const pill = document.createElement('span');
+    pill.className = 'history-pill';
+    pill.dataset.outcome = entry.outcome;
+    pill.textContent =
+      entry.outcome === 'completed'
+        ? entry.direction === 'incoming'
+          ? 'Incoming'
+          : 'Outgoing'
+        : entry.outcome === 'missed'
+          ? entry.direction === 'incoming'
+            ? 'Missed'
+            : 'No answer'
+          : entry.outcome === 'declined'
+            ? 'Declined'
+            : 'Cancelled';
+    meta.append(pill);
+    main.append(who, meta);
+
+    const right = document.createElement('div');
+    right.className = 'history-right';
+    const duration = document.createElement('span');
+    duration.className = 'history-duration';
+    duration.textContent = formatCallDuration(entry.durationMs);
+    const when = document.createElement('span');
+    when.className = 'history-when';
+    when.textContent = formatCallTimestamp(entry.startedAt);
+    right.append(duration, when);
+
+    row.append(avatar, main, right);
+    list.append(row);
+  }
+
+  // Update 90-day insights & 14-day daily talk-time chart
+  const totalDurationMs = callHistory.reduce((sum, e) => sum + e.durationMs, 0);
+  setText('insight-total', String(callHistory.length));
+  setText('insight-duration', formatTotalDuration(totalDurationMs));
+  setText('insight-missed', String(missedCount));
+
+  const chart = element('insight-chart');
+  chart.replaceChildren();
+  const now = new Date();
+  const todayStart = new Date(
+    now.getFullYear(),
+    now.getMonth(),
+    now.getDate(),
+  ).getTime();
+  const buckets = Array.from({ length: 14 }, (_, index) => {
+    const dayStart = todayStart - (13 - index) * 86_400_000;
+    return {
+      dayStart,
+      dayEnd: dayStart + 86_400_000,
+      date: new Date(dayStart),
+      minutes: 0,
+      calls: 0,
+    };
+  });
+  for (const entry of callHistory) {
+    for (const bucket of buckets) {
+      if (
+        entry.startedAt >= bucket.dayStart &&
+        entry.startedAt < bucket.dayEnd
+      ) {
+        bucket.calls += 1;
+        bucket.minutes += entry.durationMs / 60_000;
+        break;
+      }
+    }
+  }
+  const maxMinutes = Math.max(
+    1,
+    ...buckets.map((b) => Math.max(b.minutes, b.calls > 0 ? 1 : 0)),
+  );
+  for (let i = 0; i < buckets.length; i++) {
+    const bucket = buckets[i];
+    const col = document.createElement('div');
+    col.className = 'chart-col';
+    const bar = document.createElement('div');
+    bar.className = 'chart-bar';
+    const active = bucket.calls > 0;
+    bar.dataset.active = String(active);
+    const heightPct = active
+      ? Math.max(
+          14,
+          Math.round((Math.max(bucket.minutes, 1) / maxMinutes) * 100),
+        )
+      : 8;
+    bar.style.height = `${heightPct}%`;
+    const dayLabel = bucket.date.toLocaleDateString([], {
+      month: 'short',
+      day: 'numeric',
+    });
+    const mins = Math.round(bucket.minutes);
+    col.title = active
+      ? `${dayLabel}: ${bucket.calls} ${bucket.calls === 1 ? 'call' : 'calls'} · ${mins}m`
+      : `${dayLabel}: No calls`;
+    const label = document.createElement('span');
+    label.className = 'chart-day';
+    label.textContent =
+      i === 13
+        ? 'Now'
+        : i % 3 === 0
+          ? bucket.date.toLocaleDateString([], { weekday: 'narrow' })
+          : '';
+    col.append(bar, label);
+    chart.append(col);
+  }
+}
+
+element('history-filter-all').addEventListener('click', () => {
+  historyFilter = 'all';
+  renderHistory();
+});
+element('history-filter-missed').addEventListener('click', () => {
+  historyFilter = 'missed';
+  renderHistory();
+});
+element('history-clear').addEventListener('click', () =>
+  run(async () => {
+    callHistory = await window.zoomtime.clearCallHistory();
+    renderHistory();
+  }),
+);
+window.zoomtime.onCallHistory((entries) => {
+  callHistory = entries;
+  renderHistory();
+});
+
 diagnostics?.addEventListener('toggle', syncDiagnostics);
 run(async () => {
-  const [win, call, update] = await Promise.all([
+  const [win, call, update, history] = await Promise.all([
     window.zoomtime.getState(),
     window.zoomtime.getCallingState(),
     window.zoomtime.getUpdateState(),
+    window.zoomtime.getCallHistory(),
   ]);
+  callHistory = history;
   applyWindow(win);
   applyCalling(call);
   applyUpdate(update);
+  renderHistory();
 });
 setupScreenCapture();
 syncDiagnostics();

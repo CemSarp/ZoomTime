@@ -1,10 +1,12 @@
 export type VideoQuality = '360p' | '720p' | '1080p';
+export type ScreenQuality = '480p' | '720p' | '1080p' | '1440p';
 export type ThemePreference = 'system' | 'light' | 'dark';
 export interface Preferences {
   outputVolume: number;
   mirror: boolean;
   miniSelf: boolean;
   quality: VideoQuality;
+  screenQuality: ScreenQuality;
   previewSize: number;
   normalAlwaysOnTop: boolean;
   miniAlwaysOnTop: boolean;
@@ -46,6 +48,12 @@ export function decodePreferences(value: unknown): Preferences {
     mirror: typeof p.mirror === 'boolean' ? p.mirror : true,
     miniSelf: typeof p.miniSelf === 'boolean' ? p.miniSelf : false,
     quality: p.quality === '360p' || p.quality === '1080p' ? p.quality : '720p',
+    screenQuality:
+      p.screenQuality === '480p' ||
+      p.screenQuality === '1080p' ||
+      p.screenQuality === '1440p'
+        ? p.screenQuality
+        : '720p',
     previewSize:
       typeof p.previewSize === 'number' && Number.isFinite(p.previewSize)
         ? Math.round(Math.min(45, Math.max(18, p.previewSize)))

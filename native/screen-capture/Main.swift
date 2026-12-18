@@ -14,8 +14,9 @@ import CoreGraphics
                 guard arguments.count == 4 else { throw CaptureFailure("capture requires selection JSON and exclusive output path") }
                 let selection = try JSONDecoder().decode(Selection.self, from: Data(arguments[2].utf8))
                 try selection.validate()
+                let profile = try selection.resolvedQuality()
                 guard CGPreflightScreenCaptureAccess() else { throw ScreenPermissionFailure() }
-                pipeline = try CapturePipeline(path: arguments[3])
+                pipeline = try CapturePipeline(path: arguments[3], width: profile.width, height: profile.height, bitrate: profile.bitrate)
                 try await pipeline!.select(selection)
                 while let line = await Task.detached(operation: { readLine() }).value {
                     if line == "stop" { break }

@@ -5,9 +5,20 @@ import CoreImage
 struct Selection: Codable {
     let kind: String
     let ids: [UInt32]
+    let quality: String?
     func validate() throws {
         guard (kind == "display" && ids.count == 1) || (kind == "window" && (1...4).contains(ids.count)),
               Set(ids).count == ids.count, ids.allSatisfy({ $0 > 0 }) else { throw CaptureFailure("Invalid source selection") }
+        _ = try resolvedQuality()
+    }
+    func resolvedQuality() throws -> (width: Int, height: Int, bitrate: Int) {
+        switch quality ?? "720p" {
+        case "480p": return (854, 480, 2_000_000)
+        case "720p": return (1280, 720, 4_000_000)
+        case "1080p": return (1920, 1080, 8_000_000)
+        case "1440p": return (2560, 1440, 14_000_000)
+        default: throw CaptureFailure("Unsupported screen capture quality")
+        }
     }
 }
 private let emitLock = NSLock()
@@ -42,10 +53,10 @@ class ScreenCaptureSource: NSObject, SCStreamOutput, SCStreamDelegate {
     private(set) var stream: SCStream!
     let queue: DispatchQueue
     let changed: (CIImage?, String) -> Void
-    init(filter: SCContentFilter, queue: DispatchQueue, changed: @escaping (CIImage?, String) -> Void) throws {
+    init(filter: SCContentFilter, width: Int, height: Int, queue: DispatchQueue, changed: @escaping (CIImage?, String) -> Void) throws {
         self.queue = queue; self.changed = changed
         let configuration = SCStreamConfiguration()
-        configuration.width = 1280; configuration.height = 720
+        configuration.width = width; configuration.height = height
         configuration.pixelFormat = kCVPixelFormatType_32BGRA
         configuration.minimumFrameInterval = CMTime(value: 1, timescale: 30)
         configuration.queueDepth = 3; configuration.showsCursor = true
@@ -81,13 +92,13 @@ class ScreenCaptureSource: NSObject, SCStreamOutput, SCStreamDelegate {
     }
 }
 final class StandardScreenCaptureSource: ScreenCaptureSource {
-    init(display: SCDisplay, excludedApplications: [SCRunningApplication], queue: DispatchQueue, changed: @escaping (CIImage?, String) -> Void) throws {
-        try super.init(filter: SCContentFilter(display: display, excludingApplications: excludedApplications, exceptingWindows: []), queue: queue, changed: changed)
+    init(display: SCDisplay, excludedApplications: [SCRunningApplication], width: Int, height: Int, queue: DispatchQueue, changed: @escaping (CIImage?, String) -> Void) throws {
+        try super.init(filter: SCContentFilter(display: display, excludingApplications: excludedApplications, exceptingWindows: []), width: width, height: height, queue: queue, changed: changed)
     }
 }
 final class WindowCaptureSource: ScreenCaptureSource {
-    init(window: SCWindow, queue: DispatchQueue, changed: @escaping (CIImage?, String) -> Void) throws {
-        try super.init(filter: SCContentFilter(desktopIndependentWindow: window), queue: queue, changed: changed)
+    init(window: SCWindow, width: Int, height: Int, queue: DispatchQueue, changed: @escaping (CIImage?, String) -> Void) throws {
+        try super.init(filter: SCContentFilter(desktopIndependentWindow: window), width: width, height: height, queue: queue, changed: changed)
     }
 }
 
@@ -95,6 +106,8 @@ final class CapturePipeline {
     private let queue = DispatchQueue(label: "com.cemsarp.zoomtime.capture", qos: .userInteractive)
     private let renderer: CompositeFrameRenderer
     private let encoder: VideoEncoder
+    private let width: Int
+    private let height: Int
     private var sources: [ScreenCaptureSource] = []
     private var layers: [CIImage?] = [], statuses: [String] = []
     private var timer: DispatchSourceTimer?
@@ -104,10 +117,12 @@ final class CapturePipeline {
     private var dirty = true
     private var lastBuffer: CVPixelBuffer?
     private let path: String
-    init(path: String) throws {
+    init(path: String, width: Int = 1280, height: Int = 720, bitrate: Int = 4_000_000) throws {
         self.path = path
-        renderer = try CompositeFrameRenderer(width: 1280, height: 720)
-        encoder = try VideoEncoder(width: 1280, height: 720, transport: LocalFileTransport(path: path))
+        self.width = width
+        self.height = height
+        renderer = try CompositeFrameRenderer(width: width, height: height)
+        encoder = try VideoEncoder(width: width, height: height, bitrate: bitrate, transport: LocalFileTransport(path: path))
     }
     func select(_ selection: Selection) async throws {
         try selection.validate()
@@ -129,8 +144,8 @@ final class CapturePipeline {
                     self.layers[index] = image; self.statuses[index] = status; self.dirty = true
                 }
                 let source: ScreenCaptureSource
-                if selection.kind == "display" { source = try StandardScreenCaptureSource(display: content.displays.first { $0.displayID == id }!, excludedApplications: content.applications.filter { !allowedCaptureApplication($0.bundleIdentifier) }, queue: queue, changed: callback) }
-                else { source = try WindowCaptureSource(window: content.windows.first { $0.windowID == id }!, queue: queue, changed: callback) }
+                if selection.kind == "display" { source = try StandardScreenCaptureSource(display: content.displays.first { $0.displayID == id }!, excludedApplications: content.applications.filter { !allowedCaptureApplication($0.bundleIdentifier) }, width: width, height: height, queue: queue, changed: callback) }
+                else { source = try WindowCaptureSource(window: content.windows.first { $0.windowID == id }!, width: width, height: height, queue: queue, changed: callback) }
                 sources.append(source); try await source.start()
             }
         } catch {

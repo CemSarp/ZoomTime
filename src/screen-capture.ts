@@ -9,9 +9,12 @@ import { mkdir, mkdtemp } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 
+import type { ScreenQuality } from './preferences.ts';
+
 export interface CaptureSelection {
   kind: 'display' | 'window';
   ids: number[];
+  quality?: ScreenQuality;
 }
 export interface CaptureSources {
   displays: { id: number; width: number; height: number }[];
@@ -26,10 +29,21 @@ export interface ScreenCaptureState {
 }
 export function captureSelection(value: unknown): CaptureSelection {
   const selection = value as CaptureSelection;
+  const keys =
+    selection && typeof selection === 'object'
+      ? Object.keys(selection).sort().join(',')
+      : '';
+  const validQuality =
+    selection?.quality === undefined ||
+    selection.quality === '480p' ||
+    selection.quality === '720p' ||
+    selection.quality === '1080p' ||
+    selection.quality === '1440p';
   if (
     !selection ||
     typeof selection !== 'object' ||
-    Object.keys(selection).sort().join(',') !== 'ids,kind' ||
+    (keys !== 'ids,kind' && keys !== 'ids,kind,quality') ||
+    !validQuality ||
     !Array.isArray(selection.ids) ||
     new Set(selection.ids).size !== selection.ids.length ||
     !selection.ids.every(
@@ -44,7 +58,13 @@ export function captureSelection(value: unknown): CaptureSelection {
   ) {
     throw new Error('Choose one display or one to four different windows.');
   }
-  return { kind: selection.kind, ids: [...selection.ids] };
+  return selection.quality
+    ? {
+        kind: selection.kind,
+        ids: [...selection.ids],
+        quality: selection.quality,
+      }
+    : { kind: selection.kind, ids: [...selection.ids] };
 }
 const execute = promisify(execFile);
 const PERMISSION_RECOVERY =
@@ -254,8 +274,7 @@ export class ScreenCapture {
             this.publish({
               active: true,
               busy: false,
-              message:
-                'Capturing locally · 720p / 30 fps · protected-content capture unsupported.',
+              message: `Capturing locally · ${selection.quality ?? '720p'} / 30 fps · protected-content capture unsupported.`,
             });
           else if (event.type === 'statistics')
             this.publish({ statistics: event });

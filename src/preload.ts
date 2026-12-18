@@ -7,6 +7,7 @@ import type {
 import type { UpdateState } from './updates.ts';
 import type { CallingEvent } from './calling-state.ts';
 import type { ScreenCaptureState } from './screen-capture.ts';
+import type { CallHistoryEntry } from './call-history.ts';
 
 const bridge: ZoomTimeBridge = {
   getScreenCaptureState: () => ipcRenderer.invoke('screen:state'),
@@ -92,5 +93,15 @@ const bridge: ZoomTimeBridge = {
   testIncomingRing: () => ipcRenderer.invoke('incoming:test'),
   chooseRingtone: () => ipcRenderer.invoke('ringtone:choose'),
   resetRingtone: () => ipcRenderer.invoke('ringtone:reset'),
+  getCallHistory: () => ipcRenderer.invoke('history:list'),
+  clearCallHistory: () => ipcRenderer.invoke('history:clear'),
+  onCallHistory: (callback) => {
+    const handler = (
+      _event: Electron.IpcRendererEvent,
+      entries: CallHistoryEntry[],
+    ) => callback(entries);
+    ipcRenderer.on('history:update', handler);
+    return () => ipcRenderer.removeListener('history:update', handler);
+  },
 };
 contextBridge.exposeInMainWorld('zoomtime', bridge);

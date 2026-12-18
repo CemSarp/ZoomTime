@@ -53,6 +53,13 @@ import {
   nativeUpdateOutcome,
 } from './native-installation.ts';
 import { CallingService } from './calling-service.ts';
+import {
+  CallHistoryTracker,
+  pruneCallHistory,
+  readCallHistory,
+  writeCallHistory,
+  type CallHistoryEntry,
+} from './call-history.ts';
 import { ScreenCapture } from './screen-capture.ts';
 import {
   clearCustomRingtone,
@@ -212,13 +219,19 @@ async function createWindow(): Promise<void> {
       devTools: !app.isPackaged,
     },
   });
-  const applyAlwaysOnTop = () =>
-    window.setAlwaysOnTop(
+  const applyAlwaysOnTop = () => {
+    const onTop =
       mode === 'mini'
         ? preferences.miniAlwaysOnTop
-        : preferences.normalAlwaysOnTop,
-      'floating',
-    );
+        : preferences.normalAlwaysOnTop;
+    window.setAlwaysOnTop(onTop, onTop ? 'floating' : 'normal');
+    if (!window.isFullScreen()) {
+      window.setVisibleOnAllWorkspaces(onTop, {
+        visibleOnFullScreen: onTop,
+        skipTransformProcessType: true,
+      });
+    }
+  };
   applyAlwaysOnTop();
   remembered.normal ??= bounds;
   const state = (): WindowState => ({
@@ -284,9 +297,6 @@ async function createWindow(): Promise<void> {
         ),
       );
       applyAlwaysOnTop();
-      window.setVisibleOnAllWorkspaces(mode === 'mini', {
-        visibleOnFullScreen: mode === 'mini',
-      });
       remembered[mode] = window.getBounds();
       save();
       publish();
@@ -526,6 +536,7 @@ async function createWindow(): Promise<void> {
     const current = activeIncoming;
     dismissIncoming();
     if (!current || current.preview) return;
+    historyTracker.markDeclined(current.callId);
     if (!window.isDestroyed() && !window.webContents.isDestroyed()) {
       window.webContents.send('incoming:action', {
         type: 'decline',
@@ -583,12 +594,42 @@ async function createWindow(): Promise<void> {
     publish();
     return state();
   });
+  const historyFile = join(app.getPath('userData'), 'call-history.json');
+  let callHistory = readCallHistory(historyFile);
+  const historyTracker = new CallHistoryTracker();
+  const recordHistory = (entry: CallHistoryEntry | null) => {
+    if (!entry) return;
+    callHistory = pruneCallHistory([entry, ...callHistory]);
+    writeCallHistory(historyFile, callHistory);
+    if (!window.isDestroyed() && !window.webContents.isDestroyed()) {
+      window.webContents.send('history:update', callHistory);
+    }
+  };
+  ipcMain.handle('history:list', (event) => {
+    authorize(event);
+    const pruned = pruneCallHistory(callHistory);
+    if (pruned.length !== callHistory.length) {
+      callHistory = pruned;
+      writeCallHistory(historyFile, callHistory);
+    }
+    return callHistory;
+  });
+  ipcMain.handle('history:clear', (event) => {
+    authorize(event);
+    callHistory = [];
+    writeCallHistory(historyFile, callHistory);
+    if (!window.isDestroyed() && !window.webContents.isDestroyed()) {
+      window.webContents.send('history:update', callHistory);
+    }
+    return callHistory;
+  });
   const calling = new CallingService(
     join(app.getPath('userData'), 'pairing.bin'),
     safeStorage,
     (event) => {
       syncBackgroundThrottling();
       if (event.type === 'state') {
+        recordHistory(historyTracker.observe(event.state));
         const call = event.state.call;
         const own = call?.members.find((m) => m.id === event.state.selfId);
         if (call && own?.status === 'invited' && own.invitationId) {
@@ -930,6 +971,11 @@ async function createWindow(): Promise<void> {
   });
   ipcMain.handle('call:send', (event, value: unknown) => {
     authorize(event);
+    if (value && typeof value === 'object') {
+      const kind = (value as { type?: unknown }).type;
+      if (kind === 'reject') historyTracker.markDeclined();
+      else if (kind === 'cancel') historyTracker.markCancelled();
+    }
     calling.send(value);
   });
   ipcMain.handle('window:getState', (event) => {
@@ -1042,10 +1088,14 @@ async function createWindow(): Promise<void> {
   window.on('minimize', publish);
   window.on('restore', publish);
   window.on('enter-full-screen', publish);
-  window.on('leave-full-screen', publish);
+  window.on('leave-full-screen', () => {
+    applyAlwaysOnTop();
+    publish();
+  });
   window.on('move', captureBounds);
   window.on('resize', captureBounds);
   window.on('close', () => {
+    recordHistory(historyTracker.flush());
     dismissIncoming();
     void screenCapture.stop();
     calling.interrupt('App closed');
