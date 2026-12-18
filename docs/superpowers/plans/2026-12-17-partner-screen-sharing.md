@@ -1,7 +1,8 @@
 # Partner screen sharing — analysis and implementation plan
 
 Date: 2026-12-17, re-analyzed against v0.8.0 on 2026-12-18. Status: **Phase 0 complete;
-Step 1 (native transport + indicator exclusion) implemented and verified on 2026-12-18.**
+Step 1 (native transport + indicator exclusion) and Step 2 (main-process call-session capture
++ frame relay) implemented and verified on 2026-12-18.**
 This extends the 2026-10-17 native screen-capture scope revision, which explicitly deferred
 partner transmission ("Partner screen transmission is not implemented", confirmed again in
 the v0.7.0 and v0.8.0 release notes).
@@ -47,6 +48,22 @@ Evidence under `out/verification/phase0/` (`e1-e3-probe.json`, `e3-dot-compariso
   pipe-transport test (frames, keyframe flag, SPS/PPS). `indicator-ab` A/B proves M1. Full
   suite 167/167, `typecheck`, `lint` clean.
 - Tools (not in the build): `native/screen-capture/{DecodeCheck,IndicatorAB}.swift`.
+
+## Step 2 status (2026-12-18) — implemented and verified
+
+- `src/screen-capture.ts`: `startCallCapture`/`stopCallCapture` run a second helper with
+  `--transport=pipe` and relay each length-prefixed frame from fd 3 to the renderer through a
+  bounded buffer (16 MiB/frame, 64 MiB total) with epoch guards, keeping a separate child,
+  epoch and `CallCaptureState`. Local and call capture are mutually exclusive.
+- `src/calling-state.ts` / `src/calling-service.ts`: `CaptureAction` gains a `'screen'` action
+  following the existing `camera`/`devices` lease (authorized only while joined to the active
+  call; released when the call ends).
+- `src/main.ts`: `screen:call-start`/`screen:call-stop`/`screen:call-state` IPC; frames forwarded
+  as `screen:frame`; the share stops on view reload, renderer loss, window close, `before-quit`
+  and Mac suspend. `resetPermission` also refuses while a share is active.
+- Tests: frame relay over fd 3, local-capture mutual exclusion, source switching without a
+  helper restart, and the resetPermission guard. Full suite 171/171, `typecheck`, `lint`, and
+  both `test:capture` checks clean.
 
 ## 0. Baseline update — what changed since the 2026-12-17 analysis (v0.6.0 → v0.8.0)
 
