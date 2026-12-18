@@ -28,6 +28,38 @@ so your private group can watch together and still see each other.
 > **Updates:** signed incremental updates with automatic verified full fallback via **Settings → Check for updates → Update ZoomTime → Restart to update**. No background checks. [Update guide](docs/UPDATES.md).
 > **Physical acceptance remains pending:** real multi-Mac/network calls, acoustics, permission continuity, Safari/full-screen overlays, rapid Spaces/Dock behavior and long-session performance. Local automated checks do not establish these gates. [Acceptance matrix](docs/superpowers/plans/2026-10-17-group-calling-acceptance.md).
 
+---
+
+## 🖼️ Screenshots
+
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <img src="docs/images/app-light.png" alt="ZoomTime main window in warm pastel Light mode" />
+      <br /><sub><b>Warm pastel Light mode</b></sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="docs/images/app-dark.png" alt="ZoomTime main window in Dark mode" />
+      <br /><sub><b>Plum-charcoal Dark mode</b></sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <img src="docs/images/settings-light.png" alt="ZoomTime two-column Settings dialog in Light mode" />
+      <br /><sub><b>Two-column Settings (Light)</b></sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="docs/images/settings-dark.png" alt="ZoomTime two-column Settings dialog in Dark mode" />
+      <br /><sub><b>Two-column Settings (Dark)</b></sub>
+    </td>
+  </tr>
+</table>
+
+<div align="center">
+  <img src="docs/images/incoming-widget.png" alt="ZoomTime notch-style incoming call alert widget" width="424" />
+  <br /><sub><b>Notch-style incoming-call alert widget</b> (stateless, zero-media until you accept)</sub>
+</div>
+
 
 
 ---
