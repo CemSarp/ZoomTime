@@ -205,8 +205,10 @@ async function createWindow(): Promise<void> {
     minWidth: 640,
     minHeight: 420,
     show: false,
-    // A macOS panel can join another app's full-screen Space without activating it.
-    type: 'panel',
+    // Keep a standard NSWindow (not `type: 'panel'`); in Electron on macOS,
+    // `type: 'panel'` forces `isVisibleOnAllWorkspaces()` to stay true even
+    // after `setVisibleOnAllWorkspaces(false)`, causing the window to pop up
+    // over full-screen apps when always-on-top is disabled.
     title: 'ZoomTime',
     titleBarStyle: 'hiddenInset',
     trafficLightPosition: { x: 16, y: 16 },
@@ -224,17 +226,22 @@ async function createWindow(): Promise<void> {
       devTools: !app.isPackaged,
     },
   });
+  let appliedAllWorkspaces = false;
   const applyAlwaysOnTop = () => {
     const onTop =
       mode === 'mini'
         ? preferences.miniAlwaysOnTop
         : preferences.normalAlwaysOnTop;
     window.setAlwaysOnTop(onTop, onTop ? 'floating' : 'normal');
-    if (!window.isFullScreen()) {
+    if (
+      !window.isFullScreen() &&
+      (onTop !== appliedAllWorkspaces ||
+        window.isVisibleOnAllWorkspaces() !== onTop)
+    ) {
       window.setVisibleOnAllWorkspaces(onTop, {
         visibleOnFullScreen: onTop,
-        skipTransformProcessType: true,
       });
+      appliedAllWorkspaces = onTop;
     }
   };
   applyAlwaysOnTop();
