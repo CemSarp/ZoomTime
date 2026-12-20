@@ -37,4 +37,4 @@ export type StartCall =
   | { action: 'accept'; callId: string; invitationId: string };
 export type CaptureAction =
   | (StartCall & { operationId: string })
-  | { action: 'camera' | 'devices'; callId: string };
+  | { action: 'camera' | 'devices' | 'screen'; callId: string };

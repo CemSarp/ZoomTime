@@ -1,5 +1,26 @@
 # Native screen capture: capabilities and evidence
 
+## Share a screen in a call
+
+On the unpublished `ui-updates` branch, connect to at least one participant, open **••• → Share screen…**, choose a display or window, and select **Share**. The shared screen appears in the sharer’s tile alongside their camera. Use **Pin** to enlarge a participant's tile. Choose **Stop sharing** in the same menu or stop from macOS. Leaving the call also releases the share. The microphone stays in the call and macOS playback audio stays local.
+
+If macOS blocks the share, grant ZoomTime **Screen Recording** in Privacy & Security and reopen it from Applications. If a grant matches an old signature, see the explicit recovery controls in Settings. Protected surfaces can appear black. Local H.264/PNG diagnostics use the separate Swift helper. Everyone in the group needs a build with call protocol v3. Existing encrypted pairing keys are reused.
+
+### Upload budget
+
+The mesh sends a separate copy of the video to each viewer. The chosen Screen quality sets the source resolution ceiling for the next share. During sharing ZoomTime splits an **12 Mb/s aggregate ceiling for outbound video** across up to four peers. It gives the camera up to 350, 600 or 900 kb/s according to the selected camera quality, subject to each peer's budget, and limits it to 15 fps while sharing. Turning off the camera makes that share budget available to the screen. WebRTC can send below the caps based on congestion. Audio, transport overhead and other traffic consume additional bandwidth.
+
+| Screen quality | Screen ceiling with one viewer | With four viewers and a 720p camera, per viewer |
+| --- | ---: | ---: |
+| 480p | 0.9 Mb/s | 0.9 Mb/s |
+| 720p | 1.8 Mb/s | 1.8 Mb/s |
+| 1080p | 3.2 Mb/s | 2.4 Mb/s |
+| 1440p | 5.2 Mb/s | 2.4 Mb/s |
+
+The screen track uses the existing direct ICE route for each pair. For a slow connection, select 480p before starting a share or turn off the camera. A Mac with four viewers on a constrained uplink may deliver reduced detail or frame rate. Actual Screen Recording consent, real two-network throughput and sustained CPU/thermal behavior remain physical checks. [Acceptance scenarios](ACCEPTANCE.md).
+
+## Historical local diagnostic implementation
+
 Implementation date: 2026-10-17. Runtime: macOS 26.6.2 (25G83), arm64. Toolchain: Xcode 27.1 (27A9275), SDK 27.0, Swift 6.4, deployment target macOS 14. This is unpublished work on top of ZoomTime 0.3.4. No release, installed-app replacement, invitation or tailnet change was performed.
 
 ## Use and architecture

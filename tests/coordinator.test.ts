@@ -1,3 +1,4 @@
+import { CALL_PROTOCOL_VERSION } from '../src/protocol.ts';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Coordinator } from '../src/coordinator.ts';
@@ -7,16 +8,16 @@ function setup(count = 5) {
   const host = hostFixture(count), c = new Coordinator(host.groupId, host.hostId, host.members);
   const inbox = new Map<string, ServerMessage[]>();
   for (const m of host.members) { inbox.set(m.id, []); assert.ok(c.attach(m.id, message => inbox.get(m.id)!.push(message), 0)); }
-  const send = (n: number, type: string, extra = {}, now = 0) => c.receive(id(n), { v: 2, type, ...extra } as ClientMessage, now);
+  const send = (n: number, type: string, extra = {}, now = 0) => c.receive(id(n), { v: CALL_PROTOCOL_VERSION, type, ...extra } as ClientMessage, now);
   const call = () => { const snapshot = c.snapshot; assert.ok(snapshot); return snapshot; };
   const accept = (n: number, now = 0) => send(n, 'accept', { callId: call().id, invitationId: call().members.find(m => m.id === id(n))!.invitationId, operationId: id(100 + n) }, now);
   const request = (n: number, targets: number[], now = 0) => send(n, 'request', { operationId: id(100 + n), targetIds: targets.map(id) }, now);
   const negotiate = (pairId: string, now = 0) => {
     const p = call().pairs.find(p => p.id === pairId)!;
     const base = { callId: call().id, pairId, generation: p.generation };
-    c.receive(p.a, { v: 2, type: 'description', ...base, description: { type: 'offer', sdp: 'v=0' } }, now);
-    c.receive(p.b, { v: 2, type: 'description', ...base, description: { type: 'answer', sdp: 'v=0' } }, now);
-    c.receive(p.a, { v: 2, type: 'connected', ...base }, now); c.receive(p.b, { v: 2, type: 'connected', ...base }, now);
+    c.receive(p.a, { v: CALL_PROTOCOL_VERSION, type: 'description', ...base, description: { type: 'offer', sdp: 'v=0' } }, now);
+    c.receive(p.b, { v: CALL_PROTOCOL_VERSION, type: 'description', ...base, description: { type: 'answer', sdp: 'v=0' } }, now);
+    c.receive(p.a, { v: CALL_PROTOCOL_VERSION, type: 'connected', ...base }, now); c.receive(p.b, { v: CALL_PROTOCOL_VERSION, type: 'connected', ...base }, now);
   };
   return { c, inbox, send, call, accept, request, negotiate, host };
 }

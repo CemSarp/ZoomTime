@@ -1,4 +1,8 @@
-import { fetchReleases, type UpdateState } from './updates.ts';
+import {
+  fetchReleases,
+  installedReleaseNotes,
+  type UpdateState,
+} from './updates.ts';
 import { selectNativeRelease } from './native-feed.ts';
 export interface NativeDriver {
   on(event: string, listener: (...args: unknown[]) => void): unknown;
@@ -29,6 +33,8 @@ export class NativeUpdates {
   private prepare: NativePreparation;
   private changed: (state: UpdateState) => void;
   private load: typeof fetchReleases;
+  private notes?: string;
+  private checkedAt: number | null = null;
   constructor(
     current: string,
     arch: string,
@@ -36,6 +42,7 @@ export class NativeUpdates {
     prepare: NativePreparation,
     changed: (state: UpdateState) => void,
     load = fetchReleases,
+    bundledNotes?: string,
   ) {
     this.current = current;
     this.arch = arch;
@@ -43,11 +50,13 @@ export class NativeUpdates {
     this.prepare = prepare;
     this.changed = changed;
     this.load = load;
+    this.notes = bundledNotes;
     this.state = {
       status: 'idle',
       currentVersion: current,
+      installedNotes: this.notes,
       message:
-        'Updates run only when you ask. Update prepares installation on the next quit; Restart applies it now.',
+        'ZoomTime checks for releases when you open it. Download and restart are up to you.',
     };
     driver.on('error', () => {
       if (
@@ -62,7 +71,11 @@ export class NativeUpdates {
     });
   }
   private publish(value: Omit<UpdateState, 'currentVersion'>) {
-    this.state = { currentVersion: this.current, ...value };
+    this.state = {
+      currentVersion: this.current,
+      ...value,
+      installedNotes: this.notes,
+    };
     this.changed(this.state);
   }
   private async fail() {
@@ -98,16 +111,15 @@ export class NativeUpdates {
     )
       return;
     this.busy = true;
+    this.checkedAt = Date.now();
     this.selected = null;
     const epoch = ++this.epoch;
     this.publish({ status: 'checking', message: 'Checking GitHub…' });
     try {
-      const selected = selectNativeRelease(
-        await this.load(),
-        this.current,
-        this.arch,
-      );
+      const metadata = await this.load();
       if (this.disposed || epoch !== this.epoch) return;
+      this.notes ??= installedReleaseNotes(metadata, this.current);
+      const selected = selectNativeRelease(metadata, this.current, this.arch);
       this.selected = selected;
       this.publish(
         selected
@@ -127,6 +139,13 @@ export class NativeUpdates {
     } finally {
       if (epoch === this.epoch) this.busy = false;
     }
+  }
+  checkOnFocus(): Promise<void> | undefined {
+    if (
+      this.checkedAt === null ||
+      Date.now() - this.checkedAt >= 12 * 60 * 60_000
+    )
+      return this.check();
   }
   async download() {
     if (

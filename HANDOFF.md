@@ -1,5 +1,27 @@
 # ZoomTime handoff
 
+## v0.9.0 release candidate — 2026-12-20
+
+The `ui-updates` candidate raises the combined screen and camera video ceiling to 12 Mb/s per sharing Mac. Lower quality settings still have lower limits. Packaging now requires readable release notes for the exact version so the bell can show them after installation, including offline. The published v0.8.0 app still uses the manual release check for its first upgrade. See [update behavior](docs/UPDATES.md) and [v0.9.0 release notes](docs/releases/v0.9.0.md).
+
+Signed the arm64 candidate and rebuilt it byte for byte using a verified delta from the published v0.8.0 bundle. The isolated packaged checks loaded v0.9.0 notes despite a profile that had already acknowledged older notes, then recorded acknowledgement of v0.9.0. Physical release evidence is tracked in [acceptance](docs/ACCEPTANCE.md).
+
+## Local `ui-updates` installation
+
+Built and installed the signed arm64 candidate from the current `ui-updates` worktree at `/Applications/ZoomTime.app`. The source still identifies as version `0.8.0` and uses call protocol v3. Verified the pinned signatures on the app and helper and ran the isolated packaged UI checks at both Mini sizes. ZoomTime was closed during replacement. The installed app then opened normally and stayed running with matching encrypted pairing and saved preferences.
+
+The previous signed bundle is saved as a verified ZIP under `~/Library/Application Support/ZoomTime Rollback/before-ui-updates-2026-12-18-TyasDS/ZoomTime.app.zip`. The archived copy was extracted, checked against the pinned signing policy, and matched to the previous app payload. The disposable `out/` and `.webpack/` directories were removed after verification. Physical Screen Recording permission and peer-network acceptance remain pending.
+
+## Screen sharing, searchable People and update notifications — 2026-12-19
+
+`ui-updates` branches from `main` at `6e98d48`. In a connected call, **••• → Share screen…** accepts a display or window and sends it beside the camera over each existing WebRTC connection. There is one capture track, no extra UDP path, and no extra recording file. The screen selection is one-use, gated to the trusted primary call frame, explicit user gesture and normal macOS consent. Call protocol v3 requires coordinated upgrades. The stored invitation and pairing formats remain v2.
+
+During sharing, the renderer caps aggregate outbound video at 12 Mb/s across up to four peers, reserves a portion for the selected camera quality, and keeps WebRTC congestion control active. Screen quality sets the next share’s maximum capture resolution. Viewers can pin the sharer’s tile. See [bandwidth and usage](docs/SCREEN_CAPTURE.md).
+
+The People card keeps its member list inside a scrollable region and keeps call selections through case-insensitive searches. The titlebar bell surfaces new releases and the installed version’s notes. Packaged startup and foreground discovery fetch only metadata. Installation, backup and restart use the existing updater flow.
+
+Local generated media reached all four viewers beside the camera, and the complete mesh suite passed. The first real user-launched Screen Recording grant, actual multi-Mac/two-network share, quiet-room acoustics, native Spaces behavior and long sessions remain physical acceptance gates. This iteration has no published version or installed-app replacement. [Verification](docs/VERIFICATION.md).
+
 ## v0.8.0 published & installed — 2026-12-18
 
 Published [v0.8.0 prerelease](https://github.com/CemSarp/ZoomTime/releases/tag/v0.8.0) from clean source commit `ac4a051` and annotated tag `v0.8.0` (`source.dirty: false`), replaced `/Applications/ZoomTime.app` with the verified signed `0.8.0` build (preserving `~/Library/Application Support/ZoomTime/`), pushed `main` + `v0.8.0`, and deleted disposable `out/` and `.webpack/` artifacts per the permanent post-build cleanup rule.

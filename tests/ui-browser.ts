@@ -31,6 +31,13 @@ function join(count: number, operationId = 'ui-operation'): void {
     pairs: members.slice(1).map(id => ({ id: `pair-${id}`, a: id, b: self, offererId: id, generation: 1, phase: 'connecting' })) }; emit();
 }
 const bridge: ZoomTimeBridge = {
+  listCallScreenSources: async () => [{ id: 'screen:fixture', name: 'Fixture screen' }],
+  chooseCallScreenSource: async () => { record('choose-screen'); },
+  readUpdateNotes: async version => {
+    record('update-read');
+    state = { ...state, preferences: { ...state.preferences, lastReadUpdate: version } };
+    return state;
+  },
   getState: async () => state, getCallingState: async () => calling, getUpdateState: async () => update, getScreenCaptureState: async () => capture,
   onState: fn => { windowEvent = fn; return () => {}; }, onCallEvent: fn => { callEvent = fn; return () => {}; }, onUpdateState: fn => { updateEvent = fn; return () => {}; }, onScreenCaptureState: fn => { captureEvent = fn; return () => {}; }, onSettings: () => () => {}, onIncomingAction: () => () => {},
   setMode: async mode => { state = { ...state, mode }; record(mode); await window.uiHarness.resize(mode === 'mini' ? 320 : 900, mode === 'mini' ? 180 : 700); windowEvent(state); return state; },
@@ -72,10 +79,36 @@ const frame = () => new Promise(resolve => requestAnimationFrame(() => requestAn
 async function run(): Promise<void> {
   await import('../src/renderer.ts'); await wait(() => document.body.dataset.mode === 'normal', 'Renderer initialized');
   assert($('mini-people').hidden, 'Unpaired People action hidden'); assert($('mini-mute').disabled && $('mini-camera').disabled, 'No capture controls before a call');
-  assert(document.querySelectorAll('button').length === 49, `Audit every static button (got ${document.querySelectorAll('button').length})`);
-  pass('49 static button handlers inventoried; unpaired disabled actions');
+  assert(document.querySelectorAll('button').length === 55, `Audit every static button (got ${document.querySelectorAll('button').length})`);
+  pass('55 static button handlers inventoried; unpaired disabled actions');
   click('host'); await wait(() => !document.querySelector('#contacts button:disabled'), 'Host setup completes');
   assert($('retry').hidden, 'Online retry is redundant'); assert($('add-member').disabled, 'Capacity disables add');
+  await frame();
+  assert($('contacts').scrollHeight > $('contacts').clientHeight, 'Five names scroll inside People');
+  const contact = document.querySelector<HTMLInputElement>('#contacts input[aria-label="Select Alex"]')!;
+  contact.click();
+  const search = $<HTMLInputElement>('contact-search');
+  search.value = 'SAM'; search.dispatchEvent(new Event('input'));
+  assert(document.querySelectorAll('#contacts .contact-row:not([hidden])').length === 1 && contact.checked, 'Search ignores case and preserves selections');
+  search.value = 'missing'; search.dispatchEvent(new Event('input'));
+  assert(!$('contacts-empty').hidden, 'Search shows an empty result');
+  search.value = ''; search.dispatchEvent(new Event('input'));
+  contact.click();
+  update = { ...update, status: 'available', version: '0.5.1', message: 'Synthetic update available',
+    installedNotes: 'New in this version <script>example</script>' };
+  updateEvent(update);
+  assert(!$('notification-dot').hidden, 'Available release has a notification');
+  click('open-notifications');
+  assert($('notification-notes-body').textContent === update.installedNotes &&
+    !$('notification-notes-body').querySelector('script'), 'Notes render as text');
+  click('close-notifications');
+  await wait(() => operations.includes('update-read'), 'Closing notes acknowledges the installed version');
+  update = { ...update, status: 'current', version: undefined }; updateEvent(update);
+  await wait(() => $('notification-dot').hidden === true, 'Read notes no longer have a notification');
+  click('open-notifications'); click('notification-updates');
+  assert($<HTMLDialogElement>('settings').open && !operations.includes('update-download'), 'Bell can reach update settings without downloading');
+  click('settings-close');
+  pass('People list scrolls, search preserves selection, notices show release availability and acknowledge plain-text notes');
   for (const button of document.querySelectorAll<HTMLButtonElement>('#contacts button')) assert(button.getAttribute('aria-label')?.includes(' · '), 'Member-specific action labels');
   const rename = document.querySelector<HTMLButtonElement>('#contacts button[aria-label="Rename · Alex"]')!; rename.focus(); rename.click();
   await wait(() => $<HTMLDialogElement>('rename-member').open, 'Rename opens');
@@ -93,6 +126,27 @@ async function run(): Promise<void> {
   (() => { const input = document.querySelector<HTMLInputElement>('#contacts input:not(:disabled)')!; input.checked = true; input.dispatchEvent(new Event('change')); })(); click('call');
   await wait(() => !!$<HTMLVideoElement>('local').srcObject && !$('mute').hidden, 'Call captures generated devices');
   const video = $<HTMLVideoElement>('local'), stream = video.srcObject;
+  const peerConnection = peers[0].connection;
+  Object.defineProperty(peerConnection, 'connectionState', { configurable: true, value: 'connected' });
+  peerConnection.dispatchEvent(new Event('connectionstatechange'));
+  const displayMedia = navigator.mediaDevices.getDisplayMedia.bind(navigator.mediaDevices);
+  const screenCanvas = document.createElement('canvas');
+  screenCanvas.getContext('2d')!.fillRect(0, 0, 40, 40);
+  const screenStream = screenCanvas.captureStream();
+  navigator.mediaDevices.getDisplayMedia = async () => screenStream;
+  click('share-screen');
+  await wait(() => $<HTMLSelectElement>('call-screen-source').options.length === 2, 'Screen picker displays an explicit source choice');
+  assert($('confirm-share').disabled, 'Capture cannot start before choosing a source');
+  change('call-screen-source', 'screen:fixture');
+  click('confirm-share');
+  await wait(() => !$<HTMLDialogElement>('share-picker').open && !$('screen-sharing-indicator').hidden, 'Sharing closes the picker and shows an indicator');
+  assert(operations.includes('choose-screen') && video.srcObject === stream, 'Screen choice keeps the camera stream');
+  click('share-screen');
+  assert($('screen-sharing-indicator').hidden && screenStream.getVideoTracks()[0].readyState === 'ended', 'Stop sharing releases the screen');
+  navigator.mediaDevices.getDisplayMedia = displayMedia;
+  Reflect.deleteProperty(peerConnection, 'connectionState');
+  peerConnection.dispatchEvent(new Event('connectionstatechange'));
+  pass('Screen picker requires a source and confirms and stops sharing without replacing the camera');
   assert($('mute').textContent === '' && $('camera').textContent === '', 'Normal controls are symbols');
   click('mute'); assert($('mute').getAttribute('aria-label') === 'Unmute microphone' && $('mini-mute').dataset.off === 'true', 'Mute icon synced in both modes');
   assert(!(stream as MediaStream).getAudioTracks()[0].enabled, 'Mute disables actual generated microphone');

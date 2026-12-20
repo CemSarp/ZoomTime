@@ -1,6 +1,10 @@
 # Update ZoomTime
 
-Release builds are produced on the publisher's Mac and published to GitHub; your Mac never downloads source or needs a compiler. The current prerelease is [v0.5.0](https://github.com/CemSarp/ZoomTime/releases/tag/v0.5.0), the first persistent-signed migration release, with native incremental updates for subsequent compatible releases. This migration is a full download; no delta from older ad-hoc releases is advertised. The screen-capture permission bug remains unresolved.
+Release builds are produced on the publisher's Mac and published to GitHub. The published prerelease is [v0.8.0](https://github.com/CemSarp/ZoomTime/releases/tag/v0.8.0). Native incremental updates support compatible signed releases starting with the [v0.5.0 signing migration](https://github.com/CemSarp/ZoomTime/releases/tag/v0.5.0).
+
+## Update notifications
+
+Starting with the v0.9.0 candidate, the packaged app checks for a release when it opens and again when it gains focus at least 12 hours after its last check. The bell beside Settings shows an available update and **What’s new** for the installed version. The signed bundle includes its notes so they can appear offline on first launch after installation. Opening and closing the notes marks that version read on this Mac. The bell links to the existing update controls. The published v0.8.0 app finds its first upgrade through **Check for updates** in Settings.
 
 ## Migration to 0.5.0
 
@@ -10,11 +14,11 @@ This migration replaces ad-hoc signing with one persistent, private self-signed 
 
 ## After migration
 
-1. In Settings → App updates, choose **Check for updates**. This only discovers releases; it does not download or stage anything.
+1. Open the update notification or choose **Settings → App updates → Check for updates**. Discovery only reads release metadata.
 2. Review the version and prerelease label, then choose **Update ZoomTime**. This explicitly authorizes download, verification and preparation. A prepared update installs when ZoomTime next closes.
 3. Finish all calls, hosted group sessions, device checks and local screen capture. Choose **Restart to update** to apply it immediately. A host that has left media may still be coordinating a group, so its restart remains blocked.
 
-Keep the app directly in `/Applications` or your own `~/Applications`, named `ZoomTime.app` or `ZoomTime Experimental.app`. Nested folders, including `~/Applications/ZoomTime Testing`, can run the app but are not supported by the in-app installer. The bundle must be owned by you, with a writable containing folder. Native installation preserves the selected name/path. No routine Finder replacement or background update check is involved. Your encrypted pairing and settings stay outside the bundle. An ordinary user-initiated quit also installs an already prepared update, as explained before Update is selected.
+Keep the app directly in `/Applications` or your own `~/Applications`, named `ZoomTime.app` or `ZoomTime Experimental.app`. The bundle must be owned by you, with a writable containing folder. Native installation preserves the selected name and path. Your encrypted pairing and settings stay outside the bundle. An ordinary user-initiated quit also installs an update you chose to prepare.
 
 When a patch from your exact signed version exists, the app normally transfers only that patch. A missing, inapplicable or corrupted patch falls back automatically to the full verified ZIP. Updates that change Electron itself can be much larger. Each prepared update keeps a verified previous bundle under your profile's `updates/backup-VERSION-…` directory. Downloads and backups are retained and use disk space; the updater never deletes them automatically. **Show recovery backup** is offered after an error when that backup is available. Interrupted staging leaves the working app in place; native installation recovery and a retained backup cover installation failures, but a successful open request alone does not establish a healthy user-approved launch.
 
@@ -25,6 +29,8 @@ When a patch from your exact signed version exists, the app normally transfers o
 ## Maintainer workflow
 
 Read the repository instructions and [implementation ledger](superpowers/plans/2026-10-18-incremental-updater.md). Use Node24.12+ on Apple Silicon/macOS14+:
+
+Add `docs/releases/v<VERSION>.md` before packaging so What’s new is available on the first launch, including offline. A **What’s new** section supplies the highlights shown in the bell.
 
 ```sh
 npm run setup:signing

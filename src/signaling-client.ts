@@ -1,3 +1,4 @@
+import { CALL_PROTOCOL_VERSION } from './protocol.ts';
 import WebSocket from 'ws';
 import {
   encodeClientMessage,
@@ -56,7 +57,7 @@ export class SignalingClient {
     const socket = new WebSocket(this.endpoint, {
       headers: {
         Authorization: `Bearer ${this.token}`,
-        'X-ZoomTime-Protocol': '2',
+        'X-ZoomTime-Protocol': String(CALL_PROTOCOL_VERSION),
       },
       perMessageDeflate: false,
       maxPayload: MAX_MESSAGE_BYTES,
@@ -75,7 +76,7 @@ export class SignalingClient {
         return;
       }
       this.attempts = 0;
-      this.send({ v: 2, type: 'sync' });
+      this.send({ v: CALL_PROTOCOL_VERSION, type: 'sync' });
       this.heartbeat = setInterval(() => {
         if (missed >= 2) socket.terminate();
         else {
@@ -95,7 +96,7 @@ export class SignalingClient {
       }
       fail(
         response.statusCode === 426
-          ? 'Update every group member to the group-calling version of ZoomTime.'
+          ? 'Update every group member to the same current ZoomTime version.'
           : response.statusCode === 409
             ? 'This participant is already connected. Close the other instance and retry.'
             : response.statusCode === 401 || response.statusCode === 403

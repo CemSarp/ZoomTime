@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import {
+  CALL_PROTOCOL_VERSION,
   parseClientMessage,
   type CallMember,
   type CallSnapshot,
@@ -107,7 +108,7 @@ export class Coordinator {
       const own = this.call?.members.find((m) => m.id === id);
       const involved = own?.status === 'joined' || own?.status === 'invited';
       this.send(id, {
-        v: 2,
+        v: CALL_PROTOCOL_VERSION,
         type: 'state',
         groupId: this.groupId,
         hostId: this.hostId,
@@ -124,7 +125,7 @@ export class Coordinator {
     code = 'invalid-state',
     message = 'That action is no longer available.',
   ): void {
-    this.send(id, { v: 2, type: 'error', code, message });
+    this.send(id, { v: CALL_PROTOCOL_VERSION, type: 'error', code, message });
   }
   private targetsValid(id: string, targets: string[]): boolean {
     return (
@@ -192,7 +193,12 @@ export class Coordinator {
     member.status = 'left';
     member.media = { audio: false, video: false };
     member.expiresAt = null;
-    this.send(id, { v: 2, type: 'ended', callId: call.id, reason });
+    this.send(id, {
+      v: CALL_PROTOCOL_VERSION,
+      type: 'ended',
+      callId: call.id,
+      reason,
+    });
     for (const p of call.pairs)
       if (p.a === id || p.b === id) this.negotiations.delete(p.id);
     call.pairs = call.pairs.filter((p) => p.a !== id && p.b !== id);
@@ -343,7 +349,11 @@ export class Coordinator {
       return;
     }
     if (message.type === 'media') {
-      own.media = { audio: message.audio, video: message.video };
+      own.media = {
+        audio: message.audio,
+        video: message.video,
+        ...(message.screen ? { screen: true } : {}),
+      };
       this.publish();
       return;
     }
@@ -449,7 +459,7 @@ export class Coordinator {
         member.expiresAt = null;
         changed = true;
         this.send(member.id, {
-          v: 2,
+          v: CALL_PROTOCOL_VERSION,
           type: 'ended',
           callId: this.call!.id,
           reason: 'ring-timeout',
@@ -477,7 +487,12 @@ export class Coordinator {
     this.hadTwo = false;
     for (const m of call.members)
       if (m.status === 'joined' || m.status === 'invited')
-        this.send(m.id, { v: 2, type: 'ended', callId: call.id, reason });
+        this.send(m.id, {
+          v: CALL_PROTOCOL_VERSION,
+          type: 'ended',
+          callId: call.id,
+          reason,
+        });
     if (broadcast) this.publish();
     else this.onSchedule?.();
   }

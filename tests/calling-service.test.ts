@@ -1,3 +1,4 @@
+import { CALL_PROTOCOL_VERSION } from '../src/protocol.ts';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync } from 'node:fs';
@@ -23,7 +24,7 @@ async function setup() {
     guests.push({id:member.id,client,messages});client.start();await waitFor(()=>service.state.members.some(m=>m.id===member.id&&m.online));return guests.at(-1)!;
   };
   const start=async(targetIds:string[],operationId=id(101))=>{
-    service.authorizeCapture({action:'call',operationId,targetIds});service.send({v:2,type:'request',operationId,targetIds});await waitFor(()=>service.state.call!==null);return service.state.call!;
+    service.authorizeCapture({action:'call',operationId,targetIds});service.send({v:CALL_PROTOCOL_VERSION,type:'request',operationId,targetIds});await waitFor(()=>service.state.call!==null);return service.state.call!;
   };
   return {service,file,events,guest,start,lock:(value:boolean)=>{locked=value;},close:async()=>{for(const g of guests)g.client.stop();await service.shutdown();}};
 }
@@ -31,7 +32,7 @@ test('unpaired apps cannot authorize capture, expose invitations or send message
   const service=new CallingService(join(mkdtempSync(join(tmpdir(),'zoomtime-service-')),'pairing.bin'),unavailable,()=>{},0);
   await service.initialize();assert.equal(service.state.role,null);assert.equal(service.captureAllowed,false);
   for(const value of ['call',{}, {action:'call',operationId:id(101),targetIds:[id(2)]}])assert.throws(()=>service.authorizeCapture(value));
-  assert.throws(()=>service.send({v:2,type:'sync'}));assert.throws(()=>service.invitation(id(2)));await service.shutdown();
+  assert.throws(()=>service.send({v:CALL_PROTOCOL_VERSION,type:'sync'}));assert.throws(()=>service.invitation(id(2)));await service.shutdown();
 });
 test('named member changes persist before publication and secrets never enter renderer state',async()=>{
   const s=await setup();try{
@@ -45,18 +46,18 @@ test('named member changes persist before publication and secrets never enter re
 test('capture lease binds exact recipients and operation; device checks cannot authorize calls',async()=>{
   const s=await setup();try{
     const a=await s.guest('Alice'),b=await s.guest('Bob');s.service.authorizeDeviceCheck();
-    assert.throws(()=>s.service.send({v:2,type:'request',operationId:id(101),targetIds:[a.id]}));
+    assert.throws(()=>s.service.send({v:CALL_PROTOCOL_VERSION,type:'request',operationId:id(101),targetIds:[a.id]}));
     s.service.authorizeCapture({action:'call',operationId:id(101),targetIds:[a.id]});assert.equal(s.service.deviceCheckAllowed,false);
-    assert.throws(()=>s.service.send({v:2,type:'request',operationId:id(101),targetIds:[b.id]}));
-    assert.throws(()=>s.service.send({v:2,type:'request',operationId:id(102),targetIds:[a.id]}));
-    s.service.send({v:2,type:'request',operationId:id(101),targetIds:[a.id]});await waitFor(()=>!!s.service.state.call);
+    assert.throws(()=>s.service.send({v:CALL_PROTOCOL_VERSION,type:'request',operationId:id(101),targetIds:[b.id]}));
+    assert.throws(()=>s.service.send({v:CALL_PROTOCOL_VERSION,type:'request',operationId:id(102),targetIds:[a.id]}));
+    s.service.send({v:CALL_PROTOCOL_VERSION,type:'request',operationId:id(101),targetIds:[a.id]});await waitFor(()=>!!s.service.state.call);
     assert.throws(()=>s.service.authorizeDeviceCheck(),/End/);assert.ok(s.events.some(e=>e.type==='check-stop'));
   }finally{await s.close();}
 });
 test('late state cannot revive a cancelled capture and repeated interrupts notify once',async()=>{
   const s=await setup();try{
     const a=await s.guest('Alice');const call=await s.start([a.id]);s.service.releaseCapture();
-    a.client.send({v:2,type:'accept',callId:call.id,invitationId:call.members.find(m=>m.id===a.id)!.invitationId!,operationId:id(102)});
+    a.client.send({v:CALL_PROTOCOL_VERSION,type:'accept',callId:call.id,invitationId:call.members.find(m=>m.id===a.id)!.invitationId!,operationId:id(102)});
     await waitFor(()=>s.service.state.call===null);assert.equal(s.service.captureAllowed,false);
     s.service.interrupt('reload');s.service.interrupt('wake');
     assert.equal(s.service.state.call,null);await waitFor(()=>a.messages.some(m=>m.type==='ended'));
@@ -66,9 +67,9 @@ test('late state cannot revive a cancelled capture and repeated interrupts notif
 test('host Leave stops local capture but keeps guest call and blocks host retry or installation',async()=>{
   const s=await setup();try{
     const a=await s.guest('Alice'),b=await s.guest('Bob');const call=await s.start([a.id,b.id]);
-    for(const g of [a,b])g.client.send({v:2,type:'accept',callId:call.id,invitationId:call.members.find(m=>m.id===g.id)!.invitationId!,operationId:id(g===a?102:103)});
+    for(const g of [a,b])g.client.send({v:CALL_PROTOCOL_VERSION,type:'accept',callId:call.id,invitationId:call.members.find(m=>m.id===g.id)!.invitationId!,operationId:id(g===a?102:103)});
     await waitFor(()=>s.service.state.call?.pairs.length===3);
-    s.service.send({v:2,type:'hangup',callId:call.id});await waitFor(()=>s.service.state.call===null&&s.service.state.busy);
+    s.service.send({v:CALL_PROTOCOL_VERSION,type:'hangup',callId:call.id});await waitFor(()=>s.service.state.call===null&&s.service.state.busy);
     assert.equal(s.service.captureAllowed,false);assert.equal(s.service.hostingActiveCall,true);
     assert.equal(s.service.inUse,true);await assert.rejects(s.service.retry(),/active group call/i);
     s.service.authorizeDeviceCheck();assert.equal(s.service.deviceCheckAllowed,true);s.service.releaseDeviceCheck();
@@ -79,11 +80,11 @@ test('host Leave stops local capture but keeps guest call and blocks host retry 
 });
 test('stale invitation cannot authorize acceptance and re-invitation is a separate capture operation',async()=>{
   const s=await setup();try{
-    const a=await s.guest('Alice');a.client.send({v:2,type:'request',operationId:id(102),targetIds:[s.service.state.selfId!]});await waitFor(()=>!!s.service.state.call);
+    const a=await s.guest('Alice');a.client.send({v:CALL_PROTOCOL_VERSION,type:'request',operationId:id(102),targetIds:[s.service.state.selfId!]});await waitFor(()=>!!s.service.state.call);
     const call=s.service.state.call!, invite=call.members.find(m=>m.id===s.service.state.selfId)!;
     assert.throws(()=>s.service.authorizeCapture({action:'accept',operationId:id(101),callId:call.id,invitationId:id(999)}));
     s.service.authorizeCapture({action:'accept',operationId:id(101),callId:call.id,invitationId:invite.invitationId});
-    s.service.send({v:2,type:'accept',operationId:id(101),callId:call.id,invitationId:invite.invitationId});
+    s.service.send({v:CALL_PROTOCOL_VERSION,type:'accept',operationId:id(101),callId:call.id,invitationId:invite.invitationId});
     await waitFor(()=>s.service.state.call?.pairs.length===1);assert.equal(s.service.captureAllowed,true);
   }finally{await s.close();}
 });

@@ -4,9 +4,11 @@ import { WebpackPlugin } from '@electron-forge/plugin-webpack';
 import { FusesPlugin } from '@electron-forge/plugin-fuses';
 import { FuseV1Options, FuseVersion } from '@electron/fuses';
 import { execFileSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { loadSigningPolicy, signingRequirement, normalizeBundlePermissions, verifyPinnedCode, skipNonCodeSigning } from './src/release-signing.ts';
 import { requireAppleSilicon } from './src/platform.ts';
+import { releaseNotes } from './src/updates.ts';
 
 import { mainConfig } from './webpack.main.config';
 import { rendererConfig } from './webpack.renderer.config';
@@ -25,11 +27,17 @@ const config: ForgeConfig = {
     },
     prePackage: async (forgeConfig, _platform, arch) => {
       requireAppleSilicon(arch);
+      const { version } = JSON.parse(readFileSync(resolve('package.json'), 'utf8'));
+      const notes = resolve('docs', 'releases', `v${version}.md`);
+      const markdown = readFileSync(notes, 'utf8');
+      if (Buffer.byteLength(markdown) > 32_768 || !releaseNotes(markdown))
+        throw new Error(`Release notes for ${version} must contain readable text and fit within 32 KiB.`);
       execFileSync(process.execPath, ['scripts/build-capture.mjs', arch], { stdio: 'inherit' });
       forgeConfig.packagerConfig!.extraResource = [
         resolve('out', 'native', arch, 'ZoomTimeCapture'),
         resolve('build/signing-policy.json'),
         resolve('build/ringtone.mp3'),
+        notes,
       ];
     },
   },
@@ -40,7 +48,7 @@ const config: ForgeConfig = {
     appCategoryType: 'public.app-category.social-networking',
     appCopyright: 'Private ZoomTime prototype',
     extendInfo: { LSMinimumSystemVersion: '14.0', ElectronSquirrelPreventDowngrades: true,
-      NSScreenCaptureUsageDescription: 'ZoomTime captures a display or selected windows only when you start a local screen-capture diagnostic. Protected video is not supported.',
+      NSScreenCaptureUsageDescription: 'ZoomTime captures the screen or window you choose to share in a call or use in a local diagnostic.',
       NSAudioCaptureUsageDescription: 'ZoomTime uses Mac playback as a reference for optional speaker echo reduction during a call or device check. Playback is not recorded or sent.',
       NSCameraUsageDescription: 'ZoomTime uses your camera when you start or accept a private call, or explicitly start a local camera and microphone check.',
       NSMicrophoneUsageDescription: 'ZoomTime uses your microphone when you start or accept a private call, or explicitly start a local camera and microphone check.' },

@@ -17,6 +17,12 @@
     <span id="status" class="connection-status" role="status">Pair your Macs</span>
     <span class="spacer"></span>
     <div class="titlebar-actions">
+      <button id="open-notifications" class="title-pill notification-button" type="button" aria-label="Update notifications" title="Update notifications" aria-haspopup="dialog">
+        <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4"/></svg>
+        <span id="notification-label" aria-hidden="true" hidden></span>
+        <span id="notification-dot" class="notification-dot" hidden></span>
+      </button>
+      <span id="notification-announcement" class="sr-only" role="status"></span>
       <button id="open-settings" class="title-pill" type="button" title="Settings (⌘,)">
         <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/></svg>
         <span>Settings</span>
@@ -34,6 +40,7 @@
               <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="currentColor"><circle cx="5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="19" cy="12" r="1.7"/></svg>
             </summary>
             <div>
+              <button id="share-screen" type="button" hidden>Share screen…</button>
               <label for="focus-person">Video view</label>
               <select id="focus-person" aria-label="Pin a participant or show everyone"><option value="">Show everyone</option></select>
               <label class="output-volume" for="output-volume">Call volume <output id="output-volume-value">100%</output></label>
@@ -55,6 +62,7 @@
             <span aria-hidden="true">You</span>
           </div>
           <span id="mini-status" role="status">Ready when you are</span>
+          <span id="screen-sharing-indicator" class="share-indicator" role="status" hidden>Sharing screen</span>
           <div class="mini-controls" role="group" aria-label="Call and window controls">
             <button id="mini-mute" type="button" title="Mute microphone" aria-label="Mute microphone" class="media-button" disabled></button>
             <button id="mini-camera" type="button" title="Turn camera off" aria-label="Turn camera off" class="media-button" disabled></button>
@@ -93,7 +101,10 @@
             <span class="card-meta">Up to 5</span>
           </div>
           <p class="card-sub">Select who to call or invite. Everyone joins explicitly.</p>
+          <label class="sr-only" for="contact-search">Search people</label>
+          <input id="contact-search" type="search" maxlength="40" placeholder="Search people" autocomplete="off" spellcheck="false" aria-controls="contacts" />
           <div id="contacts" role="group" aria-label="Named group members"></div>
+          <p id="contacts-empty" class="hint" role="status" hidden>No matching people.</p>
           <div id="member-management" class="member-management" hidden>
             <form id="member-form" class="inline-form">
               <label for="member-name" class="sr-only">New member’s name</label>
@@ -320,7 +331,7 @@
             <button id="screen-reset" type="button">Reset saved entry</button>
             <button id="screen-refresh" type="button">Refresh sources</button>
           </div>
-          <label class="setting-row" for="screen-quality"><span><strong>Screen quality</strong><small>Resolution for local screen capture.</small></span><select id="screen-quality"><option value="480p">480p · Data saver</option><option value="720p">720p · HD</option><option value="1080p">1080p · Full HD</option><option value="1440p">1440p · QHD</option></select></label>
+          <label class="setting-row" for="screen-quality"><span><strong>Screen quality</strong><small>Maximum resolution for your next share or local capture. Lower it for slower connections.</small></span><select id="screen-quality"><option value="480p">480p · Data saver</option><option value="720p">720p · HD</option><option value="1080p">1080p · Full HD</option><option value="1440p">1440p · QHD</option></select></label>
           <label class="setting-row" for="screen-kind"><span>Capture source</span><select id="screen-kind"><option value="display">Display</option><option value="window">Windows · up to four</option></select></label>
           <label for="screen-sources" class="setting-help">Select sources (Command-click for multiple windows)</label>
           <select id="screen-sources" aria-label="Screen capture sources"></select>
@@ -336,7 +347,7 @@
         <section class="settings-group" aria-labelledby="updates-title">
           <h3 id="updates-title">App updates</h3>
           <p id="update-version" class="setting-help"></p>
-          <p id="update-status" class="setting-help" role="status" aria-live="polite">Updates are checked only when you ask.</p>
+          <p id="update-status" class="setting-help" role="status" aria-live="polite">Checking for a release never downloads or installs it.</p>
           <progress id="update-progress" max="100" value="0" aria-label="Update download progress" hidden></progress>
           <div class="row">
             <button id="update-check" type="button">Check for updates</button>
@@ -351,6 +362,28 @@
 
     <p id="settings-error" class="notice" role="alert" hidden></p>
     <p class="setting-help settings-footnote">Press <kbd>⌘⇧M</kbd> for Mini window · <kbd>Esc</kbd> to restore or exit full screen.</p>
+  </dialog>
+  <dialog id="notifications" aria-labelledby="notifications-title">
+    <div class="dialog-head">
+      <h2 id="notifications-title">Update notifications</h2>
+      <button id="close-notifications" type="button">Done</button>
+    </div>
+    <p id="notification-available" role="status"></p>
+    <button id="notification-updates" type="button">Open update settings</button>
+    <section id="notification-notes" hidden>
+      <h3 id="notification-notes-title">What’s new</h3>
+      <p id="notification-notes-body"></p>
+    </section>
+  </dialog>
+  <dialog id="share-picker" aria-labelledby="share-picker-title">
+    <div class="dialog-head">
+      <h2 id="share-picker-title">Share your screen</h2>
+      <button id="cancel-share-picker" type="button">Cancel</button>
+    </div>
+    <label for="call-screen-source">Screen or window</label>
+    <select id="call-screen-source"></select>
+    <p id="share-picker-status" class="hint" role="status"></p>
+    <button id="confirm-share" class="primary" type="button" disabled>Share</button>
   </dialog>
 </body>
 </html>

@@ -14,6 +14,7 @@ export interface Preferences {
   theme: ThemePreference;
   ringtone: boolean;
   ringtoneName: string | null;
+  lastReadUpdate?: string;
 }
 function decodeRingtoneName(value: unknown): string | null {
   if (typeof value !== 'string') return null;
@@ -61,6 +62,10 @@ export function decodePreferences(value: unknown): Preferences {
     theme: p.theme === 'light' || p.theme === 'dark' ? p.theme : 'system',
     ringtone: typeof p.ringtone === 'boolean' ? p.ringtone : true,
     ringtoneName: decodeRingtoneName(p.ringtoneName),
+    ...(typeof p.lastReadUpdate === 'string' &&
+    /^\d{1,10}\.\d{1,10}\.\d{1,10}$/.test(p.lastReadUpdate)
+      ? { lastReadUpdate: p.lastReadUpdate }
+      : {}),
   };
 }
 export function videoConstraints(quality: VideoQuality): MediaTrackConstraints {

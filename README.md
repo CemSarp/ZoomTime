@@ -26,6 +26,7 @@ so your private group can watch together and still see each other.
 
 > **v0.8.0 prerelease:** private 2–5-person Mac calls with a pastel Light & Dark UI, custom app icon, incoming-call ringtone (with custom audio picker) and notch-style alert widget, local 90-day call history & activity insights, selectable `480p`–`1440p` local screen capture quality, a wider two-column Settings dialog, and fixed macOS full-screen always-on-top behavior. Apple Silicon / macOS 14+ required. [Release notes](docs/releases/v0.8.0.md).
 > **Updates:** signed incremental updates with automatic verified full fallback via **Settings → Check for updates → Update ZoomTime → Restart to update**. No background checks. [Update guide](docs/UPDATES.md).
+> **In development on `ui-updates`:** Share a display or window alongside your camera, search the scrollable People list, and check the titlebar bell for new releases and what changed in the installed version. [Screen sharing](docs/SCREEN_CAPTURE.md) · [Update notifications](docs/UPDATES.md).
 > **Physical acceptance remains pending:** real multi-Mac/network calls, acoustics, permission continuity, Safari/full-screen overlays, rapid Spaces/Dock behavior and long-session performance. Local automated checks do not establish these gates. [Acceptance matrix](docs/superpowers/plans/2026-10-17-group-calling-acceptance.md).
 
 ---
@@ -167,7 +168,7 @@ ZoomTime uses one private group of **up to five Macs**, with one **host** runnin
 
 Media uses a full mesh: each Mac captures once and sends directly to every other participant over encrypted WebRTC. Five participants mean four connections per Mac and ten links overall. Every pair needs a usable route; reaching only the host is insufficient. The host can **Leave call** and stop its camera/microphone while keeping ZoomTime open for the remaining guests. Quitting or sleeping the host ends the room. Pairing/quality/Mini controls remain available for two-person calls through the same engine.
 
-The following diagrams show the two-person case. Group media adds direct guest-to-guest links. Native screen capture remains local diagnostic output only; partner screen transmission is not implemented.
+The following diagrams show the two-person case. Group media adds direct guest-to-guest links. On `ui-updates`, **••• → Share screen…** starts a separate WebRTC screen feed alongside the camera. Each viewer adds another outbound video copy, so this branch caps aggregate outbound video during the share and lets WebRTC reduce the rate when the link is congested. [Quality and upload budget](docs/SCREEN_CAPTURE.md).
 
 ```mermaid
 flowchart TB
@@ -334,7 +335,7 @@ flowchart LR
 
 ### 🙅 What ZoomTime intentionally doesn't do
 
-No chat · no partner screen transmission or movie streaming · no playback sync · no call recording · no analytics · no mobile app · no public servers · no automatic background updates. Local screen diagnostics are an explicit opt-in development feature.
+No chat · no playback sync · no call recording · no analytics · no mobile app · no public servers · no unattended downloads or installs. For movie night, each Mac plays its own copy. Local screen diagnostics are an explicit opt-in development feature.
 
 ---
 

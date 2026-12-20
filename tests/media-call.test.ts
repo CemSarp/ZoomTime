@@ -1,3 +1,4 @@
+import { CALL_PROTOCOL_VERSION } from '../src/protocol.ts';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { MediaCall } from '../src/media-call.ts';
@@ -17,7 +18,7 @@ async function setup(context:Parameters<typeof mediaEnvironment>[0],count=5){
     {local:env.local as unknown as HTMLVideoElement,remote:memberId=>{if(!env.remotes.has(memberId))env.remotes.set(memberId,new FakeVideo());return env.remotes.get(memberId)! as unknown as HTMLVideoElement;},removeRemote:memberId=>{env.remotes.delete(memberId);},changed:()=>{}});
   context.after(()=>media.stop());const initial=snapshot(count,id(101));initial.call=null;initial.busy=false;media.handleState(initial);
   await media.start({action:'call',targetIds:initial.members.slice(1).map(m=>m.id)});
-  const request=signals.find(m=>m.type==='request');assert.ok(request?.type==='request'&&request.v===2,'One v2 request must carry explicit recipients');
+  const request=signals.find(m=>m.type==='request');assert.ok(request?.type==='request'&&request.v===CALL_PROTOCOL_VERSION,'One current request must carry explicit recipients');
   const state=snapshot(count,request.operationId);media.handleState(state);await drain();return{...env,media,signals,state,released:()=>released};
 }
 test('live speaker reduction replaces only the microphone across four unchanged peers and preserves mute',async context=>{
@@ -68,7 +69,7 @@ test('leaving during echo rollback immediately stops the rejected replacement mi
 test('five-person media shares one capture across four peers and camera/mute updates every sender',async context=>{
   const s=await setup(context);assert.equal(s.acquisitions(),1);assert.equal(FakePeer.instances.length,4);
   const microphone=s.captured.find(t=>t.kind==='audio')!,camera=s.captured.find(t=>t.kind==='video')!;
-  for(const peer of FakePeer.instances){assert.equal(peer.getSenders().length,2);assert.ok(peer.getSenders().some(sender=>sender.track===microphone));assert.ok(peer.getSenders().some(sender=>sender.track===camera));}
+  for(const peer of FakePeer.instances){assert.equal(peer.getSenders().length,3);assert.ok(peer.getSenders().some(sender=>sender.track===microphone));assert.ok(peer.getSenders().some(sender=>sender.track===camera));}
   s.media.toggleMute();assert.equal(microphone.enabled,false);await s.media.toggleCamera();assert.equal(camera.readyState,'ended');
   assert.ok(FakePeer.instances.every(peer=>peer.getSenders().some(sender=>sender.track===null)));
   await s.media.toggleCamera();assert.equal(s.acquisitions(),2);assert.equal(s.media.state.cameraOn,true);assert.equal(microphone.enabled,false);
@@ -95,9 +96,9 @@ test('cancelled pending capture stops late tracks without signaling or creating 
 });
 test('early/stale ICE and pair generations stay isolated, and closing a pair never stops capture',async context=>{
   const s=await setup(context,3);const pair=s.state.call!.pairs.find(p=>p.b===id(2))!;
-  await s.media.handleSignal({v:2,type:'ice',callId:s.state.call!.id,pairId:pair.id,generation:999,candidate:null,fromId:id(2)} as ServerMessage);
-  await s.media.handleSignal({v:2,type:'ice',callId:s.state.call!.id,pairId:pair.id,generation:1,candidate:null,fromId:id(2)});
-  await s.media.handleSignal({v:2,type:'description',callId:s.state.call!.id,pairId:pair.id,generation:1,description:{type:'answer',sdp:'v=0'},fromId:id(2)});
+  await s.media.handleSignal({v:CALL_PROTOCOL_VERSION,type:'ice',callId:s.state.call!.id,pairId:pair.id,generation:999,candidate:null,fromId:id(2)} as ServerMessage);
+  await s.media.handleSignal({v:CALL_PROTOCOL_VERSION,type:'ice',callId:s.state.call!.id,pairId:pair.id,generation:1,candidate:null,fromId:id(2)});
+  await s.media.handleSignal({v:CALL_PROTOCOL_VERSION,type:'description',callId:s.state.call!.id,pairId:pair.id,generation:1,description:{type:'answer',sdp:'v=0'},fromId:id(2)});
   const next=structuredClone(s.state);next.call!.pairs.find(p=>p.id===pair.id)!.generation=2;next.call!.pairs.find(p=>p.id===pair.id)!.phase='reconnecting';s.media.handleState(next);await drain();
   assert.equal(FakePeer.instances.length,2);assert.equal(s.acquisitions(),1);assert.ok(s.signals.some(m=>m.type==='description'&&m.pairId===pair.id&&m.generation===2));
   assert.ok(s.captured.every(t=>t.readyState==='live'));
@@ -108,7 +109,7 @@ test('frozen media requests one bounded ICE restart even while the connection st
   context.mock.timers.tick(500);await drain();context.mock.timers.tick(5000);await drain();assert.equal(s.media.state.peers[id(2)].stale,true);
   context.mock.timers.tick(5000);await drain();assert.equal(s.signals.filter(m=>m.type==='recover').length,1);
   const next=structuredClone(s.state);next.call!.pairs[0].generation=2;next.call!.pairs[0].phase='reconnecting';s.media.handleState(next);await drain();
-  await s.media.handleSignal({v:2,type:'description',callId:next.call!.id,pairId:next.call!.pairs[0].id,generation:2,fromId:id(2),description:{type:'answer',sdp:'v=0'}});
+  await s.media.handleSignal({v:CALL_PROTOCOL_VERSION,type:'description',callId:next.call!.id,pairId:next.call!.pairs[0].id,generation:2,fromId:id(2),description:{type:'answer',sdp:'v=0'}});
   context.mock.timers.tick(25000);await drain();assert.equal(s.signals.filter(m=>m.type==='recover').length,1);assert.equal(s.signals.filter(m=>m.type==='failed').length,1);
   assert.equal(peer.connectionState,'closed');assert.ok(s.captured.every(t=>t.readyState==='live'),'A failed peer never stops shared local capture');
 });
@@ -124,14 +125,14 @@ test('a participant joining during device replacement receives the new live shar
   sender.replaceTrack=async track=>{if(!delayed){delayed=true;await new Promise<void>(resolve=>{release=resolve;});}await replace(track);};
   const replacing=s.media.retryDevices();await drain();assert.ok(delayed);
   const next=snapshot(3,s.state.call!.members[0].operationId!);s.media.handleState(next);await drain();release();await replacing;await drain();
-  const newPeer=FakePeer.instances[1];assert.ok(newPeer.getSenders().every(sender=>sender.track?.readyState==='live'),'Newly joined peer must not retain the stopped old stream');
+  const newPeer=FakePeer.instances[1];assert.ok(newPeer.getSenders().slice(0,2).every(sender=>sender.track?.readyState==='live'),'Newly joined peer must not retain the stopped old stream');
   assert.equal(newPeer.getSenders().find(sender=>sender.track?.kind==='audio')?.track,s.captured.filter(t=>t.kind==='audio'&&t.readyState==='live')[0]);
 });
 test('stale early ICE cannot consume the new generation queue',async context=>{
   const s=await setup(context,2),pair=s.state.call!.pairs[0];
-  for(let i=0;i<100;i++)await s.media.handleSignal({v:2,type:'ice',callId:s.state.call!.id,pairId:pair.id,generation:1,candidate:null,fromId:id(2)});
+  for(let i=0;i<100;i++)await s.media.handleSignal({v:CALL_PROTOCOL_VERSION,type:'ice',callId:s.state.call!.id,pairId:pair.id,generation:1,candidate:null,fromId:id(2)});
   const next=structuredClone(s.state);next.call!.pairs[0].generation=2;next.call!.pairs[0].phase='reconnecting';s.media.handleState(next);await drain();
-  await s.media.handleSignal({v:2,type:'ice',callId:s.state.call!.id,pairId:pair.id,generation:2,candidate:null,fromId:id(2)});
+  await s.media.handleSignal({v:CALL_PROTOCOL_VERSION,type:'ice',callId:s.state.call!.id,pairId:pair.id,generation:2,candidate:null,fromId:id(2)});
   assert.equal(s.signals.some(m=>m.type==='failed'),false);assert.notEqual(FakePeer.instances[0].connectionState,'closed');
 });
 test('device replacement queued behind negotiation survives a pair generation change',async context=>{
@@ -141,7 +142,7 @@ test('device replacement queued behind negotiation survives a pair generation ch
   const replacing=s.media.retryDevices();await drain();assert.ok(release);
   next.call!.pairs[0].generation=3;s.media.handleState(structuredClone(next));
   peer.createOffer=offer;release();await replacing;await drain();
-  assert.ok(peer.getSenders().every(sender=>sender.track?.readyState==='live'),'No sender may retain an ended capture after restart changes generation');
+  assert.ok(peer.getSenders().slice(0,2).every(sender=>sender.track?.readyState==='live'),'No sender may retain an ended capture after restart changes generation');
   assert.equal(peer.getSenders().find(sender=>sender.track?.kind==='audio')?.track,s.captured.find(t=>t.kind==='audio'&&t.readyState==='live'));
 });
 test('device recovery times out after sixty seconds and stops its late replacement capture',async context=>{
@@ -178,7 +179,7 @@ test('enabling remote camera after being off for over five seconds does not fals
 test('connected acknowledgement is sent once per generation while waiting on the remote peer', async context => {
   context.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'] });
   const s = await setup(context, 2), peer = FakePeer.instances[0], pair = s.state.call!.pairs[0];
-  await s.media.handleSignal({ v: 2, type: 'description', callId: s.state.call!.id, pairId: pair.id, generation: 1, fromId: id(2), description: { type: 'answer', sdp: 'v=0' } });
+  await s.media.handleSignal({ v: CALL_PROTOCOL_VERSION, type: 'description', callId: s.state.call!.id, pairId: pair.id, generation: 1, fromId: id(2), description: { type: 'answer', sdp: 'v=0' } });
   peer.connectionState = 'connected'; peer.onconnectionstatechange!();
   for (let i = 0; i < 6; i++) { context.mock.timers.tick(500); await drain(); }
   assert.equal(s.signals.filter(m => m.type === 'connected').length, 1);

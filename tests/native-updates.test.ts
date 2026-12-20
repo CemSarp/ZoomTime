@@ -36,3 +36,25 @@ test('disposing while preparation is pending closes it without starting native d
  await updates.check();const pending=updates.download();await updates.dispose();finish({feedUrl:'http://127.0.0.1/test',close:async()=>{closed++;},verifyRestart:async()=>{},recoveryPath:async()=>'/backup'});await pending;
  assert.equal(driver.checks,0);assert.equal(closed,1);
 });
+
+test('foreground discovery is throttled, surfaces installed notes and never stages a release', async () => {
+  const { NativeUpdates } = await import('../src/native-updates.ts');
+  const driver = new Driver();
+  let loads = 0;
+  const updates = new NativeUpdates('0.5.0', 'arm64', driver,
+    async () => { throw Error('Discovery must not stage an update'); }, () => {}, async () => {
+      loads++;
+      return [...metadata, { draft: false, tag_name: 'v0.5.0',
+        body: "# Title\n\n## What's new\n\n- **First change**\n\n## Install\nInstaller instructions" }];
+    });
+  await updates.checkOnFocus();
+  await updates.checkOnFocus();
+  assert.equal(loads, 1);
+  assert.equal(updates.state.status, 'available');
+  assert.equal(updates.state.installedNotes, '• First change');
+  assert.equal(driver.checks, 0);
+  assert.equal(driver.restarts, 0);
+  await updates.check();
+  assert.equal(loads, 2, 'Explicit check remains available');
+  await updates.dispose();
+});

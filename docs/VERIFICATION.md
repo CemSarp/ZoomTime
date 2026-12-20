@@ -1,5 +1,25 @@
 # Verification evidence
 
+## v0.9.0 candidate — 2026-12-20
+
+170 unit tests, typecheck, lint and diff checks passed. In the generated five-person share, four viewers decoded separate camera and screen tracks with per-viewer sender ceilings of 600 kb/s for a 720p camera and 2,400 kb/s for the screen, for a combined 12 Mb/s.
+
+The signed arm64 package passed 28 isolated smoke checks at both Mini sizes. A profile that had acknowledged older notes showed the bundled v0.9.0 notes, and closing the panel persisted acknowledgement for v0.9.0. The complete signed app and helper also verified after byte-for-byte reconstruction from the published v0.8.0 bundle using a 54,934-byte rehearsal delta. This does not establish a GitHub-delivered restart, Screen Recording permission on the second Mac, or real two-network and long-session behavior.
+
+## Local `ui-updates` installation
+
+`npm run package` rebuilt the current arm64 source and verified the pinned app and helper signatures. `npm run test:packaged -- --ui-only` passed 28 checks at each Mini size in isolated profiles. The replacement under `/Applications` matched the verified build. The encrypted pairing and settings files were byte-for-byte unchanged across the replacement, and the pairing and saved preferences matched again after normal launch. The verified rollback archive is recorded in [the handoff](../HANDOFF.md). Physical screen sharing on two Macs remains pending.
+
+## Screen sharing, People search and update notifications — 2026-12-19
+
+- `npm test` passed 170 tests. Typecheck, lint, script syntax and `git diff --check` passed.
+- `npm run test:ui` passed 10 renderer groups, including the bounded five-person list, selection across filters, update availability and plain-text notes, and share source choice, start and stop with a generated display track.
+- `npm run test:media` passed the real loopback WebRTC mesh suite for two to five generated participants. The host began sharing with one viewer, then grew the call to four viewers. All four remote renderers decoded separate camera and screen tracks. The observed four-viewer sender limits were 500 kb/s camera and 1,500 kb/s screen per peer. Ending the source released the screen track and restored camera parameters. The continuous frozen-camera case requested one bounded ICE restart.
+- An isolated Electron 44 session captured a generated app window using the secure custom origin and one explicit video-only selection. It denied requests before the selection and after it was consumed. This exposed Electron’s empty `mediaTypes` permission request for `getDisplayMedia`, now handled only for an armed display selection.
+- The arm64 package built and verified against the pinned signing policy. The UI-only packaged smoke passed 28 checks at both Mini sizes, read the bundled installed-version notes, persisted their acknowledgement, rejected unpaired display capture, and saw the published version as current. The production host-port/safeStorage group remains outside this isolated run.
+
+Actual macOS Screen Recording consent on each physical Mac, real remote display/window captures over different networks, acoustic behavior, native Spaces reliability and long-session bandwidth/thermals remain pending. The signed package was a local test build and the branch has no release tag. Disposable `out/` and `.webpack/` were removed after verification.
+
 ## v0.5.0 published —2026-10-21
 
 Published [v0.5.0 prerelease](https://github.com/CemSarp/ZoomTime/releases/tag/v0.5.0) from clean source commit `b7a82b49ee057c24adfe081569cac53dedd68448`, annotated tag `v0.5.0`. The source branch and GitHub default `main` were fast-forwarded; README, installation/update/technical guides, release notes and repository description now describe the current app. This evidence-only follow-up does not alter the signed application source.

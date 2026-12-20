@@ -1,3 +1,4 @@
+import { CALL_PROTOCOL_VERSION } from './protocol.ts';
 import {
   appliedAudioProcessing,
   microphoneConstraints,
@@ -5,7 +6,12 @@ import {
   speakerEchoStatus,
   type SpeakerEchoStatus,
 } from './audio-processing.ts';
-import { videoConstraints, type VideoQuality } from './preferences.ts';
+import {
+  videoConstraints,
+  type ScreenQuality,
+  type VideoQuality,
+} from './preferences.ts';
+import { shareBitrates } from './screen-share-quality.ts';
 import type {
   CallingState,
   CaptureAction,
@@ -18,6 +24,9 @@ export interface MediaState {
   speakerEcho: SpeakerEchoStatus;
   muted: boolean;
   cameraOn: boolean;
+  sharing?: boolean;
+  choosingScreen?: boolean;
+  screenError?: string;
   error: string | null;
   audioOnlyOffered: boolean;
   connection: string;
@@ -33,6 +42,7 @@ export interface MediaBridge {
 export interface MediaView {
   local: HTMLVideoElement;
   remote(id: string): HTMLVideoElement;
+  remoteScreen?(id: string): HTMLVideoElement;
   removeRemote(id: string): void;
   changed(state: MediaState): void;
 }
@@ -58,6 +68,9 @@ export class MediaCall {
   private wantedCamera = false;
   private speakerEchoReduction = false;
   private quality: VideoQuality = '720p';
+  private screen: { track: MediaStreamTrack; quality: ScreenQuality } | null =
+    null;
+  private screenRequest = 0;
   private qualityBusy = false;
   private epoch = 0;
   private operationId: string | null = null;
@@ -217,6 +230,8 @@ export class MediaCall {
         (sum, p) => sum + Number(p.stats.receiveKbps ?? 0),
         0,
       ),
+      screenWidth: this.screen?.track.getSettings().width ?? 0,
+      screenHeight: this.screen?.track.getSettings().height ?? 0,
     };
     this.view.changed(this.state);
   }
@@ -229,13 +244,14 @@ export class MediaCall {
     if (call && this.stream && own?.status === 'joined')
       void this.bridge
         .sendSignal({
-          v: 2,
+          v: CALL_PROTOCOL_VERSION,
           type: 'media',
           callId: call.id,
           audio:
             !this.value.muted &&
             this.stream.getAudioTracks().some((t) => t.readyState === 'live'),
           video: this.value.cameraOn,
+          ...(this.value.sharing ? { screen: true } : {}),
         })
         .catch(() => {});
   }
@@ -256,7 +272,11 @@ export class MediaCall {
     const audio =
       !this.value.muted &&
       this.stream.getAudioTracks().some((t) => t.readyState === 'live');
-    if (own.media.audio !== audio || own.media.video !== this.value.cameraOn)
+    if (
+      own.media.audio !== audio ||
+      own.media.video !== this.value.cameraOn ||
+      !!own.media.screen !== !!this.value.sharing
+    )
       this.mediaStatus();
     const active = call.pairs.filter(
       (p) => p.a === state.selfId || p.b === state.selfId,
@@ -277,6 +297,8 @@ export class MediaCall {
           snapshot,
           stream: this.stream,
           remote: this.view.remote(remoteId),
+          remoteScreen:
+            this.view.remoteScreen && (() => this.view.remoteScreen!(remoteId)),
           send: (m) => this.bridge.sendSignal(m),
           changed: () => this.changed(),
         });
@@ -284,6 +306,7 @@ export class MediaCall {
       }
       peer.apply(snapshot, call.members.find((m) => m.id === remoteId)!.media);
     }
+    this.syncScreen();
     if (!active.length) this.value.connection = 'ringing';
     this.syncStatsTimer();
     this.changed();
@@ -338,6 +361,7 @@ export class MediaCall {
       await track.applyConstraints(videoConstraints(quality));
       if (this.valid(epoch)) {
         this.quality = quality;
+        this.syncScreen();
         this.changed();
       }
     } catch {
@@ -403,7 +427,7 @@ export class MediaCall {
       }, 30_000);
       if (request.action === 'accept')
         await this.bridge.sendSignal({
-          v: 2,
+          v: CALL_PROTOCOL_VERSION,
           type: 'accept',
           callId: request.callId,
           invitationId: request.invitationId,
@@ -411,7 +435,7 @@ export class MediaCall {
         });
       else
         await this.bridge.sendSignal({
-          v: 2,
+          v: CALL_PROTOCOL_VERSION,
           type: 'request',
           operationId,
           targetIds: request.targetIds,
@@ -490,6 +514,97 @@ export class MediaCall {
       [...this.peers.values()].map((peer) => peer.replaceTracks(stream)),
     );
   }
+  private syncScreen(): void {
+    const peers = [...this.peers.values()].filter(
+      (peer) => peer.state.connection !== 'failed',
+    );
+    const sharing = this.screen && {
+      track: this.screen.track,
+      ...shareBitrates(
+        this.screen.quality,
+        this.value.cameraOn ? this.quality : null,
+        peers.length,
+      ),
+    };
+    for (const peer of peers)
+      void peer.setScreen(sharing).catch(() => {
+        if (this.screen?.track === sharing?.track && sharing) {
+          this.stopScreenShare(
+            'Screen sharing could not start on every connection. Try a lower screen quality.',
+          );
+        }
+      });
+  }
+  async startScreenShare(
+    quality: ScreenQuality,
+    capture: (callId: string) => Promise<MediaStream>,
+  ): Promise<void> {
+    const call = this.latest?.call;
+    if (
+      this.screen ||
+      this.value.choosingScreen ||
+      !this.stream ||
+      !call ||
+      !call.members.some(
+        (member) =>
+          member.id === this.latest?.selfId && member.status === 'joined',
+      ) ||
+      ![...this.peers.values()].some(
+        (peer) => peer.state.connection === 'connected',
+      )
+    )
+      throw new Error(
+        'Connect to someone in the call before sharing your screen.',
+      );
+    const request = ++this.screenRequest;
+    this.value.choosingScreen = true;
+    this.value.screenError = undefined;
+    this.changed();
+    let acquired: MediaStream | undefined;
+    try {
+      acquired = await capture(call.id);
+      if (request !== this.screenRequest) return;
+      const track = acquired.getVideoTracks()[0];
+      if (
+        !track ||
+        track.readyState !== 'live' ||
+        acquired.getTracks().length !== 1
+      )
+        throw new Error('No screen video was available.');
+      track.contentHint = 'detail';
+      track.addEventListener(
+        'ended',
+        () => {
+          if (this.screen?.track === track) this.stopScreenShare();
+        },
+        { once: true },
+      );
+      this.screen = { track, quality };
+      acquired = undefined;
+      this.value.sharing = true;
+      this.syncScreen();
+      this.mediaStatus();
+    } catch (error) {
+      if (request === this.screenRequest) throw error;
+    } finally {
+      acquired?.getTracks().forEach((track) => track.stop());
+      if (request === this.screenRequest) {
+        this.value.choosingScreen = false;
+        this.changed();
+      }
+    }
+  }
+  stopScreenShare(message?: string): void {
+    this.screenRequest++;
+    this.screen?.track.stop();
+    this.screen = null;
+    this.value.choosingScreen = false;
+    this.value.sharing = false;
+    this.value.screenError = message;
+    this.syncScreen();
+    this.mediaStatus();
+    this.changed();
+  }
   async toggleCamera(): Promise<void> {
     if (!this.stream || this.value.capturing) return;
     const epoch = this.epoch,
@@ -506,6 +621,7 @@ export class MediaCall {
       await this.replaceAll(this.stream);
       if (this.valid(epoch)) {
         this.value.capturing = false;
+        this.syncScreen();
         this.mediaStatus();
         this.changed();
       }
@@ -529,6 +645,7 @@ export class MediaCall {
       await this.replaceAll(this.stream);
       if (!this.valid(epoch)) return;
       this.value.cameraOn = true;
+      this.syncScreen();
       this.wantedCamera = true;
       this.value.error = null;
       acquired = null;
@@ -610,7 +727,7 @@ export class MediaCall {
     if (call && own?.status === 'invited' && own.invitationId)
       void this.bridge
         .sendSignal({
-          v: 2,
+          v: CALL_PROTOCOL_VERSION,
           type: 'reject',
           callId: call.id,
           invitationId: own.invitationId,
@@ -619,7 +736,7 @@ export class MediaCall {
     else if (call && own?.status === 'joined')
       void this.bridge
         .sendSignal({
-          v: 2,
+          v: CALL_PROTOCOL_VERSION,
           type:
             call.pairs.length === 0 && call.callerId === own.id
               ? 'cancel'
@@ -631,6 +748,9 @@ export class MediaCall {
   }
   stop(reason = ''): void {
     this.epoch++;
+    this.screenRequest++;
+    this.screen?.track.stop();
+    this.screen = null;
     clearTimeout(this.captureTimer);
     clearTimeout(this.requestTimer);
     clearInterval(this.statsTimer);

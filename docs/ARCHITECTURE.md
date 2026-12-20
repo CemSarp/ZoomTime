@@ -1,5 +1,13 @@
 # ZoomTime project contract
 
+## Screen sharing, People search and update notifications — 2026-12-19
+
+Each pair negotiates one microphone, one camera and one screen transceiver from the start. Sharing uses a single Electron display track fanned out to the peer mesh. Replacing that track starts or stops sharing without changing the connected pairs or camera track. The host still coordinates signaling. The separate screen transceiver and shared-screen status require call protocol v3 on every Mac. Existing v2 pairing data and invitations remain valid.
+
+The primary renderer lists displays and windows through main-owned IPC only after an explicit action in a joined call. Main approves the selected source once, for the same call and trusted frame, for an active video-only user gesture. Electron passes that track directly to WebRTC. Local Swift diagnostics remain separate and require explicit Start. This path avoids re-encoding a helper stream in the renderer and uses the standard macOS permission and privacy indicators. [Screen capture and bandwidth](SCREEN_CAPTURE.md).
+
+The People list scrolls inside the call layout, and search preserves selected recipients. The packaged app checks GitHub release metadata at launch and on subsequent focus at least 12 hours after its last check. The titlebar bell shows availability and notes for the installed version. The existing signed-update flow owns download, staging, restart and backup verification.
+
 ## v0.5.0 publication revision —2026-10-21
 
 The user explicitly requested pushing the completed changes and publishing v0.5.0 as a GitHub prerelease, updating the default-branch README, installation/update guidance and release notes. This supersedes earlier iteration-specific no-publication statements. Use a clean source commit, annotated tag and freshly signed arm64 artifacts; retain historical bundles and profiles. The first persistent-identity migration has a full ZIP and signed native feed, with no delta from older ad-hoc builds. Later compatible signed releases can use verified deltas and full fallback.
