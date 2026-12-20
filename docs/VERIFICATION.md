@@ -1,5 +1,11 @@
 # Verification evidence
 
+## Published v0.9.0 testing prerelease — 2026-12-20
+
+Clean source `c59f9041b046725ba6e343dbb3878f38a207c214` built and passed 170 unit tests, typecheck, lint and the generated same-Mac media mesh suite. Native full-screen entry timed out during the packaged smoke run and the sequential retry. The remaining 27 UI-only packaged checks passed at each Mini size, including installed-version release notes and the capture guards.
+
+All seven published asset digests and sizes matched. The 54,970-byte delta from the published v0.8.0 base reconstructed the signed bundle byte for byte. After the public GitHub release list updated, anonymous discovery verified the signed feed and selected v0.9.0 for v0.8.0 clients. The public download and automated tests support testing distribution. Real Screen Recording grants, calls on separate networks, acoustic quality and long-session performance still need physical tests.
+
 ## v0.9.0 candidate — 2026-12-20
 
 170 unit tests, typecheck, lint and diff checks passed. In the generated five-person share, four viewers decoded separate camera and screen tracks with per-viewer sender ceilings of 600 kb/s for a 720p camera and 2,400 kb/s for the screen, for a combined 12 Mb/s.

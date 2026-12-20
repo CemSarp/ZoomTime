@@ -1,5 +1,11 @@
 # ZoomTime handoff
 
+## v0.9.0 testing prerelease published — 2026-12-20
+
+Published [v0.9.0](https://github.com/CemSarp/ZoomTime/releases/tag/v0.9.0) for friend testing with explicit user authorization while physical acceptance remains pending. The annotated tag points to clean source `c59f9041b046725ba6e343dbb3878f38a207c214`. GitHub’s sizes and SHA-256 digests matched all seven assets. The signed 54,970-byte delta reconstructed the exact v0.9.0 bundle from the published v0.8.0 ZIP. Anonymous GitHub discovery and the pinned native feed offered the update to v0.8.0 and found no newer build for v0.9.0.
+
+The exact release source passed 170 unit tests, typecheck, lint and the generated two-to-five-person mesh test. Native full-screen entry timed out twice on this Mac, including in a sequential run. The other 27 packaged checks at each Mini size passed when run separately. The timeout is disclosed in the public release notes. Second-Mac, actual network, Screen Recording consent and long-session evidence remain pending.
+
 ## v0.9.0 release candidate — 2026-12-20
 
 The `ui-updates` candidate raises the combined screen and camera video ceiling to 12 Mb/s per sharing Mac. Lower quality settings still have lower limits. Packaging now requires readable release notes for the exact version so the bell can show them after installation, including offline. The published v0.8.0 app still uses the manual release check for its first upgrade. See [update behavior](docs/UPDATES.md) and [v0.9.0 release notes](docs/releases/v0.9.0.md).
