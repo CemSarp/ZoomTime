@@ -7,9 +7,9 @@
 A tiny, private video-call window that floats over your full-screen movie,<br>
 so your private group can watch together and still see each other.
 
-[![Release](https://img.shields.io/badge/release-v0.9.0_prerelease-ff6b6b?style=for-the-badge&logo=github)](https://github.com/CemSarp/ZoomTime/releases/tag/v0.9.0)
+[![Release](https://img.shields.io/badge/release-v0.9.1_prerelease-ff6b6b?style=for-the-badge&logo=github)](https://github.com/CemSarp/ZoomTime/releases/tag/v0.9.1)
 [![macOS](https://img.shields.io/badge/macOS-14%2B-000000?style=for-the-badge&logo=apple&logoColor=white)](#-get-it)
-[![Apple Silicon](https://img.shields.io/badge/Apple_Silicon-arm64-a259ff?style=for-the-badge)](https://github.com/CemSarp/ZoomTime/releases/download/v0.9.0/ZoomTime-darwin-arm64-0.9.0.zip)
+[![Apple Silicon](https://img.shields.io/badge/Apple_Silicon-arm64-a259ff?style=for-the-badge)](https://github.com/CemSarp/ZoomTime/releases/download/v0.9.1/ZoomTime-darwin-arm64-0.9.1.zip)
 
 
 [![Electron](https://img.shields.io/badge/Electron-44-47848F?style=flat-square&logo=electron&logoColor=white)](https://www.electronjs.org/)
@@ -24,7 +24,7 @@ so your private group can watch together and still see each other.
 
 </div>
 
-> **v0.9.0 testing prerelease:** Share a display or window alongside your camera, search the scrollable People list, and check the bell beside Settings for updates and release notes. Apple Silicon and macOS 14 or later are required. [Release notes](docs/releases/v0.9.0.md).
+> **v0.9.1 testing prerelease:** Fixes the updater’s full-download fallback and adds local error diagnostics. Includes in-call screen sharing, searchable People and release notifications. Apple Silicon and macOS 14 or later are required. [Release notes](docs/releases/v0.9.1.md).
 > **Updates:** Signed incremental downloads with a verified full fallback. v0.8.0 users can find the first update in Settings. v0.9.0 checks when opened and periodically on focus. Download and restart require your action. [Update guide](docs/UPDATES.md).
 > **Physical acceptance remains pending:** real multi-Mac/network calls, acoustics, permission continuity, Safari/full-screen overlays, rapid Spaces/Dock behavior and long-session performance. Local automated checks do not establish these gates. [Acceptance matrix](docs/superpowers/plans/2026-10-17-group-calling-acceptance.md).
 
@@ -274,10 +274,10 @@ flowchart LR
 
 | Your Mac (Apple menu → About This Mac) | Download |
 | --- | --- |
-| 🍏 Apple chip (M1, M2, M3, M4, M5…) | **[ZoomTime for Apple Silicon (arm64)](https://github.com/CemSarp/ZoomTime/releases/download/v0.9.0/ZoomTime-darwin-arm64-0.9.0.zip)** |
+| 🍏 Apple chip (M1, M2, M3, M4, M5…) | **[ZoomTime for Apple Silicon (arm64)](https://github.com/CemSarp/ZoomTime/releases/download/v0.9.1/ZoomTime-darwin-arm64-0.9.1.zip)** |
 | Intel processor / Rosetta | **Deprecated.** No future builds or updates; old releases remain in GitHub history. |
 
-Requires **Apple Silicon (arm64), macOS 14 or later**. You don't need Node, Xcode or any developer tools. [All release files and checksums →](https://github.com/CemSarp/ZoomTime/releases/tag/v0.9.0)
+Requires **Apple Silicon (arm64), macOS 14 or later**. You don't need Node, Xcode or any developer tools. [All release files and checksums →](https://github.com/CemSarp/ZoomTime/releases/tag/v0.9.1)
 
 > [!NOTE]
 > This is a free, private build. It isn't notarized by Apple, so macOS may ask you to approve it once. Use [Apple's per-app "Open Anyway" steps](https://support.apple.com/en-gb/102445) for the build you downloaded. Never turn Gatekeeper off.
@@ -290,7 +290,7 @@ For in-app installation, keep **ZoomTime.app** or **ZoomTime Experimental.app** 
 
 ```mermaid
 flowchart LR
-    S1["1️⃣ Install 0.9.0 on every participating Mac"] --> S2["2️⃣ Join the same Tailscale network, each with your own account"]
+    S1["1️⃣ Install 0.9.1 on every participating Mac"] --> S2["2️⃣ Join the same Tailscale network, each with your own account"]
     S2 --> S3["3️⃣ Host Mac: Host on this Mac, add named members and copy each invitation"]
     S3 --> S4["4️⃣ Each guest: Paste my invitation"]
     S4 --> R(["✅ Ready to call!"])
@@ -330,7 +330,7 @@ flowchart LR
 ## 🗺️ Current status
 
 > [!IMPORTANT]
-> **v0.9.0 is a prerelease.** Local automated checks do not establish physical acceptance. Real-world checks still pending: installing/updating on a partner's Mac, calling between two different home networks, quiet-room acoustic testing, confirming Screen Recording grant recovery after TCC reset on a user-launched signed copy, Safari overlay / rapid Spaces reliability, and a three-hour movie session. ZoomTime configures no STUN/TURN; Tailscale may use its encrypted DERP relay, and some network combinations may still not connect. See [release acceptance](docs/ACCEPTANCE.md).
+> **v0.9.1 is a prerelease.** Local automated checks do not establish physical acceptance. Real-world checks still pending: installing/updating on a partner's Mac, calling between two different home networks, quiet-room acoustic testing, confirming Screen Recording grant recovery after TCC reset on a user-launched signed copy, Safari overlay / rapid Spaces reliability, and a three-hour movie session. ZoomTime configures no STUN/TURN; Tailscale may use its encrypted DERP relay, and some network combinations may still not connect. See [release acceptance](docs/ACCEPTANCE.md).
 
 ### 🙅 What ZoomTime intentionally doesn't do
 
@@ -348,7 +348,7 @@ No chat · no playback sync · no call recording · no analytics · no mobile ap
 | 🏛️ | [Architecture and reasons](docs/ARCHITECTURE.md) | Every design decision and why it was made |
 | ✅ | [Release acceptance](docs/ACCEPTANCE.md) | Real-world tests that must pass before a full release |
 | 🧪 | [Verification](docs/VERIFICATION.md) | Automated and packaged test evidence |
-| 📝 | [Release notes v0.9.0](docs/releases/v0.9.0.md) | What's in the current prerelease |
+| 📝 | [Release notes v0.9.1](docs/releases/v0.9.1.md) | What's in the current prerelease |
 | 🤝 | [Handoff](HANDOFF.md) | Current project status for maintainers |
 | 🤖 | [Agent handoff](docs/AGENT_HANDOFF.md) | Cross-agent orientation and open hostname and audio investigations |
 

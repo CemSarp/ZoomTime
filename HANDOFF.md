@@ -1,5 +1,13 @@
 # ZoomTime handoff
 
+## Fixed the v0.8.0 → v0.9.0 in-app update on this Mac
+
+The initial v0.8.0 test build differed from the published delta base. On fallback, the live CFNetwork log showed HTTP 500 from the local updater broker. The same release ZIP reproduced `Invalid package …/Contents/Resources/app.asar` in Electron because its patched write stream treats the incoming ASAR as a virtual archive. The previous isolated Squirrel test hosted the broker in Node, which does not have Electron’s ASAR filesystem hooks.
+
+Extraction uses Electron’s original filesystem write stream for physical ZIP entries. The corrected extractor unpacked the exact published v0.9.0 ZIP inside Electron and passed pinned app and helper verification. The native fixture suite now also exercises full ZIP extraction inside Electron. Native staging/install errors and full or delta transfer failures leave owner-only diagnostic JSON beside the recovery backup. URLs are redacted and the UI still shows a generic error message.
+
+After explicit approval, installed a temporary signed v0.8.0 diagnostic build at `/Applications/ZoomTime.app`. Settings reached Ready and **Restart to update** installed the published v0.9.0 and reopened the app. The bell showed **What’s new in ZoomTime 0.9.0**. The installed bundle matched the extracted release tree and both pinned signatures. The encrypted pairing was byte-for-byte unchanged, and all stored preferences matched the pre-update snapshot. Both the original verified rollback archive and the native updater’s verified backup were retained. All 171 unit tests, typecheck and lint passed. The extractor fix and diagnostics are part of the v0.9.1 release source. The published v0.9.0 bundle still has the full-download bug.
+
 ## v0.9.0 testing prerelease published — 2026-12-20
 
 Published [v0.9.0](https://github.com/CemSarp/ZoomTime/releases/tag/v0.9.0) for friend testing with explicit user authorization while physical acceptance remains pending. The annotated tag points to clean source `c59f9041b046725ba6e343dbb3878f38a207c214`. GitHub’s sizes and SHA-256 digests matched all seven assets. The signed 54,970-byte delta reconstructed the exact v0.9.0 bundle from the published v0.8.0 ZIP. Anonymous GitHub discovery and the pinned native feed offered the update to v0.8.0 and found no newer build for v0.9.0.

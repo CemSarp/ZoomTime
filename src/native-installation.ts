@@ -136,24 +136,68 @@ export async function prepareNativeSession(options: {
     selected,
     current,
   );
+  const recordError = async (file: string, phase: string, error: unknown) => {
+    const native =
+      error instanceof Error
+        ? (error as Error & { code?: unknown; domain?: unknown })
+        : undefined;
+    const redact = (value: unknown) =>
+      typeof value === 'string'
+        ? value
+            .replace(/\b(?:https?|wss?):\/\/[^\s"'<>]+/gi, '[URL redacted]')
+            .slice(0, 8192)
+        : undefined;
+    await writeFile(
+      join(directory, file),
+      JSON.stringify({
+        from: current,
+        to: selected.release.version,
+        at: new Date().toISOString(),
+        phase,
+        name: redact(native?.name),
+        message: redact(native?.message ?? error) ?? 'No updater error message',
+        domain: redact(native?.domain),
+        code:
+          typeof native?.code === 'number' ? native.code : redact(native?.code),
+      }),
+      { flag: 'wx', mode: 0o600 },
+    );
+  };
   const broker = await startNativeBroker(
     plan,
     root,
     progress,
     async (asset, cache, notify, signal) => {
-      const file = await saveUpdate(asset, cache, notify, signal);
-      if (asset.name.endsWith('.zip')) {
-        const incoming = await extractApplication(
-          file,
-          join(cache, 'verified-full'),
-        );
-        await validate(incoming, selected.release.version, policy);
+      const full = asset.name.endsWith('.zip');
+      let phase = 'download';
+      try {
+        const file = await saveUpdate(asset, cache, notify, signal);
+        if (full) {
+          phase = 'extract';
+          const incoming = await extractApplication(
+            file,
+            join(cache, 'verified-full'),
+          );
+          phase = 'validate';
+          await validate(incoming, selected.release.version, policy);
+        }
+        return file;
+      } catch (error) {
+        if (!signal?.aborted)
+          await recordError(
+            full ? 'full-error.json' : 'delta-error.json',
+            phase,
+            error,
+          ).catch(() => {});
+        throw error;
       }
-      return file;
     },
   );
   return {
     ...broker,
+    async recordNativeError(phase, error) {
+      await recordError('native-error.json', phase, error);
+    },
     async verifyRestart() {
       const info = await owned(target);
       if (info.dev !== original.dev || info.ino !== original.ino)

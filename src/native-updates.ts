@@ -15,6 +15,10 @@ export interface NativeSession {
   close(): Promise<void>;
   verifyRestart(): Promise<void>;
   recoveryPath(): Promise<string>;
+  recordNativeError?(
+    phase: 'downloading' | 'installing',
+    error: unknown,
+  ): Promise<void>;
 }
 export type NativePreparation = (
   release: NonNullable<ReturnType<typeof selectNativeRelease>>,
@@ -58,17 +62,24 @@ export class NativeUpdates {
       message:
         'ZoomTime checks for releases when you open it. Download and restart are up to you.',
     };
-    driver.on('error', () => {
-      if (
-        !this.disposed &&
-        ['downloading', 'installing'].includes(this.state.status)
-      )
+    driver.on('error', (error) => {
+      const phase = this.state.status;
+      if (!this.disposed && (phase === 'downloading' || phase === 'installing')) {
+        this.recordNativeError(phase, error);
         void this.fail();
+      }
     });
     driver.on('update-downloaded', () => {
       if (!this.disposed && this.state.status === 'downloading')
         void this.ready();
     });
+  }
+  private recordNativeError(
+    phase: 'downloading' | 'installing',
+    error: unknown,
+  ) {
+    // A diagnostic write failure must never hide the updater's failure state.
+    void this.session?.recordNativeError?.(phase, error).catch(() => {});
   }
   private publish(value: Omit<UpdateState, 'currentVersion'>) {
     this.state = {
@@ -185,8 +196,13 @@ export class NativeUpdates {
         return;
       }
       this.session = session;
-      this.driver.setFeedURL({ url: session.feedUrl, serverType: 'json' });
-      this.driver.checkForUpdates();
+      try {
+        this.driver.setFeedURL({ url: session.feedUrl, serverType: 'json' });
+        this.driver.checkForUpdates();
+      } catch (error) {
+        this.recordNativeError('downloading', error);
+        throw error;
+      }
     } catch {
       if (!this.disposed && epoch === this.epoch) await this.fail();
     }
@@ -228,7 +244,12 @@ export class NativeUpdates {
         version: this.selected!.release.version,
         message: 'Restarting to finish the verified update…',
       });
-      this.driver.quitAndInstall();
+      try {
+        this.driver.quitAndInstall();
+      } catch (error) {
+        this.recordNativeError('installing', error);
+        throw error;
+      }
     } catch {
       await this.fail();
     } finally {

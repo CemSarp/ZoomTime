@@ -47,3 +47,5 @@ The full agreed plan remains the authority. A user instruction can revise it; do
 - The release follow-up raises the outbound video ceiling during sharing to 12 Mb/s per Mac and requests verification of the update notifications across versions. Commit and push the verified candidate. Publish the release and merge into `main` once the applicable release gates are satisfied.
 
 - The user authorizes publishing v0.9.0 as a testing prerelease and merging it into `main` so friends can run the physical checks. Second-Mac, two-network and long-call verification remain pending and are disclosed on the release. This exception applies to v0.9.0 testing distribution.
+
+- The user authorizes committing and pushing the updater fix and private diagnostics, publishing signed arm64 v0.9.1 as a testing prerelease, and verifying the upgrade from the exact published v0.9.0 bundle with an isolated profile. Preserve pairing, preferences, historical artifacts and the primary installed app. Keep physical acceptance pending.

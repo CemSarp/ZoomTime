@@ -1,6 +1,6 @@
 # Update ZoomTime
 
-Release builds are produced on the publisher's Mac and published to GitHub. The testing prerelease is [v0.9.0](https://github.com/CemSarp/ZoomTime/releases/tag/v0.9.0). Native incremental updates support compatible signed releases starting with the [v0.5.0 signing migration](https://github.com/CemSarp/ZoomTime/releases/tag/v0.5.0).
+Release builds are produced on the publisher's Mac and published to GitHub. The testing prerelease is [v0.9.1](https://github.com/CemSarp/ZoomTime/releases/tag/v0.9.1). Native incremental updates support compatible signed releases starting with the [v0.5.0 signing migration](https://github.com/CemSarp/ZoomTime/releases/tag/v0.5.0).
 
 ## Update notifications
 
@@ -25,6 +25,10 @@ When a patch from your exact signed version exists, the app normally transfers o
 **No newer published build:** versions are numeric, no downgrades/equal-version replacement. Unpublished local changes cannot be fetched by other Macs.
 
 **Transfer, disk, permissions or signature error:** the app fails closed and preserves the current app/backup. Correct the problem and check again. Do not run incomplete downloads. A failed full verification cannot become a ready update. A native error may require restarting the unchanged app before another attempt. No administrator helper, custom trust exemption or certificate rotation is silently introduced.
+
+The v0.9.1 updater fixes full ZIP extraction. The signed delta from the published v0.9.0 build allows that build to upgrade in-app. A local or modified v0.9.0 build can require the verified ZIP replacement in the [installation guide](../INSTALL.md) because it still runs the older updater.
+
+Builds with updater diagnostics record native errors and failed transfer, extraction or validation steps in owner-only JSON files next to that attempt’s recovery backup. The files retain the error message and available native code or domain, with URLs removed. ZoomTime keeps these details local and out of the update dialog.
 
 ## Maintainer workflow
 
