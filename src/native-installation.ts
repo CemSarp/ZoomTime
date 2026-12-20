@@ -14,6 +14,7 @@ import { promisify } from 'node:util';
 import { join, dirname, basename } from 'node:path';
 import { validateApplication, extractApplication } from './update-installer.ts';
 import {
+  NET_HELPER_ID,
   verifyPinnedCode,
   verifyPinnedData,
   type SigningPolicy,
@@ -55,6 +56,13 @@ async function validate(path: string, version: string, policy: SigningPolicy) {
     policy,
     policy.helperId,
   );
+  const netHelper = join(path, 'Contents/Resources/ZoomTimeNet');
+  try {
+    await lstat(netHelper);
+  } catch {
+    return;
+  }
+  await verifyPinnedCode(netHelper, policy, NET_HELPER_ID);
 }
 async function cloneOrCopyBundle(
   target: string,

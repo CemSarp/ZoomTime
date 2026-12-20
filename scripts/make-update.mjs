@@ -3,7 +3,7 @@ import {readFileSync,writeFileSync,mkdirSync,mkdtempSync,statSync,lstatSync,read
 import {execFileSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {resolve,join,basename} from 'node:path';
-import {loadSigningPolicy,verifyPinnedCode,verifyPinnedData,signingRequirement} from '../src/release-signing.ts';
+import {loadSigningPolicy,NET_HELPER_ID,verifyPinnedCode,verifyPinnedData,signingRequirement} from '../src/release-signing.ts';
 import {releaseFeed} from '../src/update-release.ts';
 import {compareVersions} from '../src/updates.ts';
 const run=(file,args)=>execFileSync(file,args,{encoding:'utf8',maxBuffer:1024*1024,timeout:300000});
@@ -15,7 +15,7 @@ export function treeDigest(root){
 }
 export async function produceUpdate(app,output,previous){
  const policy=loadSigningPolicy('build/signing-policy.json'),version=bundleVersion(app);
- const validate=async path=>{await verifyPinnedCode(path,policy,policy.appId);await verifyPinnedCode(join(path,'Contents/Resources/ZoomTimeCapture'),policy,policy.helperId);};
+ const validate=async path=>{await verifyPinnedCode(path,policy,policy.appId);await verifyPinnedCode(join(path,'Contents/Resources/ZoomTimeCapture'),policy,policy.helperId);const net=join(path,'Contents/Resources/ZoomTimeNet');try{lstatSync(net);}catch{return;}await verifyPinnedCode(net,policy,NET_HELPER_ID);};
  await validate(app);mkdirSync(output,{recursive:true});
  // A fresh directory keeps the exact signed base and all failed reconstruction evidence.
  const directory=mkdtempSync(join(output,version+'-')),bundle=join(directory,'ZoomTime.app');run('/usr/bin/ditto',[app,bundle]);assert.equal(treeDigest(app),treeDigest(bundle));

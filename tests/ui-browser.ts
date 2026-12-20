@@ -1,5 +1,5 @@
 import { decodePreferences } from '../src/preferences.ts';
-import { emptyCallingState, type CallingEvent } from '../src/calling-state.ts';
+import { emptyCallingState, type CallingEvent, type NetworkBackendState } from '../src/calling-state.ts';
 import type { ZoomTimeBridge, WindowState } from '../src/bridge.ts';
 import type { UpdateState } from '../src/updates.ts';
 import type { ScreenCaptureState } from '../src/screen-capture.ts';
@@ -17,7 +17,8 @@ const pass = (name: string) => results.push(name);
 const self = '00000000-0000-4000-8000-000000000005';
 let calling = emptyCallingState();
 let state: WindowState = { mode: 'normal', bounds: { x: 0, y: 0, width: 900, height: 700 }, preferences: decodePreferences(null), preferencesError: false, fullScreen: false, minimized: false, alwaysOnTop: false };
-let callEvent: (event: CallingEvent) => void = () => {}, windowEvent: (state: WindowState) => void = () => {}, updateEvent: (state: UpdateState) => void = () => {}, captureEvent: (state: ScreenCaptureState) => void = () => {};
+let callEvent: (event: CallingEvent) => void = () => {}, windowEvent: (state: WindowState) => void = () => {}, updateEvent: (state: UpdateState) => void = () => {}, captureEvent: (state: ScreenCaptureState) => void = () => {}, networkEvent: (state: NetworkBackendState) => void = () => {};
+let networkBackend: NetworkBackendState = { mode: 'embedded', status: 'running', dnsName: 'zoomtime-test1234.tail.ts.net', certAvailable: true, hasAuthUrl: false, hostListening: true, message: 'Built-in Tailscale connected.' };
 let update: UpdateState = { currentVersion: '0.5.0', status: 'idle', message: 'Updates are checked only when you ask.' };
 let capture: ScreenCaptureState = { active: false, busy: false, canReveal: false, message: 'Screen capture is off.' };
 const emit = () => callEvent({ type: 'state', state: structuredClone(calling) });
@@ -57,6 +58,13 @@ const bridge: ZoomTimeBridge = {
   ],
   clearCallHistory: async () => { record('history-clear'); return []; },
   onCallHistory: () => () => {},
+  getNetworkBackendState: async () => networkBackend,
+  openNetworkLogin: async () => { record('network-login'); },
+  openTailscaleAdmin: async page => { record(`network-admin-${page}`); },
+  reconnectNetworkBackend: async () => { record('network-reconnect'); return networkBackend; },
+  logoutNetworkBackend: async () => { record('network-logout'); networkBackend = { ...networkBackend, status: 'needs-login', hasAuthUrl: true, dnsName: null, message: 'Signed out of built-in Tailscale.' }; networkEvent(networkBackend); return networkBackend; },
+  getIceConfig: async () => ({ mode: 'system' }),
+  onNetworkBackendState: fn => { networkEvent = fn; return () => {}; },
   discoverScreenSources: async request => { record(request ? 'screen-request' : 'screen-refresh'); return { displays: [{ id: 1, width: 1920, height: 1080 }], windows: [] }; },
   startScreenCapture: async () => { record('screen-start'); capture = { ...capture, active: true, canReveal: true, message: 'Synthetic diagnostic running' }; captureEvent(capture); },
   stopScreenCapture: async () => { record('screen-stop'); capture = { ...capture, active: false, message: 'Screen capture is off.' }; captureEvent(capture); }, revealScreenCapture: async () => { record('screen-reveal'); },
@@ -72,8 +80,12 @@ const frame = () => new Promise(resolve => requestAnimationFrame(() => requestAn
 async function run(): Promise<void> {
   await import('../src/renderer.ts'); await wait(() => document.body.dataset.mode === 'normal', 'Renderer initialized');
   assert($('mini-people').hidden, 'Unpaired People action hidden'); assert($('mini-mute').disabled && $('mini-camera').disabled, 'No capture controls before a call');
-  assert(document.querySelectorAll('button').length === 49, `Audit every static button (got ${document.querySelectorAll('button').length})`);
-  pass('49 static button handlers inventoried; unpaired disabled actions');
+  assert(document.querySelectorAll('button').length === 58, `Audit every static button (got ${document.querySelectorAll('button').length})`);
+  await frame();
+  await window.uiHarness.theme('light'); await frame(); await window.uiHarness.snapshot('onboarding-light');
+  await window.uiHarness.theme('dark'); await frame(); await window.uiHarness.snapshot('onboarding-dark');
+  await window.uiHarness.theme('light'); await frame();
+  pass('58 static button handlers inventoried; unpaired disabled actions');
   click('host'); await wait(() => !document.querySelector('#contacts button:disabled'), 'Host setup completes');
   assert($('retry').hidden, 'Online retry is redundant'); assert($('add-member').disabled, 'Capacity disables add');
   for (const button of document.querySelectorAll<HTMLButtonElement>('#contacts button')) assert(button.getAttribute('aria-label')?.includes(' · '), 'Member-specific action labels');

@@ -5,7 +5,7 @@ import type {
   ZoomTimeBridge,
 } from './bridge.ts';
 import type { UpdateState } from './updates.ts';
-import type { CallingEvent } from './calling-state.ts';
+import type { CallingEvent, NetworkBackendState } from './calling-state.ts';
 import type { ScreenCaptureState } from './screen-capture.ts';
 import type { CallHistoryEntry } from './call-history.ts';
 
@@ -102,6 +102,20 @@ const bridge: ZoomTimeBridge = {
     ) => callback(entries);
     ipcRenderer.on('history:update', handler);
     return () => ipcRenderer.removeListener('history:update', handler);
+  },
+  getNetworkBackendState: () => ipcRenderer.invoke('network:state'),
+  openNetworkLogin: () => ipcRenderer.invoke('network:open-login'),
+  openTailscaleAdmin: (page) => ipcRenderer.invoke('network:open-admin', page),
+  reconnectNetworkBackend: () => ipcRenderer.invoke('network:connect'),
+  logoutNetworkBackend: () => ipcRenderer.invoke('network:logout'),
+  getIceConfig: () => ipcRenderer.invoke('network:ice-config'),
+  onNetworkBackendState: (callback) => {
+    const handler = (
+      _event: Electron.IpcRendererEvent,
+      state: NetworkBackendState,
+    ) => callback(state);
+    ipcRenderer.on('network:state', handler);
+    return () => ipcRenderer.removeListener('network:state', handler);
   },
 };
 contextBridge.exposeInMainWorld('zoomtime', bridge);

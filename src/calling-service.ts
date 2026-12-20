@@ -23,7 +23,10 @@ import {
   type Pairing,
   type SecretCodec,
 } from './pairing.ts';
-import { SignalingClient } from './signaling-client.ts';
+import {
+  SignalingClient,
+  type TunnelSocketFactory,
+} from './signaling-client.ts';
 import { startSignaling } from './signaling.ts';
 import {
   emptyCallingState,
@@ -43,6 +46,7 @@ export class CallingService {
   private codec: SecretCodec;
   private publish: (event: CallingEvent) => void;
   private port: number;
+  private getTunnelFactory?: () => TunnelSocketFactory | undefined;
   private pairing: Pairing | null = null;
   private client: SignalingClient | null = null;
   private server: Awaited<ReturnType<typeof startSignaling>> | null = null;
@@ -62,11 +66,13 @@ export class CallingService {
     codec: SecretCodec,
     publish: (event: CallingEvent) => void,
     port = 47831,
+    getTunnelFactory?: () => TunnelSocketFactory | undefined,
   ) {
     this.file = file;
     this.codec = codec;
     this.publish = publish;
     this.port = port;
+    this.getTunnelFactory = getTunnelFactory;
   }
   get state(): CallingState {
     return structuredClone(this.value);
@@ -582,6 +588,7 @@ export class CallingService {
           );
         this.changed();
       },
+      p.role === 'guest' ? this.getTunnelFactory?.() : undefined,
     );
     this.syncReconnect();
     this.client.start();

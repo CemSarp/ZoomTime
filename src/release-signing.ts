@@ -10,6 +10,7 @@ import {
 } from 'node:fs';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+export const NET_HELPER_ID = 'com.cemsarp.zoomtime.net';
 export interface SigningPolicy {
   schema: 1;
   certificateSha1: string;
@@ -39,7 +40,7 @@ export const loadSigningPolicy = (file: string): SigningPolicy =>
   parseSigningPolicy(JSON.parse(readFileSync(file, 'utf8')));
 export function signingRequirement(policy: SigningPolicy, id: string): string {
   parseSigningPolicy(policy);
-  if (id !== policy.appId && id !== policy.helperId)
+  if (id !== policy.appId && id !== policy.helperId && id !== NET_HELPER_ID)
     throw Error('Unexpected signing identifier.');
   return `identifier "${id}" and certificate leaf = H"${policy.certificateSha1}"`;
 }
@@ -72,7 +73,11 @@ export function normalizeBundlePermissions(path: string): void {
 
 // Resources are sealed by their bundle; signing them individually creates unpatchable xattrs.
 export function skipNonCodeSigning(path: string): boolean {
-  if (path.endsWith('/Contents/Resources/ZoomTimeCapture')) return true;
+  if (
+    path.endsWith('/Contents/Resources/ZoomTimeCapture') ||
+    path.endsWith('/Contents/Resources/ZoomTimeNet')
+  )
+    return true;
   if (!lstatSync(path).isFile()) return false;
   const fd = openSync(path, 'r'),
     magic = Buffer.alloc(4);

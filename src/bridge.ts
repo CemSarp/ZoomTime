@@ -5,6 +5,8 @@ import type {
   CallingEvent,
   CallingState,
   CaptureAction,
+  LoopbackIceConfig,
+  NetworkBackendState,
 } from './calling-state.ts';
 import type { ClientMessage } from './protocol.ts';
 import type {
@@ -80,4 +82,13 @@ export interface ZoomTimeBridge {
   getCallHistory(): Promise<CallHistoryEntry[]>;
   clearCallHistory(): Promise<CallHistoryEntry[]>;
   onCallHistory(callback: (entries: CallHistoryEntry[]) => void): () => void;
+  getNetworkBackendState(): Promise<NetworkBackendState>;
+  openNetworkLogin(): Promise<void>;
+  openTailscaleAdmin(page: 'dns' | 'users'): Promise<void>;
+  reconnectNetworkBackend(): Promise<NetworkBackendState>;
+  logoutNetworkBackend(): Promise<NetworkBackendState>;
+  getIceConfig(): Promise<LoopbackIceConfig>;
+  onNetworkBackendState(
+    callback: (state: NetworkBackendState) => void,
+  ): () => void;
 }

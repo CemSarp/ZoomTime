@@ -6,6 +6,7 @@ test('release signing requires a pinned certificate, stable identifiers and no a
   const policy={schema:1,certificateSha1:'a'.repeat(40),certificateSha256:'b'.repeat(64),appId:'com.cemsarp.zoomtime',helperId:'com.cemsarp.zoomtime.capture'} as const;
   assert.deepEqual(signing.parseSigningPolicy(policy),policy);
   assert.match(signing.signingRequirement(policy,policy.appId),/certificate leaf = H"a{40}"/);
+  assert.match(signing.signingRequirement(policy,signing.NET_HELPER_ID),/identifier "com\.cemsarp\.zoomtime\.net"/);
   for(const value of [null,{...policy,certificateSha1:'-'},{...policy,certificateSha256:''},{...policy,appId:'evil.app'},{...policy,helperId:policy.appId},{...policy,extra:true}])assert.throws(()=>signing.parseSigningPolicy(value));
   assert.throws(()=>signing.signingRequirement(policy,'arbitrary.app'));
 });
@@ -22,6 +23,7 @@ test('sign executable code and seal binary resources without creating resource c
  const {mkdtempSync,writeFileSync,mkdirSync}=await import('node:fs');const {tmpdir}=await import('node:os');const {join}=await import('node:path');
  const root=mkdtempSync(join(tmpdir(),'zoomtime-sign-kinds-'));mkdirSync(join(root,'Fixture.framework'));writeFileSync(join(root,'resource.pak'),Buffer.from([0,1,2,3,0]));writeFileSync(join(root,'executable'),Buffer.from([0xcf,0xfa,0xed,0xfe,0]));
  assert.equal(signing.skipNonCodeSigning(join(root,'resource.pak')),true);assert.equal(signing.skipNonCodeSigning(join(root,'executable')),false);assert.equal(signing.skipNonCodeSigning(join(root,'Fixture.framework')),false);
+ assert.equal(signing.skipNonCodeSigning('/tmp/ZoomTime.app/Contents/Resources/ZoomTimeNet'),true);
 });
 test('detached feed signatures bind exact bytes to the persistent publisher certificate',async()=>{
  const signing=await import('../src/release-signing.ts');assert.equal(typeof signing.verifyPinnedData,'function');

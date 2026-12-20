@@ -1,4 +1,7 @@
 import WebSocket from 'ws';
+import { Agent as HttpsAgent } from 'node:https';
+import type { Socket } from 'node:net';
+import { connect as tlsConnect } from 'node:tls';
 import {
   encodeClientMessage,
   MAX_MESSAGE_BYTES,
@@ -8,6 +11,10 @@ import {
 } from './protocol.ts';
 import type { NetworkStatus } from './calling-state.ts';
 export type { NetworkStatus } from './calling-state.ts';
+export type TunnelSocketFactory = (
+  hostname: string,
+  port: number,
+) => Promise<Socket>;
 export class SignalingClient {
   private socket: WebSocket | null = null;
   private retry: ReturnType<typeof setTimeout> | undefined;
@@ -21,16 +28,19 @@ export class SignalingClient {
   private token: string;
   private message: (message: ServerMessage) => void;
   private status: (status: NetworkStatus) => void;
+  private tunnelFactory?: TunnelSocketFactory;
   constructor(
     endpoint: string,
     token: string,
     message: (message: ServerMessage) => void,
     status: (status: NetworkStatus) => void,
+    tunnelFactory?: TunnelSocketFactory,
   ) {
     this.endpoint = endpoint;
     this.token = token;
     this.message = message;
     this.status = status;
+    this.tunnelFactory = tunnelFactory;
   }
   private emitStatus(next: NetworkStatus): void {
     this.lastState = next.state;
@@ -53,6 +63,42 @@ export class SignalingClient {
       state: 'connecting',
       message: 'Connecting to your private host…',
     });
+    const parsedUrl = new URL(this.endpoint);
+    const agent =
+      this.tunnelFactory && parsedUrl.protocol === 'wss:'
+        ? (() => {
+            const factory = this.tunnelFactory!;
+            const hostname = parsedUrl.hostname;
+            const port = Number(parsedUrl.port || 443);
+            const custom = new HttpsAgent({ keepAlive: false });
+            (
+              custom as unknown as {
+                createConnection: (
+                  opts: unknown,
+                  cb: (err: Error | null, socket?: Socket) => void,
+                ) => void;
+              }
+            ).createConnection = (_opts, cb) => {
+              factory(hostname, port)
+                .then((raw) => {
+                  const secure = tlsConnect({
+                    socket: raw,
+                    servername: hostname,
+                    rejectUnauthorized: true,
+                  });
+                  cb(null, secure);
+                })
+                .catch((err) => {
+                  cb(
+                    err instanceof Error
+                      ? err
+                      : new Error('Tunnel connection failed.'),
+                  );
+                });
+            };
+            return custom;
+          })()
+        : undefined;
     const socket = new WebSocket(this.endpoint, {
       headers: {
         Authorization: `Bearer ${this.token}`,
@@ -61,6 +107,7 @@ export class SignalingClient {
       perMessageDeflate: false,
       maxPayload: MAX_MESSAGE_BYTES,
       handshakeTimeout: 8000,
+      ...(agent ? { agent } : {}),
     });
     this.socket = socket;
     let missed = 0;

@@ -9,6 +9,7 @@ import { videoConstraints, type VideoQuality } from './preferences.ts';
 import type {
   CallingState,
   CaptureAction,
+  LoopbackIceConfig,
   StartCall,
 } from './calling-state.ts';
 import type { ClientMessage, ServerMessage } from './protocol.ts';
@@ -29,6 +30,7 @@ export interface MediaBridge {
   authorizeCapture(action: CaptureAction): Promise<void>;
   releaseCapture(): Promise<void>;
   sendSignal(message: ClientMessage): Promise<void>;
+  getIceConfig?(): Promise<LoopbackIceConfig>;
 }
 export interface MediaView {
   local: HTMLVideoElement;
@@ -55,6 +57,7 @@ export class MediaCall {
   private stream: MediaStream | null = null;
   private retiringStream: MediaStream | null = null;
   private peers = new Map<string, MediaPeer>();
+  private iceConfig: LoopbackIceConfig | undefined;
   private wantedCamera = false;
   private speakerEchoReduction = false;
   private quality: VideoQuality = '720p';
@@ -277,6 +280,7 @@ export class MediaCall {
           snapshot,
           stream: this.stream,
           remote: this.view.remote(remoteId),
+          iceConfig: this.iceConfig,
           send: (m) => this.bridge.sendSignal(m),
           changed: () => this.changed(),
         });
@@ -373,13 +377,21 @@ export class MediaCall {
       await this.bridge.authorizeCapture({ ...request, operationId });
       if (!this.valid(epoch)) return;
       stage = 'capture';
-      const stream = await navigator.mediaDevices.getUserMedia(
-        this.constraints(!audioOnly, speakerEchoReduction),
-      );
+      const [stream, iceConfig] = await Promise.all([
+        navigator.mediaDevices.getUserMedia(
+          this.constraints(!audioOnly, speakerEchoReduction),
+        ),
+        this.bridge.getIceConfig
+          ? this.bridge
+              .getIceConfig()
+              .catch((): LoopbackIceConfig => ({ mode: 'system' }))
+          : Promise.resolve<LoopbackIceConfig>({ mode: 'system' }),
+      ]);
       if (!this.valid(epoch)) {
         stream.getTracks().forEach((t) => t.stop());
         return;
       }
+      this.iceConfig = iceConfig;
       if (!stream.getAudioTracks().length) {
         stream.getTracks().forEach((t) => t.stop());
         throw new Error('No microphone');
@@ -642,6 +654,7 @@ export class MediaCall {
       this.view.removeRemote(id);
     }
     this.peers.clear();
+    this.iceConfig = undefined;
     this.retiringStream?.getTracks().forEach((t) => t.stop());
     this.retiringStream = null;
     this.stream?.getTracks().forEach((t) => t.stop());

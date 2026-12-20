@@ -23,6 +23,8 @@ import {
   repairTailscaleHost,
   setupTailscaleHost,
 } from './tailscale.ts';
+import { EmbeddedTailscale } from './embedded-tailscale.ts';
+import type { NetworkBackendStatus } from './calling-state.ts';
 import { decodePreferences } from './preferences.ts';
 import { join } from 'node:path';
 import { release, homedir } from 'node:os';
@@ -623,12 +625,71 @@ async function createWindow(): Promise<void> {
     }
     return callHistory;
   });
-  const calling = new CallingService(
+  let prevEmbeddedStatus: NetworkBackendStatus = 'disabled';
+  let calling: CallingService;
+  const embeddedTailscale = new EmbeddedTailscale(
+    app.isPackaged
+      ? join(process.resourcesPath, 'ZoomTimeNet')
+      : join(
+          app.getAppPath(),
+          'out',
+          'native',
+          process.arch,
+          'ZoomTimeNet',
+        ),
+    join(app.getPath('userData'), 'tsnet-state'),
+    (netState) => {
+      const becameRunning =
+        prevEmbeddedStatus !== 'running' && netState.status === 'running';
+      prevEmbeddedStatus = netState.status;
+      if (
+        netState.mode === 'embedded' &&
+        netState.status === 'running' &&
+        calling &&
+        calling.state.role === 'host' &&
+        calling.localPort &&
+        !netState.hostListening &&
+        netState.certAvailable
+      ) {
+        embeddedTailscale.enableHostListener(calling.localPort);
+      }
+      if (
+        becameRunning &&
+        netState.mode === 'embedded' &&
+        calling &&
+        calling.state.role === 'guest' &&
+        calling.state.network.state === 'offline' &&
+        !calling.inUse
+      ) {
+        void calling.retry().catch(() => {});
+      }
+      if (!window.isDestroyed() && !window.webContents.isDestroyed()) {
+        window.webContents.send('network:state', netState);
+      }
+    },
+  );
+  calling = new CallingService(
     join(app.getPath('userData'), 'pairing.bin'),
     safeStorage,
     (event) => {
       syncBackgroundThrottling();
       if (event.type === 'state') {
+        if (preferences.networkMode === 'embedded') {
+          if (event.state.role === 'host' && calling.localPort) {
+            if (
+              embeddedTailscale.state.status === 'running' &&
+              embeddedTailscale.state.certAvailable &&
+              !embeddedTailscale.state.hostListening
+            ) {
+              embeddedTailscale.enableHostListener(calling.localPort);
+            }
+          } else if (
+            event.state.role !== 'host' &&
+            embeddedTailscale.state.hostListening
+          ) {
+            embeddedTailscale.disableHostListener();
+          }
+        }
         recordHistory(historyTracker.observe(event.state));
         const call = event.state.call;
         const own = call?.members.find((m) => m.id === event.state.selfId);
@@ -660,6 +721,12 @@ async function createWindow(): Promise<void> {
       if (!window.isDestroyed() && !window.webContents.isDestroyed())
         window.webContents.send('call:event', event);
     },
+    47831,
+    () =>
+      preferences.networkMode === 'embedded'
+        ? (hostname, port) =>
+            embeddedTailscale.createSignalingSocket(hostname, port)
+        : undefined,
   );
   const nativeUpdateRoot = join(app.getPath('userData'), 'updates');
   const updates = new NativeUpdates(
@@ -824,21 +891,101 @@ async function createWindow(): Promise<void> {
       );
     await connectTailscale(tailscaleCommand, requireCli);
   };
+  ipcMain.handle('network:state', (event) => {
+    authorize(event);
+    return embeddedTailscale.state;
+  });
+  ipcMain.handle('network:open-login', async (event) => {
+    authorize(event);
+    await embeddedTailscale.openAuthUrl((url) => shell.openExternal(url));
+  });
+  ipcMain.handle('network:open-admin', async (event, page: unknown) => {
+    authorize(event);
+    if (page !== 'dns' && page !== 'users')
+      throw new Error('Unsupported Tailscale admin page.');
+    const target =
+      page === 'dns'
+        ? 'https://login.tailscale.com/admin/dns'
+        : 'https://login.tailscale.com/admin/users';
+    await shell.openExternal(target);
+  });
+  ipcMain.handle('network:connect', async (event) => {
+    authorize(event);
+    if (preferences.networkMode === 'embedded') {
+      await embeddedTailscale.start(
+        calling.state.role === 'host' ? (calling.localPort ?? 47831) : 0,
+      );
+      return embeddedTailscale.state;
+    }
+    await openAndConnectTailscale(calling.state.role === 'host');
+    if (calling.state.role && !calling.inUse) {
+      await calling.retry();
+    }
+    return embeddedTailscale.state;
+  });
+  ipcMain.handle('network:logout', async (event) => {
+    authorize(event);
+    if (calling.inUse)
+      throw new Error(
+        'End all calls, hosted calls and device checks before signing out of built-in Tailscale.',
+      );
+    await embeddedTailscale.logout();
+    return embeddedTailscale.state;
+  });
+  ipcMain.handle('network:ice-config', (event) => {
+    authorize(event);
+    if (preferences.networkMode !== 'embedded') return { mode: 'system' };
+    return embeddedTailscale.getIceConfig();
+  });
   ipcMain.handle('pairing:auto-host', async (event) => {
     authorize(event);
     if (setupPending || calling.state.role || calling.state.error)
       throw new Error('Reset existing pairing before setting up a host.');
     setupPending = true;
     try {
-      await openAndConnectTailscale();
-      const endpoint = await setupTailscaleHost(tailscaleCommand);
+      let endpoint: string;
+      if (preferences.networkMode === 'embedded') {
+        await embeddedTailscale.start(47831);
+        const netState = await embeddedTailscale.waitUntilSettled(25_000);
+        if (netState.status === 'needs-login') {
+          if (netState.hasAuthUrl) {
+            await embeddedTailscale
+              .openAuthUrl((url) => shell.openExternal(url))
+              .catch(() => {});
+          }
+          throw new Error(
+            'Finish signing in to Tailscale in your browser, then press Host on this Mac again.',
+          );
+        }
+        if (netState.status !== 'running') {
+          throw new Error(netState.message);
+        }
+        if (!netState.certAvailable) {
+          throw new Error(
+            'Enable HTTPS certificates in your Tailscale admin DNS settings, then press Host again.',
+          );
+        }
+        const ready = embeddedTailscale.readyEndpoint;
+        if (!ready) {
+          throw new Error(
+            'Built-in Tailscale has no valid private hostname. Enable MagicDNS in your tailnet and retry.',
+          );
+        }
+        endpoint = ready;
+      } else {
+        await openAndConnectTailscale();
+        endpoint = await setupTailscaleHost(tailscaleCommand);
+      }
       if (window.isDestroyed()) return;
       await calling.createHost(endpoint);
+      if (preferences.networkMode === 'embedded' && calling.localPort) {
+        embeddedTailscale.enableHostListener(calling.localPort);
+      }
     } finally {
       setupPending = false;
     }
   });
-  ipcMain.handle('preferences:set', (event, value: unknown) => {
+  ipcMain.handle('preferences:set', async (event, value: unknown) => {
     authorize(event);
     const decoded = decodePreferences(value);
     if (
@@ -850,12 +997,30 @@ async function createWindow(): Promise<void> {
       )
     )
       throw new Error('Invalid preferences.');
+    const networkModeChanged = decoded.networkMode !== preferences.networkMode;
+    if (networkModeChanged && calling.inUse)
+      throw new Error(
+        'End all calls, hosted calls and device checks before switching network mode.',
+      );
     preferences = { ...decoded, ringtoneName: preferences.ringtoneName };
     nativeTheme.themeSource = preferences.theme;
     window.setBackgroundColor(windowBg());
     applyAlwaysOnTop();
     save();
     publish();
+    if (networkModeChanged) {
+      if (preferences.networkMode === 'embedded') {
+        await embeddedTailscale.start(
+          calling.state.role === 'host' ? (calling.localPort ?? 47831) : 0,
+        );
+      } else {
+        await embeddedTailscale.stop();
+        embeddedTailscale.setSystemMode();
+      }
+      if (calling.state.role && !calling.inUse) {
+        await calling.retry();
+      }
+    }
     return state();
   });
   ipcMain.handle('call:state', (event) => {
@@ -892,7 +1057,25 @@ async function createWindow(): Promise<void> {
     setupPending = true;
     try {
       const invitation = await clipboard.readText();
-      await openAndConnectTailscale(false);
+      if (preferences.networkMode === 'embedded') {
+        await embeddedTailscale.start(0);
+        const netState = await embeddedTailscale.waitUntilSettled(25_000);
+        if (netState.status === 'needs-login') {
+          if (netState.hasAuthUrl) {
+            await embeddedTailscale
+              .openAuthUrl((url) => shell.openExternal(url))
+              .catch(() => {});
+          }
+          throw new Error(
+            'Finish signing in to Tailscale in your browser, then paste your invitation again.',
+          );
+        }
+        if (netState.status !== 'running') {
+          throw new Error(netState.message);
+        }
+      } else {
+        await openAndConnectTailscale(false);
+      }
       if (window.isDestroyed()) return;
       await calling.importInvitation(invitation);
     } finally {
@@ -923,13 +1106,34 @@ async function createWindow(): Promise<void> {
       );
     setupPending = true;
     try {
-      await openAndConnectTailscale();
-      const next = await repairTailscaleHost(
-        tailscaleCommand,
-        current.endpoint,
-      );
+      let next: string;
+      if (preferences.networkMode === 'embedded') {
+        await embeddedTailscale.start(calling.localPort ?? 47831);
+        const netState = await embeddedTailscale.waitUntilSettled(25_000);
+        if (netState.status === 'needs-login') {
+          throw new Error(
+            'Sign in to built-in Tailscale first, then retry detecting your address.',
+          );
+        }
+        if (netState.status !== 'running') {
+          throw new Error(netState.message);
+        }
+        if (!netState.certAvailable || !embeddedTailscale.readyEndpoint) {
+          throw new Error(
+            'Enable MagicDNS and HTTPS certificates in your Tailscale DNS settings, then retry.',
+          );
+        }
+        next = embeddedTailscale.readyEndpoint;
+      } else {
+        await openAndConnectTailscale();
+        next = await repairTailscaleHost(tailscaleCommand, current.endpoint);
+      }
       if (window.isDestroyed()) return next;
-      return await calling.updateEndpoint(next);
+      const updated = await calling.updateEndpoint(next);
+      if (preferences.networkMode === 'embedded' && calling.localPort) {
+        embeddedTailscale.enableHostListener(calling.localPort);
+      }
+      return updated;
     } finally {
       setupPending = false;
     }
@@ -942,6 +1146,17 @@ async function createWindow(): Promise<void> {
   ipcMain.handle('call:retry', async (event) => {
     authorize(event);
     if (setupPending) throw new Error('Wait for host setup to finish.');
+    if (preferences.networkMode === 'embedded') {
+      if (embeddedTailscale.state.status !== 'running') {
+        await embeddedTailscale.start(
+          calling.state.role === 'host' ? (calling.localPort ?? 47831) : 0,
+        );
+      }
+    } else if (calling.state.role) {
+      await openAndConnectTailscale(calling.state.role === 'host').catch(
+        () => {},
+      );
+    }
     await calling.retry();
   });
   ipcMain.handle('check:authorize', (event) => {
@@ -1070,6 +1285,7 @@ async function createWindow(): Promise<void> {
   window.webContents.on('render-process-gone', () => {
     dismissIncoming();
     void screenCapture.stop();
+    void embeddedTailscale.stop();
     void calling.shutdown();
     app.quit();
   });
@@ -1098,6 +1314,7 @@ async function createWindow(): Promise<void> {
     recordHistory(historyTracker.flush());
     dismissIncoming();
     void screenCapture.stop();
+    void embeddedTailscale.stop();
     calling.interrupt('App closed');
     void calling.shutdown();
     if (!window.isFullScreen() && !window.isMaximized())
@@ -1108,10 +1325,16 @@ async function createWindow(): Promise<void> {
   app.on('before-quit', (event) => {
     dismissIncoming();
     void calling.shutdown();
-    if (screenCapture.inUse && !captureQuitPending) {
+    if (
+      (screenCapture.inUse || embeddedTailscale.running) &&
+      !captureQuitPending
+    ) {
       event.preventDefault();
       captureQuitPending = true;
-      void screenCapture.stop().finally(() => app.quit());
+      void Promise.allSettled([
+        screenCapture.stop(),
+        embeddedTailscale.stop(),
+      ]).finally(() => app.quit());
     }
   });
   const onSuspend = () => {
@@ -1230,5 +1453,17 @@ async function createWindow(): Promise<void> {
   );
   window.once('ready-to-show', () => window.show());
   await window.loadURL(entry);
+  if (preferences.networkMode === 'embedded') {
+    void embeddedTailscale.start(0);
+  } else {
+    embeddedTailscale.setSystemMode();
+  }
   await calling.initialize();
+  if (
+    preferences.networkMode === 'embedded' &&
+    calling.state.role === 'host' &&
+    calling.localPort
+  ) {
+    embeddedTailscale.enableHostListener(calling.localPort);
+  }
 }

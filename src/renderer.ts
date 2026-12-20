@@ -1,6 +1,7 @@
 import stylesheet from './index.css';
 import {
   decodePreferences,
+  type NetworkMode,
   type Preferences,
   type ScreenQuality,
   type ThemePreference,
@@ -14,6 +15,7 @@ import { GroupVideoView } from './call-view.ts';
 import { renderMediaButton } from './call-controls.ts';
 import {
   emptyCallingState,
+  type NetworkBackendState,
   type StartCall,
   type CallingState,
 } from './calling-state.ts';
@@ -70,6 +72,15 @@ const selfPreview = element<HTMLDivElement>('self-preview');
 const diagnostics = document.querySelector<HTMLDetailsElement>('.diagnostics');
 let elapsedTimer: ReturnType<typeof setInterval> | undefined;
 let calling: CallingState = emptyCallingState();
+let networkBackend: NetworkBackendState = {
+  mode: 'embedded',
+  status: 'starting',
+  dnsName: null,
+  certAvailable: false,
+  hasAuthUrl: false,
+  hostListening: false,
+  message: 'Starting built-in Tailscale…',
+};
 const selected = new Set<string>();
 let selectionTouched = false;
 let renamingId: string | null = null;
@@ -183,6 +194,7 @@ function applyPreferences(): void {
   );
   element<HTMLSelectElement>('theme').value = preferences.theme;
   document.documentElement.dataset.theme = preferences.theme;
+  element<HTMLSelectElement>('network-mode').value = preferences.networkMode;
   element<HTMLInputElement>('ringtone').checked = preferences.ringtone;
   element('ringtone-name').textContent = preferences.ringtoneName ?? 'Default';
   element<HTMLButtonElement>('reset-ringtone').disabled =
@@ -223,6 +235,7 @@ async function updatePreferences(patch: Partial<Preferences>): Promise<void> {
     'output-volume',
     'theme',
     'ringtone',
+    'network-mode',
   ];
   settingsBusy = true;
   for (const id of preferenceControls)
@@ -515,29 +528,159 @@ function render(): void {
     !call &&
     targets.length > 0;
   const reconnecting = !!call && calling.network.state !== 'online';
+  const embeddedNotReady =
+    networkBackend.mode === 'embedded' && networkBackend.status !== 'running';
   let status = !calling.role
-    ? 'Pair your private group'
-    : calling.network.state !== 'online'
-      ? calling.network.message
-      : !call
-        ? calling.busy
-          ? 'Call in progress · ask for an invitation'
-          : 'Choose who to call'
-        : incoming
-          ? `Incoming call from ${memberNames([call!.callerId])}`
-          : outgoing
-            ? `Calling ${memberNames(call!.members.filter((m) => m.status === 'invited').map((m) => m.id))}…`
-            : reconnecting
-              ? 'Signaling reconnecting…'
-              : state.connection === 'connected'
-                ? 'Connected'
-                : state.connection === 'degraded'
-                  ? 'Some connections interrupted'
-                  : 'Connecting media…';
+    ? embeddedNotReady && networkBackend.status === 'needs-login'
+      ? 'Sign in to Tailscale to begin'
+      : 'Pair your private group'
+    : calling.role === 'host' && embeddedNotReady
+      ? networkBackend.message
+      : calling.network.state !== 'online'
+        ? calling.network.message
+        : !call
+          ? calling.busy
+            ? 'Call in progress · ask for an invitation'
+            : 'Choose who to call'
+          : incoming
+            ? `Incoming call from ${memberNames([call!.callerId])}`
+            : outgoing
+              ? `Calling ${memberNames(call!.members.filter((m) => m.status === 'invited').map((m) => m.id))}…`
+              : reconnecting
+                ? 'Signaling reconnecting…'
+                : state.connection === 'connected'
+                  ? 'Connected'
+                  : state.connection === 'degraded'
+                    ? 'Some connections interrupted'
+                    : 'Connecting media…';
   if (state.capturing) status = 'Waiting for camera/microphone…';
   setData(document.body, 'paired', String(!!calling.role));
-  setData(document.body, 'online', String(calling.network.state === 'online'));
+  setData(
+    document.body,
+    'online',
+    String(
+      calling.network.state === 'online' &&
+        !(calling.role === 'host' && embeddedNotReady),
+    ),
+  );
   setText('status', status);
+  const embeddedHostMismatch =
+    calling.role === 'host' &&
+    networkBackend.mode === 'embedded' &&
+    networkBackend.status === 'running' &&
+    !!networkBackend.dnsName &&
+    !!calling.endpoint &&
+    !calling.endpoint.startsWith(`wss://${networkBackend.dnsName}:8443/`);
+  const showBanner =
+    networkBackend.mode === 'embedded' &&
+    (networkBackend.status !== 'running' || embeddedHostMismatch);
+  show('network-banner', showBanner);
+  setText(
+    'network-banner-text',
+    embeddedHostMismatch
+      ? `Built-in Tailscale is ready (${networkBackend.dnsName}). Open Update host address → Detect current Tailscale name to switch without losing group keys.`
+      : networkBackend.message,
+  );
+  show(
+    'network-login',
+    networkBackend.mode === 'embedded' && networkBackend.hasAuthUrl,
+  );
+  show(
+    'onboarding-login',
+    networkBackend.mode === 'embedded' && networkBackend.hasAuthUrl,
+  );
+  show(
+    'network-reconnect',
+    networkBackend.mode === 'embedded' &&
+      (networkBackend.status === 'stopped' ||
+        networkBackend.status === 'error'),
+  );
+  show(
+    'onboarding-reconnect',
+    networkBackend.mode === 'embedded' &&
+      (networkBackend.status === 'stopped' ||
+        networkBackend.status === 'error'),
+  );
+  const stepDone =
+    networkBackend.mode === 'embedded' && networkBackend.status === 'running';
+  setData(element('onboarding-step-network'), 'done', String(stepDone));
+  setText('onboarding-step-badge', stepDone ? '✓' : '1');
+  setText(
+    'onboarding-net-pill',
+    networkBackend.mode === 'system'
+      ? 'System Tailscale app'
+      : networkBackend.status === 'running'
+        ? networkBackend.certAvailable
+          ? 'Connected · HTTPS ready'
+          : 'Connected · Enable HTTPS to host'
+        : networkBackend.status === 'needs-login'
+          ? 'Sign in needed'
+          : networkBackend.status === 'error' ||
+              networkBackend.status === 'stopped'
+            ? 'Disconnected'
+            : 'Connecting…',
+  );
+  setData(
+    element('onboarding-net-pill'),
+    'tone',
+    networkBackend.mode === 'system'
+      ? 'neutral'
+      : networkBackend.status === 'running'
+        ? networkBackend.certAvailable
+          ? 'ok'
+          : 'warn'
+        : networkBackend.status === 'needs-login' ||
+            networkBackend.status === 'error'
+          ? 'warn'
+          : 'neutral',
+  );
+  setText(
+    'onboarding-net-guide',
+    networkBackend.mode === 'system'
+      ? 'Using the external Tailscale app on this Mac. Sign in to the same Tailscale network on every Mac before hosting or joining.'
+      : networkBackend.status === 'running'
+        ? networkBackend.certAvailable
+          ? `Signed in as ${networkBackend.dnsName ?? 'your Tailscale node'}. You’re all set — choose Host or Join below.`
+          : `Signed in as ${networkBackend.dnsName ?? 'your Tailscale node'}. Ready to join a friend’s group now, or open Tailscale DNS to enable HTTPS before hosting.`
+        : networkBackend.status === 'needs-login'
+          ? 'Click Sign in to Tailscale to link your account once in your browser. ZoomTime connects automatically every time you open it — no separate Tailscale app needed.'
+          : networkBackend.message,
+  );
+  setText(
+    'onboarding-subtitle',
+    preferences.networkMode === 'embedded'
+      ? networkBackend.status === 'running' && networkBackend.dnsName
+        ? `Private video calls for 2–5 friends · Connected as ${networkBackend.dnsName}`
+        : 'Private video calls for 2–5 friends — sign in once in your browser, no separate Tailscale app required.'
+      : 'Everyone needs the Tailscale app signed in to the same private network with their own account.',
+  );
+  setText(
+    'host-setup-copy',
+    preferences.networkMode === 'embedded'
+      ? 'Creates your permanent private signaling address using built-in Tailscale.'
+      : 'Opens Tailscale and configures your private signaling address.',
+  );
+  setText(
+    'network-settings-status',
+    networkBackend.mode === 'embedded'
+      ? networkBackend.status === 'running' && networkBackend.dnsName
+        ? `Connected as ${networkBackend.dnsName}${networkBackend.certAvailable ? ' · HTTPS ready' : ' · Enable HTTPS in Tailscale DNS to host'}`
+        : networkBackend.message
+      : 'Using the external Tailscale app on this Mac.',
+  );
+  show(
+    'network-settings-login',
+    networkBackend.mode === 'embedded' && networkBackend.hasAuthUrl,
+  );
+  disabled(
+    'network-settings-logout',
+    setupBusy ||
+      settingsBusy ||
+      !!calling.call ||
+      calling.busy ||
+      networkBackend.mode !== 'embedded' ||
+      networkBackend.status !== 'running',
+  );
   show('onboarding', !calling.role);
   show('paired', !!calling.role || !!calling.error);
   show('dashboard-row', !!calling.role);
@@ -669,6 +812,8 @@ function renderStatistics(state = media.state): void {
     JSON.stringify(
       {
         signaling: calling.network.state,
+        networkMode: networkBackend.mode,
+        networkStatus: networkBackend.status,
         call: call?.id ? state.connection : calling.role ? 'ready' : 'unpaired',
         ...state.stats,
         peers: Object.fromEntries(
@@ -943,6 +1088,55 @@ element('theme').addEventListener('change', () => {
   void updatePreferences({
     theme: element<HTMLSelectElement>('theme').value as ThemePreference,
   });
+});
+element('network-mode').addEventListener('change', () => {
+  void updatePreferences({
+    networkMode: element<HTMLSelectElement>('network-mode')
+      .value as NetworkMode,
+  });
+});
+for (const id of [
+  'network-login',
+  'onboarding-login',
+  'network-settings-login',
+]) {
+  element(id).addEventListener('click', () =>
+    run(() => window.zoomtime.openNetworkLogin()),
+  );
+}
+for (const id of ['network-reconnect', 'onboarding-reconnect']) {
+  element(id).addEventListener('click', () =>
+    run(async () => {
+      networkBackend = await window.zoomtime.reconnectNetworkBackend();
+      render();
+    }),
+  );
+}
+element('onboarding-open-users').addEventListener('click', () =>
+  run(() => window.zoomtime.openTailscaleAdmin('users')),
+);
+element('onboarding-open-dns').addEventListener('click', () =>
+  run(() => window.zoomtime.openTailscaleAdmin('dns')),
+);
+element('onboarding-device-check').addEventListener('click', () => {
+  openSettings();
+  element('check-title').scrollIntoView({ block: 'start' });
+});
+element('network-settings-logout').addEventListener('click', () => {
+  if (
+    !confirm(
+      'Sign out of built-in Tailscale on this Mac? You will need to sign in again to connect.',
+    )
+  )
+    return;
+  run(async () => {
+    networkBackend = await window.zoomtime.logoutNetworkBackend();
+    render();
+  });
+});
+window.zoomtime.onNetworkBackendState((next) => {
+  networkBackend = next;
+  render();
 });
 element('ringtone').addEventListener('change', () => {
   void updatePreferences({
@@ -1309,17 +1503,20 @@ window.zoomtime.onCallHistory((entries) => {
 
 diagnostics?.addEventListener('toggle', syncDiagnostics);
 run(async () => {
-  const [win, call, update, history] = await Promise.all([
+  const [win, call, update, history, net] = await Promise.all([
     window.zoomtime.getState(),
     window.zoomtime.getCallingState(),
     window.zoomtime.getUpdateState(),
     window.zoomtime.getCallHistory(),
+    window.zoomtime.getNetworkBackendState(),
   ]);
   callHistory = history;
+  networkBackend = net;
   applyWindow(win);
   applyCalling(call);
   applyUpdate(update);
   renderHistory();
+  render();
 });
 setupScreenCapture();
 syncDiagnostics();

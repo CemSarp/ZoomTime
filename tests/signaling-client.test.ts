@@ -11,6 +11,7 @@ import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { createServer } from 'node:https';
 import { createServer as createHttpServer } from 'node:http';
+import { createConnection } from 'node:net';
 async function wait(predicate: () => boolean) {
   const end = Date.now() + 4000;
   while (!predicate()) { assert.ok(Date.now() < end, 'Expected real signaling state'); await new Promise(r => setTimeout(r, 10)); }
@@ -68,4 +69,34 @@ test('repeated state messages do not re-emit duplicate online status events', as
     await wait(() => stateCount >= 3);
     assert.equal(statuses.filter(s => s.state === 'online').length, onlineBefore);
   } finally { client.stop(); await server.close(); }
+});
+test('tunneled wss client enforces end-to-end TLS verification before any WebSocket upgrade', async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'zoomtime-tunnel-tls-')), key = join(directory, 'key.pem'), cert = join(directory, 'cert.pem');
+  execFileSync('/usr/bin/openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', key, '-out', cert, '-days', '1', '-subj', '/CN=host.tail123.ts.net'], { stdio: 'ignore' });
+  const server = createServer({ key: readFileSync(key), cert: readFileSync(cert) }); let upgraded = false;
+  server.on('upgrade', (_r, s) => { upgraded = true; s.destroy(); });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address(); assert.ok(address && typeof address !== 'string');
+  const statuses: NetworkStatus[] = []; let dialedHost = '';
+  const client = new SignalingClient(
+    'wss://host.tail123.ts.net:8443/zoomtime',
+    randomBytes(32).toString('base64url'),
+    () => {},
+    s => statuses.push(s),
+    async (hostname) => {
+      dialedHost = hostname;
+      return createConnection({ host: '127.0.0.1', port: address.port });
+    },
+  );
+  try {
+    client.start();
+    await wait(() => statuses.at(-1)?.state === 'error');
+    assert.equal(dialedHost, 'host.tail123.ts.net');
+    assert.match(statuses.at(-1)!.message, /certificate/);
+    assert.equal(upgraded, false);
+  } finally {
+    client.stop();
+    server.closeAllConnections();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+  }
 });

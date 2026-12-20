@@ -1,6 +1,7 @@
 export type VideoQuality = '360p' | '720p' | '1080p';
 export type ScreenQuality = '480p' | '720p' | '1080p' | '1440p';
 export type ThemePreference = 'system' | 'light' | 'dark';
+export type NetworkMode = 'embedded' | 'system';
 export interface Preferences {
   outputVolume: number;
   mirror: boolean;
@@ -14,6 +15,7 @@ export interface Preferences {
   theme: ThemePreference;
   ringtone: boolean;
   ringtoneName: string | null;
+  networkMode: NetworkMode;
 }
 function decodeRingtoneName(value: unknown): string | null {
   if (typeof value !== 'string') return null;
@@ -61,6 +63,7 @@ export function decodePreferences(value: unknown): Preferences {
     theme: p.theme === 'light' || p.theme === 'dark' ? p.theme : 'system',
     ringtone: typeof p.ringtone === 'boolean' ? p.ringtone : true,
     ringtoneName: decodeRingtoneName(p.ringtoneName),
+    networkMode: p.networkMode === 'system' ? 'system' : 'embedded',
   };
 }
 export function videoConstraints(quality: VideoQuality): MediaTrackConstraints {

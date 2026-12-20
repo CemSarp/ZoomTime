@@ -5,7 +5,7 @@ import { FusesPlugin } from '@electron-forge/plugin-fuses';
 import { FuseV1Options, FuseVersion } from '@electron/fuses';
 import { execFileSync } from 'node:child_process';
 import { resolve } from 'node:path';
-import { loadSigningPolicy, signingRequirement, normalizeBundlePermissions, verifyPinnedCode, skipNonCodeSigning } from './src/release-signing.ts';
+import { loadSigningPolicy, NET_HELPER_ID, signingRequirement, normalizeBundlePermissions, verifyPinnedCode, skipNonCodeSigning } from './src/release-signing.ts';
 import { requireAppleSilicon } from './src/platform.ts';
 
 import { mainConfig } from './webpack.main.config';
@@ -21,13 +21,16 @@ const config: ForgeConfig = {
         const app = resolve(output, 'ZoomTime.app');
         await verifyPinnedCode(app, signing, signing.appId);
         await verifyPinnedCode(resolve(app, 'Contents/Resources/ZoomTimeCapture'), signing, signing.helperId);
+        await verifyPinnedCode(resolve(app, 'Contents/Resources/ZoomTimeNet'), signing, NET_HELPER_ID);
       }
     },
     prePackage: async (forgeConfig, _platform, arch) => {
       requireAppleSilicon(arch);
       execFileSync(process.execPath, ['scripts/build-capture.mjs', arch], { stdio: 'inherit' });
+      execFileSync(process.execPath, ['scripts/build-net.mjs', arch], { stdio: 'inherit' });
       forgeConfig.packagerConfig!.extraResource = [
         resolve('out', 'native', arch, 'ZoomTimeCapture'),
+        resolve('out', 'native', arch, 'ZoomTimeNet'),
         resolve('build/signing-policy.json'),
         resolve('build/ringtone.mp3'),
       ];

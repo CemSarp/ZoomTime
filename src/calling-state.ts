@@ -35,6 +35,37 @@ export type CallingEvent =
 export type StartCall =
   | { action: 'call'; targetIds: string[] }
   | { action: 'accept'; callId: string; invitationId: string };
+export type NetworkBackendStatus =
+  | 'disabled'
+  | 'starting'
+  | 'needs-login'
+  | 'running'
+  | 'stopped'
+  | 'error';
+export interface NetworkBackendState {
+  mode: 'embedded' | 'system';
+  status: NetworkBackendStatus;
+  dnsName: string | null;
+  certAvailable: boolean;
+  hasAuthUrl: boolean;
+  hostListening: boolean;
+  message: string;
+}
+export interface LoopbackIceConfig {
+  mode: 'embedded' | 'system';
+  turn?: {
+    url: string;
+    username: string;
+    credential: string;
+  };
+}
+export function validLoopbackTurnUrl(value: unknown): value is string {
+  if (typeof value !== 'string') return false;
+  const match = /^turn:127\.0\.0\.1:(\d{1,5})\?transport=udp$/.exec(value);
+  if (!match) return false;
+  const port = Number(match[1]);
+  return Number.isInteger(port) && port >= 1 && port <= 65535;
+}
 export type CaptureAction =
   | (StartCall & { operationId: string })
   | { action: 'camera' | 'devices'; callId: string };

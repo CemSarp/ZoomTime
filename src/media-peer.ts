@@ -1,3 +1,7 @@
+import {
+  validLoopbackTurnUrl,
+  type LoopbackIceConfig,
+} from './calling-state.ts';
 import type {
   ClientMessage,
   MediaStatus,
@@ -17,6 +21,7 @@ interface PeerOptions {
   snapshot: PeerSnapshot;
   stream: MediaStream;
   remote: HTMLVideoElement;
+  iceConfig?: LoopbackIceConfig;
   send(message: ClientMessage): Promise<void>;
   changed(): void;
 }
@@ -66,7 +71,26 @@ export class MediaPeer {
       options.snapshot.a === options.selfId
         ? options.snapshot.b
         : options.snapshot.a;
-    const peer = new RTCPeerConnection({ iceServers: [] });
+    const useEmbeddedTurn =
+      options.iceConfig?.mode === 'embedded' &&
+      options.iceConfig.turn !== undefined &&
+      validLoopbackTurnUrl(options.iceConfig.turn.url);
+    const peer = new RTCPeerConnection(
+      useEmbeddedTurn
+        ? {
+            iceServers: [
+              {
+                urls: options.iceConfig!.turn!.url,
+                username: options.iceConfig!.turn!.username,
+                credential: options.iceConfig!.turn!.credential,
+              },
+            ],
+            // Embedded tsnet has no kernel utun interface: skip unreachable LAN/mDNS probing
+            // and allocate the Tailscale-CGNAT-only loopback relay in 1 RTT.
+            iceTransportPolicy: 'relay',
+          }
+        : { iceServers: [] },
+    );
     this.connection = peer;
     peer.ontrack = (event) => {
       if (this.closed) return;
@@ -444,7 +468,9 @@ export class MediaPeer {
         connection: this.connection.connectionState,
         ice: this.connection.iceConnectionState,
         route: tailscale
-          ? 'Tailscale candidate observed'
+          ? local?.candidateType === 'relay'
+            ? 'Built-in Tailscale relay observed'
+            : 'Tailscale candidate observed'
           : address
             ? 'Other direct candidate observed'
             : 'Candidate address unavailable',

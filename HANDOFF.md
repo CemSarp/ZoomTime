@@ -1,5 +1,19 @@
 # ZoomTime handoff
 
+## Embedded Tailscale (`tsnet`) backend — 2026-12-20 (branch `tailscale-backend`, uncommitted)
+
+Implemented Option 2 (embedded Tailscale via an optimized `arm64` Go `tsnet` sidecar) on branch `tailscale-backend` (branched from `main` at `6e98d48`). No push, release publication, or `/Applications/ZoomTime.app` replacement yet.
+
+- **Go sidecar (`native/tailscale-net/` → `ZoomTimeNet`):**
+  - Compiled statically (`CGO_ENABLED=0 GOOS=darwin GOARCH=arm64`) with `tailscale.com v1.106.7` + `github.com/pion/turn/v4 v4.1.4`, stripping 68 unused subsystems via `featuretags.MinTags` (including `ts_omit_logtail` = zero log uploads to `log.tailscale.com`) and `-trimpath -ldflags="-s -w"`: **17 MB uncompressed / 6.78 MB gzipped** (total arm64 ZIP: 129 MB).
+  - Memory-tuned (`GOMEMLIMIT=64MiB`, `GOGC=50`), push-notified via `WatchIPNBus(NotifyInitialState|NotifyInitialStatus)`, parent-pipe EOF clean exit, secrets strictly on stdin JSON (zero argv/env secrets).
+  - **Host signaling:** Direct L4 `tsnet.ListenTLS(":8443")` → `127.0.0.1:47831` TCP splice (`sync.Pool` 32 KiB buffers, `TCP_NODELAY`, max 16 connections) + persistent `zoomtime-<8-hex>` hostname immune to macOS computer renames.
+  - **Guest signaling:** Authenticated loopback TCP dial tunnel (`ZOOMTIME-DIAL <nonce> <host>.ts.net:8443`) + Node `tls.connect({ servername, rejectUnauthorized: true })` for full end-to-end TLS verification.
+  - **WebRTC media bridge:** Loopback-only authenticated TURN-UDP (`turn:127.0.0.1:<port>?transport=udp`, 4 MiB socket buffers, 16-allocation cap, strict `100.64.0.0/10` + `fd7a:115c:a1e0::/48` peer IP allowlist) backed by `tsnet.ListenPacket("udp4", ...)` + `iceTransportPolicy: 'relay'` in `MediaPeer` to skip unreachable LAN/mDNS probing for 1-RTT ICE connect. Interoperates seamlessly with system `Tailscale.app` peers over the same tailnet.
+- **Electron integration & UI:** Added `src/embedded-tailscale.ts`, `networkMode: 'embedded' | 'system'` preference (default `'embedded'`), Settings Private network selector + Sign in / Sign out controls, onboarding/Connection card sign-in banner, honest Host offline/mismatch warnings, `scripts/build-net.mjs`, and pinned `com.cemsarp.zoomtime.net` signing in `src/release-signing.ts`, `forge.config.mts`, and `src/native-installation.ts`.
+- **Verification & cleanup:** `npm test` (173/173, including 5 new `tests/embedded-tailscale.test.ts` + tunneled TLS rejection test), `npm run typecheck`, `npm run lint` (0 warnings/errors), `npm run test:net` (6/6 Go `-race` tests), `npm run test:ui` (8/8 groups, 54 static buttons), live isolated `ZoomTimeNet` smoke test (**728 ms** cold start to Tailscale coordination auth URL, clean EOF exit `0`), `npm run make:arm64` (pinned signing verified on `ZoomTime.app`, `ZoomTimeCapture`, and `ZoomTimeNet`), and `git diff --check` all passed. Cleaned up disposable `out/` and `.webpack/` artifacts per the permanent cleanup rule.
+- **Pending:** Physical two-Mac embedded-`tsnet` sign-in, Host/Guest calling across two real networks, embedded↔system interop verification, 3–5 peer CPU/memory profiling, and existing physical acceptance gates.
+
 ## v0.8.0 published & installed — 2026-12-18
 
 Published [v0.8.0 prerelease](https://github.com/CemSarp/ZoomTime/releases/tag/v0.8.0) from clean source commit `ac4a051` and annotated tag `v0.8.0` (`source.dirty: false`), replaced `/Applications/ZoomTime.app` with the verified signed `0.8.0` build (preserving `~/Library/Application Support/ZoomTime/`), pushed `main` + `v0.8.0`, and deleted disposable `out/` and `.webpack/` artifacts per the permanent post-build cleanup rule.

@@ -113,6 +113,13 @@
             </div>
           </div>
           <p id="pairing-status" class="card-sub"></p>
+          <div id="network-banner" class="network-banner" hidden>
+            <p id="network-banner-text" class="hint"></p>
+            <div class="row compact-row">
+              <button id="network-login" class="primary" type="button" hidden>Sign in to Tailscale</button>
+              <button id="network-reconnect" type="button" hidden>Reconnect</button>
+            </div>
+          </div>
           <details id="endpoint-recovery" class="disclosure" hidden>
             <summary>Update host address</summary>
             <div class="disclosure-body">
@@ -189,36 +196,81 @@
 
     <section id="onboarding" class="onboarding-wrap">
       <div class="onboarding-head">
-        <h1>Connect your private group</h1>
-        <p>Everyone needs Tailscale signed in to the same private network with their own account.</p>
+        <h1>Welcome to ZoomTime</h1>
+        <p id="onboarding-subtitle">Private video calls for 2–5 friends — sign in once in your browser, no separate Tailscale app required.</p>
       </div>
+
+      <article id="onboarding-step-network" class="onboarding-step-card" data-done="false">
+        <div class="onboarding-step-head">
+          <div class="onboarding-step-title">
+            <span id="onboarding-step-badge" class="step">1</span>
+            <div>
+              <h2>Connect your private network</h2>
+              <p id="onboarding-net-guide" class="onboarding-step-desc">Click Sign in to Tailscale to link your account once in your browser. ZoomTime connects automatically every time you open it.</p>
+            </div>
+          </div>
+          <span id="onboarding-net-pill" class="onboarding-pill">Connecting…</span>
+        </div>
+        <div class="onboarding-step-actions">
+          <button id="onboarding-login" class="primary pill-btn" type="button" hidden>Sign in to Tailscale</button>
+          <button id="onboarding-reconnect" class="pill-btn" type="button" hidden>Reconnect</button>
+          <button id="onboarding-open-users" class="subtle-btn pill-btn" type="button">Invite friends (Tailscale Users)</button>
+          <button id="onboarding-open-dns" class="subtle-btn pill-btn" type="button">Tailscale DNS / HTTPS</button>
+        </div>
+      </article>
+
       <div class="setup-options">
         <div class="setup-option tone-peach">
-          <span class="step">1</span>
+          <div class="setup-card-top">
+            <span class="step">2A</span>
+            <span class="role-tag">One person</span>
+          </div>
           <div class="setup-copy">
             <h3>Host on this Mac</h3>
-            <p>Opens Tailscale and configures your private signaling address.</p>
+            <p id="host-setup-copy">Creates your permanent private signaling address using built-in Tailscale.</p>
+            <ol class="setup-checklist">
+              <li>Invite your friends to your tailnet once via <strong>Tailscale Users</strong> (and enable MagicDNS &amp; HTTPS in <strong>Tailscale DNS</strong>).</li>
+              <li>Click <strong>Host on this Mac</strong> below to create your group.</li>
+              <li>Add each friend by name, click <strong>Copy invitation</strong>, and send it privately.</li>
+            </ol>
             <button id="host" class="primary pill-btn" type="button">Host on this Mac</button>
           </div>
         </div>
         <div class="setup-option tone-lavender">
-          <span class="step">2</span>
+          <div class="setup-card-top">
+            <span class="step">2B</span>
+            <span class="role-tag">Friends joining</span>
+          </div>
           <div class="setup-copy">
-            <h3>Join a group</h3>
-            <p>Copy the private invitation from your host, then paste it here.</p>
+            <h3>Join a friend’s group</h3>
+            <p>Connect to your host’s private group in seconds — no manual configuration needed.</p>
+            <ol class="setup-checklist">
+              <li>Accept your host’s Tailscale invite link once, then sign in in <strong>Step 1</strong> above.</li>
+              <li>Copy the private ZoomTime invitation text your host sends you.</li>
+              <li>Click <strong>Paste my invitation</strong> below and you’re ready to call.</li>
+            </ol>
             <button id="import" class="pill-btn" type="button">Paste my invitation</button>
           </div>
         </div>
       </div>
+
+      <div class="onboarding-tips-bar">
+        <div class="onboarding-tips-list">
+          <span><strong>Privacy first:</strong> Camera and mic stay off until you Call or Accept.</span>
+          <span><strong>Watch together:</strong> Press <kbd>⌘⇧M</kbd> for a floating Mini window over full-screen movies.</span>
+        </div>
+        <button id="onboarding-device-check" class="subtle-btn pill-btn" type="button">Test camera &amp; mic</button>
+      </div>
+
       <details class="disclosure manual-host">
-        <summary>Manual host setup</summary>
+        <summary>Manual host setup (advanced)</summary>
         <form id="host-form" class="disclosure-body stack-form">
           <label for="endpoint" class="field-label">Private Tailscale endpoint</label>
           <div class="inline-form">
             <input id="endpoint" type="url" maxlength="512" autocomplete="off" spellcheck="false" placeholder="wss://your-mac.your-tailnet.ts.net:8443/zoomtime" required />
             <button id="manual-host" type="submit">Use endpoint</button>
           </div>
-          <p class="hint">Use only if private Serve is already configured on port 8443 → localhost:47831.</p>
+          <p class="hint">Use only if using the external Tailscale app with Serve already configured on port 8443 → localhost:47831.</p>
         </form>
       </details>
     </section>
@@ -273,6 +325,21 @@
           <div class="setting-row setting-action-row">
             <span><strong>Preview call alert</strong><small>Test the ringtone and top-of-screen incoming call widget.</small></span>
             <button id="test-ring" type="button">Test ring</button>
+          </div>
+        </div>
+
+        <div class="settings-group">
+          <label class="setting-row" for="network-mode">
+            <span><strong>Private network</strong><small>Built-in Tailscale connects automatically without installing the separate app.</small></span>
+            <select id="network-mode">
+              <option value="embedded">Built-in Tailscale</option>
+              <option value="system">System Tailscale app</option>
+            </select>
+          </label>
+          <p id="network-settings-status" class="setting-help" role="status">Starting built-in Tailscale…</p>
+          <div class="row">
+            <button id="network-settings-login" class="primary" type="button" hidden>Sign in to Tailscale</button>
+            <button id="network-settings-logout" type="button" disabled>Sign out</button>
           </div>
         </div>
 
