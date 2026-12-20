@@ -2,7 +2,7 @@
 
 ## Share a screen in a call
 
-On the unpublished `ui-updates` branch, connect to at least one participant, open **••• → Share screen…**, choose a display or window, and select **Share**. The shared screen appears in the sharer’s tile alongside their camera. Use **Pin** to enlarge a participant's tile. Choose **Stop sharing** in the same menu or stop from macOS. Leaving the call also releases the share. The microphone stays in the call and macOS playback audio stays local.
+In v0.9.0, connect to at least one participant, open **••• → Share screen…**, choose a display or window, and select **Share**. The shared screen appears in the sharer’s tile alongside their camera. Use **Pin** to enlarge a participant's tile. Choose **Stop sharing** in the same menu or stop from macOS. Leaving the call also releases the share. The microphone stays in the call and macOS playback audio stays local.
 
 If macOS blocks the share, grant ZoomTime **Screen Recording** in Privacy & Security and reopen it from Applications. If a grant matches an old signature, see the explicit recovery controls in Settings. Protected surfaces can appear black. Local H.264/PNG diagnostics use the separate Swift helper. Everyone in the group needs a build with call protocol v3. Existing encrypted pairing keys are reused.
 

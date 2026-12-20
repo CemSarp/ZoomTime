@@ -1,10 +1,10 @@
 # Update ZoomTime
 
-Release builds are produced on the publisher's Mac and published to GitHub. The published prerelease is [v0.8.0](https://github.com/CemSarp/ZoomTime/releases/tag/v0.8.0). Native incremental updates support compatible signed releases starting with the [v0.5.0 signing migration](https://github.com/CemSarp/ZoomTime/releases/tag/v0.5.0).
+Release builds are produced on the publisher's Mac and published to GitHub. The testing prerelease is [v0.9.0](https://github.com/CemSarp/ZoomTime/releases/tag/v0.9.0). Native incremental updates support compatible signed releases starting with the [v0.5.0 signing migration](https://github.com/CemSarp/ZoomTime/releases/tag/v0.5.0).
 
 ## Update notifications
 
-Starting with the v0.9.0 candidate, the packaged app checks for a release when it opens and again when it gains focus at least 12 hours after its last check. The bell beside Settings shows an available update and **What’s new** for the installed version. The signed bundle includes its notes so they can appear offline on first launch after installation. Opening and closing the notes marks that version read on this Mac. The bell links to the existing update controls. The published v0.8.0 app finds its first upgrade through **Check for updates** in Settings.
+Starting with v0.9.0, the packaged app checks for a release when it opens and again when it gains focus at least 12 hours after its last check. The bell beside Settings shows an available update and **What’s new** for the installed version. The signed bundle includes its notes so they can appear offline on first launch after installation. Opening and closing the notes marks that version read on this Mac. The bell links to the existing update controls. The published v0.8.0 app finds its first upgrade through **Check for updates** in Settings.
 
 ## Migration to 0.5.0
 
