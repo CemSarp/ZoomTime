@@ -16,6 +16,7 @@ export interface Preferences {
   ringtone: boolean;
   ringtoneName: string | null;
   networkMode: NetworkMode;
+  lastReadUpdate?: string;
 }
 function decodeRingtoneName(value: unknown): string | null {
   if (typeof value !== 'string') return null;
@@ -64,6 +65,10 @@ export function decodePreferences(value: unknown): Preferences {
     ringtone: typeof p.ringtone === 'boolean' ? p.ringtone : true,
     ringtoneName: decodeRingtoneName(p.ringtoneName),
     networkMode: p.networkMode === 'system' ? 'system' : 'embedded',
+    ...(typeof p.lastReadUpdate === 'string' &&
+    /^\d{1,10}\.\d{1,10}\.\d{1,10}$/.test(p.lastReadUpdate)
+      ? { lastReadUpdate: p.lastReadUpdate }
+      : {}),
   };
 }
 export function videoConstraints(quality: VideoQuality): MediaTrackConstraints {

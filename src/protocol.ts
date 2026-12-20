@@ -1,3 +1,4 @@
+export const CALL_PROTOCOL_VERSION = 3;
 export const MAX_MESSAGE_BYTES = 65_536;
 export const MAX_MEMBERS = 5;
 export type Role = 'host' | 'guest';
@@ -5,6 +6,7 @@ export type ParticipantId = string;
 export interface MediaStatus {
   audio: boolean;
   video: boolean;
+  screen?: boolean;
 }
 export interface Member {
   id: ParticipantId;
@@ -64,28 +66,51 @@ export type EndReason =
   | 'sleep'
   | 'failed';
 export type ClientMessage =
-  | { v: 2; type: 'sync' }
-  | { v: 2; type: 'request'; operationId: string; targetIds: ParticipantId[] }
-  | { v: 2; type: 'invite'; callId: string; targetIds: ParticipantId[] }
+  | { v: typeof CALL_PROTOCOL_VERSION; type: 'sync' }
   | {
-      v: 2;
+      v: typeof CALL_PROTOCOL_VERSION;
+      type: 'request';
+      operationId: string;
+      targetIds: ParticipantId[];
+    }
+  | {
+      v: typeof CALL_PROTOCOL_VERSION;
+      type: 'invite';
+      callId: string;
+      targetIds: ParticipantId[];
+    }
+  | {
+      v: typeof CALL_PROTOCOL_VERSION;
       type: 'accept';
       callId: string;
       invitationId: string;
       operationId: string;
     }
-  | { v: 2; type: 'reject'; callId: string; invitationId: string }
-  | { v: 2; type: 'cancel' | 'hangup'; callId: string }
   | {
-      v: 2;
+      v: typeof CALL_PROTOCOL_VERSION;
+      type: 'reject';
+      callId: string;
+      invitationId: string;
+    }
+  | {
+      v: typeof CALL_PROTOCOL_VERSION;
+      type: 'cancel' | 'hangup';
+      callId: string;
+    }
+  | {
+      v: typeof CALL_PROTOCOL_VERSION;
       type: 'recover' | 'connected' | 'failed';
       callId: string;
       pairId: string;
       generation: number;
     }
-  | { v: 2; type: 'media'; callId: string; audio: boolean; video: boolean }
+  | ({
+      v: typeof CALL_PROTOCOL_VERSION;
+      type: 'media';
+      callId: string;
+    } & MediaStatus)
   | {
-      v: 2;
+      v: typeof CALL_PROTOCOL_VERSION;
       type: 'description';
       callId: string;
       pairId: string;
@@ -93,7 +118,7 @@ export type ClientMessage =
       description: RTCSessionDescriptionInit;
     }
   | {
-      v: 2;
+      v: typeof CALL_PROTOCOL_VERSION;
       type: 'ice';
       callId: string;
       pairId: string;
@@ -106,7 +131,7 @@ export type PairSignal = Extract<
 >;
 export type ServerMessage =
   | {
-      v: 2;
+      v: typeof CALL_PROTOCOL_VERSION;
       type: 'state';
       groupId: string;
       hostId: ParticipantId;
@@ -116,8 +141,18 @@ export type ServerMessage =
       call: CallSnapshot | null;
     }
   | (PairSignal & { fromId: ParticipantId })
-  | { v: 2; type: 'ended'; callId: string; reason: EndReason }
-  | { v: 2; type: 'error'; code: string; message: string };
+  | {
+      v: typeof CALL_PROTOCOL_VERSION;
+      type: 'ended';
+      callId: string;
+      reason: EndReason;
+    }
+  | {
+      v: typeof CALL_PROTOCOL_VERSION;
+      type: 'error';
+      code: string;
+      message: string;
+    };
 
 export const identifier = (value: unknown): value is string =>
   typeof value === 'string' &&
@@ -243,7 +278,7 @@ function candidate(value: unknown): boolean {
 function validateClientMessage(
   value: Record<string, unknown>,
 ): ClientMessage | null {
-  if (value.v !== 2) return null;
+  if (value.v !== CALL_PROTOCOL_VERSION) return null;
   const base = ['v', 'type'];
   const valid = (fields: string[], condition = true) =>
     keys(value, [...base, ...fields]) && condition
@@ -268,10 +303,10 @@ function validateClientMessage(
   if (value.type === 'cancel' || value.type === 'hangup')
     return valid(['callId']);
   if (value.type === 'media')
-    return valid(
-      ['callId', 'audio', 'video'],
-      typeof value.audio === 'boolean' && typeof value.video === 'boolean',
-    );
+    return keys(value, [...base, 'callId', 'audio', 'video'], ['screen']) &&
+      validMedia(value)
+      ? (value as unknown as ClientMessage)
+      : null;
   if (!identifier(value.pairId) || !generation(value.generation)) return null;
   const pair = ['callId', 'pairId', 'generation'];
   if (
@@ -306,6 +341,13 @@ export function encodeClientMessage(value: unknown): string | null {
     validateClientMessage(value as Record<string, unknown>)
     ? wire
     : null;
+}
+function validMedia(value: Record<string, unknown>): boolean {
+  return (
+    typeof value.audio === 'boolean' &&
+    typeof value.video === 'boolean' &&
+    (!Object.hasOwn(value, 'screen') || typeof value.screen === 'boolean')
+  );
 }
 // Caller and inviter IDs are historical; revocation removes directory access, not call history.
 export function validCall(
@@ -353,9 +395,8 @@ export function validCall(
           (member.expiresAt as number) >= 0)
       ) ||
       !object(member.media) ||
-      !keys(member.media, ['audio', 'video']) ||
-      typeof member.media.audio !== 'boolean' ||
-      typeof member.media.video !== 'boolean' ||
+      !keys(member.media, ['audio', 'video'], ['screen']) ||
+      !validMedia(member.media) ||
       (member.status === 'invited' &&
         (!identifier(member.invitationId) ||
           !identifier(member.invitedById) ||
@@ -394,7 +435,7 @@ export function validCall(
 export function parseServerMessage(value: unknown): ServerMessage | null {
   if (serializeBounded(value) === null) return null;
   const record = value as Record<string, unknown>;
-  if (record.v !== 2) return null;
+  if (record.v !== CALL_PROTOCOL_VERSION) return null;
   if (record.type === 'description' || record.type === 'ice') {
     const { fromId, ...signal } = record;
     return identifier(fromId) && validateClientMessage(signal)

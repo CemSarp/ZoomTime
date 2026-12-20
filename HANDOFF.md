@@ -1,18 +1,53 @@
 # ZoomTime handoff
 
-## Embedded Tailscale (`tsnet`) backend — 2026-12-20 (branch `tailscale-backend`, uncommitted)
+## Embedded Tailscale (`tsnet`) backend & guided onboarding — 2026-12-20 (`v0.10.0`)
 
-Implemented Option 2 (embedded Tailscale via an optimized `arm64` Go `tsnet` sidecar) on branch `tailscale-backend` (branched from `main` at `6e98d48`). No push, release publication, or `/Applications/ZoomTime.app` replacement yet.
+Implemented Option 2 (embedded Tailscale via an optimized `arm64` Go `tsnet` sidecar) and guided first-time onboarding on branch `tailscale-backend`, merged cleanly with `main` (`v0.9.2`).
 
 - **Go sidecar (`native/tailscale-net/` → `ZoomTimeNet`):**
-  - Compiled statically (`CGO_ENABLED=0 GOOS=darwin GOARCH=arm64`) with `tailscale.com v1.106.7` + `github.com/pion/turn/v4 v4.1.4`, stripping 68 unused subsystems via `featuretags.MinTags` (including `ts_omit_logtail` = zero log uploads to `log.tailscale.com`) and `-trimpath -ldflags="-s -w"`: **17 MB uncompressed / 6.78 MB gzipped** (total arm64 ZIP: 129 MB).
+  - Compiled statically (`CGO_ENABLED=0 GOOS=darwin GOARCH=arm64`) with `tailscale.com v1.106.7` + `github.com/pion/turn/v4 v4.1.4`, stripping 68 unused subsystems via `featuretags.MinTags` (including `ts_omit_logtail` = zero log uploads to `log.tailscale.com`) and `-trimpath -ldflags="-s -w"`: **17 MB uncompressed / 6.78 MB gzipped**.
   - Memory-tuned (`GOMEMLIMIT=64MiB`, `GOGC=50`), push-notified via `WatchIPNBus(NotifyInitialState|NotifyInitialStatus)`, parent-pipe EOF clean exit, secrets strictly on stdin JSON (zero argv/env secrets).
   - **Host signaling:** Direct L4 `tsnet.ListenTLS(":8443")` → `127.0.0.1:47831` TCP splice (`sync.Pool` 32 KiB buffers, `TCP_NODELAY`, max 16 connections) + persistent `zoomtime-<8-hex>` hostname immune to macOS computer renames.
   - **Guest signaling:** Authenticated loopback TCP dial tunnel (`ZOOMTIME-DIAL <nonce> <host>.ts.net:8443`) + Node `tls.connect({ servername, rejectUnauthorized: true })` for full end-to-end TLS verification.
   - **WebRTC media bridge:** Loopback-only authenticated TURN-UDP (`turn:127.0.0.1:<port>?transport=udp`, 4 MiB socket buffers, 16-allocation cap, strict `100.64.0.0/10` + `fd7a:115c:a1e0::/48` peer IP allowlist) backed by `tsnet.ListenPacket("udp4", ...)` + `iceTransportPolicy: 'relay'` in `MediaPeer` to skip unreachable LAN/mDNS probing for 1-RTT ICE connect. Interoperates seamlessly with system `Tailscale.app` peers over the same tailnet.
-- **Electron integration & UI:** Added `src/embedded-tailscale.ts`, `networkMode: 'embedded' | 'system'` preference (default `'embedded'`), Settings Private network selector + Sign in / Sign out controls, onboarding/Connection card sign-in banner, honest Host offline/mismatch warnings, `scripts/build-net.mjs`, and pinned `com.cemsarp.zoomtime.net` signing in `src/release-signing.ts`, `forge.config.mts`, and `src/native-installation.ts`.
-- **Verification & cleanup:** `npm test` (173/173, including 5 new `tests/embedded-tailscale.test.ts` + tunneled TLS rejection test), `npm run typecheck`, `npm run lint` (0 warnings/errors), `npm run test:net` (6/6 Go `-race` tests), `npm run test:ui` (8/8 groups, 54 static buttons), live isolated `ZoomTimeNet` smoke test (**728 ms** cold start to Tailscale coordination auth URL, clean EOF exit `0`), `npm run make:arm64` (pinned signing verified on `ZoomTime.app`, `ZoomTimeCapture`, and `ZoomTimeNet`), and `git diff --check` all passed. Cleaned up disposable `out/` and `.webpack/` artifacts per the permanent cleanup rule.
+- **Guided first-time onboarding & Settings:** Live Step 1 network readiness card (`✓` completion badge, status pill, Sign in to Tailscale, fixed-URL Tailscale Users & DNS helpers), side-by-side Host (`2A`) & Join (`2B`) numbered checklists, quick-start tips bar with **Test camera & mic**, and **Private network** (`Built-in Tailscale` / `System Tailscale app`) switcher in Settings.
 - **Pending:** Physical two-Mac embedded-`tsnet` sign-in, Host/Guest calling across two real networks, embedded↔system interop verification, 3–5 peer CPU/memory profiling, and existing physical acceptance gates.
+
+## Fixed the v0.8.0 → v0.9.0 in-app update on this Mac
+
+The initial v0.8.0 test build differed from the published delta base. On fallback, the live CFNetwork log showed HTTP 500 from the local updater broker. The same release ZIP reproduced `Invalid package …/Contents/Resources/app.asar` in Electron because its patched write stream treats the incoming ASAR as a virtual archive. The previous isolated Squirrel test hosted the broker in Node, which does not have Electron’s ASAR filesystem hooks.
+
+Extraction uses Electron’s original filesystem write stream for physical ZIP entries. The corrected extractor unpacked the exact published v0.9.0 ZIP inside Electron and passed pinned app and helper verification. The native fixture suite now also exercises full ZIP extraction inside Electron. Native staging/install errors and full or delta transfer failures leave owner-only diagnostic JSON beside the recovery backup. URLs are redacted and the UI still shows a generic error message.
+
+After explicit approval, installed a temporary signed v0.8.0 diagnostic build at `/Applications/ZoomTime.app`. Settings reached Ready and **Restart to update** installed the published v0.9.0 and reopened the app. The bell showed **What’s new in ZoomTime 0.9.0**. The installed bundle matched the extracted release tree and both pinned signatures. The encrypted pairing was byte-for-byte unchanged, and all stored preferences matched the pre-update snapshot. Both the original verified rollback archive and the native updater’s verified backup were retained. All 171 unit tests, typecheck and lint passed. The extractor fix and diagnostics are part of the v0.9.1 release source. The published v0.9.0 bundle still has the full-download bug.
+
+## v0.9.0 testing prerelease published — 2026-12-20
+
+Published [v0.9.0](https://github.com/CemSarp/ZoomTime/releases/tag/v0.9.0) for friend testing with explicit user authorization while physical acceptance remains pending. The annotated tag points to clean source `c59f9041b046725ba6e343dbb3878f38a207c214`. GitHub’s sizes and SHA-256 digests matched all seven assets. The signed 54,970-byte delta reconstructed the exact v0.9.0 bundle from the published v0.8.0 ZIP. Anonymous GitHub discovery and the pinned native feed offered the update to v0.8.0 and found no newer build for v0.9.0.
+
+The exact release source passed 170 unit tests, typecheck, lint and the generated two-to-five-person mesh test. Native full-screen entry timed out twice on this Mac, including in a sequential run. The other 27 packaged checks at each Mini size passed when run separately. The timeout is disclosed in the public release notes. Second-Mac, actual network, Screen Recording consent and long-session evidence remain pending.
+
+## v0.9.0 release candidate — 2026-12-20
+
+The `ui-updates` candidate raises the combined screen and camera video ceiling to 12 Mb/s per sharing Mac. Lower quality settings still have lower limits. Packaging now requires readable release notes for the exact version so the bell can show them after installation, including offline. The published v0.8.0 app still uses the manual release check for its first upgrade. See [update behavior](docs/UPDATES.md) and [v0.9.0 release notes](docs/releases/v0.9.0.md).
+
+Signed the arm64 candidate and rebuilt it byte for byte using a verified delta from the published v0.8.0 bundle. The isolated packaged checks loaded v0.9.0 notes despite a profile that had already acknowledged older notes, then recorded acknowledgement of v0.9.0. Physical release evidence is tracked in [acceptance](docs/ACCEPTANCE.md).
+
+## Local `ui-updates` installation
+
+Built and installed the signed arm64 candidate from the current `ui-updates` worktree at `/Applications/ZoomTime.app`. The source still identifies as version `0.8.0` and uses call protocol v3. Verified the pinned signatures on the app and helper and ran the isolated packaged UI checks at both Mini sizes. ZoomTime was closed during replacement. The installed app then opened normally and stayed running with matching encrypted pairing and saved preferences.
+
+The previous signed bundle is saved as a verified ZIP under `~/Library/Application Support/ZoomTime Rollback/before-ui-updates-2026-12-18-TyasDS/ZoomTime.app.zip`. The archived copy was extracted, checked against the pinned signing policy, and matched to the previous app payload. The disposable `out/` and `.webpack/` directories were removed after verification. Physical Screen Recording permission and peer-network acceptance remain pending.
+
+## Screen sharing, searchable People and update notifications — 2026-12-19
+
+`ui-updates` branches from `main` at `6e98d48`. In a connected call, **••• → Share screen…** accepts a display or window and sends it beside the camera over each existing WebRTC connection. There is one capture track, no extra UDP path, and no extra recording file. The screen selection is one-use, gated to the trusted primary call frame, explicit user gesture and normal macOS consent. Call protocol v3 requires coordinated upgrades. The stored invitation and pairing formats remain v2.
+
+During sharing, the renderer caps aggregate outbound video at 12 Mb/s across up to four peers, reserves a portion for the selected camera quality, and keeps WebRTC congestion control active. Screen quality sets the next share’s maximum capture resolution. Viewers can pin the sharer’s tile. See [bandwidth and usage](docs/SCREEN_CAPTURE.md).
+
+The People card keeps its member list inside a scrollable region and keeps call selections through case-insensitive searches. The titlebar bell surfaces new releases and the installed version’s notes. Packaged startup and foreground discovery fetch only metadata. Installation, backup and restart use the existing updater flow.
+
+Local generated media reached all four viewers beside the camera, and the complete mesh suite passed. The first real user-launched Screen Recording grant, actual multi-Mac/two-network share, quiet-room acoustics, native Spaces behavior and long sessions remain physical acceptance gates. This iteration has no published version or installed-app replacement. [Verification](docs/VERIFICATION.md).
 
 ## v0.8.0 published & installed — 2026-12-18
 

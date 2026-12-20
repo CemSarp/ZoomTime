@@ -1,4 +1,4 @@
-import { createWriteStream } from 'node:fs';
+import { createWriteStream as nodeCreateWriteStream } from 'node:fs';
 import { requireAppleSilicon } from './platform.ts';
 import {
   access,
@@ -89,6 +89,10 @@ export async function extractApplication(
   archive: string,
   directory: string,
 ): Promise<string> {
+  // Treat the incoming app.asar as a physical file when copying its bytes.
+  const createWriteStream = process.versions.electron
+    ? (await import('node:original-fs')).createWriteStream
+    : nodeCreateWriteStream;
   await mkdir(directory, { mode: 0o700 });
   const zip = await openPromise(archive, {
     lazyEntries: true,

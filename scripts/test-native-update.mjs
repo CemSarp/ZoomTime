@@ -30,6 +30,28 @@ for(const version of ['0.5.0','0.5.1','0.5.2']){
  await verifyPinnedCode(app,policy,policy.appId);apps.push(app);console.log('Signed native fixture '+version);
 }
 const releases=[];for(let i=1;i<apps.length;i++)releases.push(await produceUpdate(apps[i],join(root,'releases'),apps[i-1]));
+// Run the extractor inside Electron too. A broker hosted by Node has no ASAR
+// filesystem hooks and cannot catch regressions while creating app.asar.
+const electronProbe = join(root, 'extract-in-electron.mjs');
+const extractedFull = join(mkdtempSync(join(root, 'electron-extract-')), 'verified');
+writeFileSync(electronProbe, `
+  import { app } from 'electron';
+  import { extractApplication } from ${JSON.stringify(new URL('../src/update-installer.ts', import.meta.url).href)};
+  app.setPath('userData', ${JSON.stringify(join(root, 'extract-profile'))});
+  try {
+    await extractApplication(
+      ${JSON.stringify(join(releases[0].directory, releases[0].full.name))},
+      ${JSON.stringify(extractedFull)},
+    );
+    app.exit(0);
+  } catch (error) {
+    console.error(error);
+    app.exit(1);
+  }
+`);
+execute(resolve('node_modules/electron/dist/Electron.app/Contents/MacOS/Electron'), [electronProbe]);
+assert.equal(treeDigest(join(extractedFull, 'ZoomTime.app')), treeDigest(apps[1]));
+console.log('Electron extracted the exact signed full bundle from ZIP');
 const versions=['0.5.0','0.5.1','0.5.2'];let downloads=[];
 const previousRows=existsSync(events)?readFileSync(events,'utf8').trim().split('\n').filter(Boolean).length:0;
 const records=()=>existsSync(events)?readFileSync(events,'utf8').trim().split('\n').filter(Boolean).map(JSON.parse).slice(previousRows):[];

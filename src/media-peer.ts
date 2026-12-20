@@ -2,6 +2,7 @@ import {
   validLoopbackTurnUrl,
   type LoopbackIceConfig,
 } from './calling-state.ts';
+import { CALL_PROTOCOL_VERSION } from './protocol.ts';
 import type {
   ClientMessage,
   MediaStatus,
@@ -12,6 +13,7 @@ export interface MediaPeerState {
   connection: string;
   stale: boolean;
   error: string | null;
+  screenError?: string;
   audioLevel: number | null;
   stats: Record<string, string | number>;
 }
@@ -22,6 +24,7 @@ interface PeerOptions {
   stream: MediaStream;
   remote: HTMLVideoElement;
   iceConfig?: LoopbackIceConfig;
+  remoteScreen?(): HTMLVideoElement;
   send(message: ClientMessage): Promise<void>;
   changed(): void;
 }
@@ -31,6 +34,12 @@ export class MediaPeer {
   private options: PeerOptions;
   private snapshot: PeerSnapshot;
   private stream: MediaStream;
+  private sharing: {
+    track: MediaStreamTrack;
+    camera: number;
+    screen: number;
+  } | null = null;
+  private shareVideo: HTMLVideoElement | null = null;
   private remoteMedia: MediaStatus = { audio: false, video: false };
   private value: MediaPeerState = {
     connection: 'new',
@@ -94,6 +103,14 @@ export class MediaPeer {
     this.connection = peer;
     peer.ontrack = (event) => {
       if (this.closed) return;
+      if (event.transceiver && event.transceiver === this.screenTransceiver()) {
+        this.shareVideo = this.options.remoteScreen?.() ?? null;
+        if (this.shareVideo) {
+          this.shareVideo.srcObject = new MediaStream([event.track]);
+          void this.shareVideo.play().catch(() => {});
+        }
+        return;
+      }
       const remote = this.options.remote;
       const stream =
         remote.srcObject instanceof MediaStream
@@ -151,9 +168,14 @@ export class MediaPeer {
   private valid(generation: number): boolean {
     return !this.closed && this.snapshot.generation === generation;
   }
-  private base() {
+  private base(): {
+    v: typeof CALL_PROTOCOL_VERSION;
+    callId: string;
+    pairId: string;
+    generation: number;
+  } {
     return {
-      v: 2 as const,
+      v: CALL_PROTOCOL_VERSION,
       callId: this.options.callId,
       pairId: this.snapshot.id,
       generation: this.snapshot.generation,
@@ -185,7 +207,7 @@ export class MediaPeer {
       this.earlyIce = [];
       this.localIce = [];
       this.confirmedGeneration = 0;
-      this.last.frameAt = Date.now();
+      if (!this.value.stale) this.last.frameAt = Date.now();
     } else if (
       wasPhase !== 'reconnecting' &&
       snapshot.phase === 'reconnecting'
@@ -212,9 +234,11 @@ export class MediaPeer {
     this.confirmConnected();
   }
   private async attachTracks(): Promise<void> {
+    const screen = this.screenTransceiver();
     for (const transceiver of this.connection.getTransceivers()) {
       if (this.closed) return;
       transceiver.direction = 'sendrecv';
+      if (transceiver === screen) continue;
       transceiver.sender.setStreams(this.stream);
       await transceiver.sender.replaceTrack(
         this.stream
@@ -222,6 +246,72 @@ export class MediaPeer {
           .find((t) => t.kind === transceiver.receiver.track.kind) ?? null,
       );
     }
+  }
+  private screenTransceiver(): RTCRtpTransceiver | undefined {
+    return this.connection
+      .getTransceivers()
+      .filter((t) => t.receiver.track.kind === 'video')[1];
+  }
+  setScreen(sharing: MediaPeer['sharing']): Promise<void> {
+    if (
+      this.sharing?.track === sharing?.track &&
+      this.sharing?.camera === sharing?.camera &&
+      this.sharing?.screen === sharing?.screen
+    )
+      return Promise.resolve();
+    this.sharing = sharing;
+    this.value.screenError = undefined;
+    const operation = this.queue.then(() => this.applyScreen());
+    this.queue = operation.catch(() => {});
+    return operation;
+  }
+  private async applyScreen(): Promise<void> {
+    const screen = this.screenTransceiver()?.sender;
+    if (
+      this.closed ||
+      !screen ||
+      this.connection.signalingState !== 'stable' ||
+      !this.connection.remoteDescription
+    )
+      return;
+    const camera = this.connection
+      .getTransceivers()
+      .find((t) => t.receiver.track.kind === 'video')?.sender;
+    const sharing = this.sharing;
+    if (!sharing && screen.track) await screen.replaceTrack(null);
+    if (camera)
+      await this.limitVideo(
+        camera,
+        sharing?.camera || undefined,
+        sharing ? 15 : undefined,
+      );
+    if (sharing && sharing.track.readyState === 'live') {
+      await this.limitVideo(screen, sharing.screen, 30);
+      if (
+        !this.closed &&
+        this.sharing === sharing &&
+        screen.track !== sharing.track
+      )
+        await screen.replaceTrack(sharing.track);
+    }
+  }
+  private async limitVideo(
+    sender: RTCRtpSender,
+    bitrate?: number,
+    fps?: number,
+  ): Promise<void> {
+    const parameters = sender.getParameters();
+    const encoding = parameters.encodings[0];
+    if (
+      !encoding ||
+      (encoding.maxBitrate === bitrate && encoding.maxFramerate === fps)
+    )
+      return;
+    if (bitrate === undefined) delete encoding.maxBitrate;
+    else encoding.maxBitrate = bitrate;
+    if (fps === undefined) delete encoding.maxFramerate;
+    else encoding.maxFramerate = fps;
+    await sender.setParameters(parameters);
   }
   async replaceTracks(stream: MediaStream): Promise<void> {
     this.stream = stream;
@@ -247,6 +337,7 @@ export class MediaPeer {
           direction: 'sendrecv',
           streams: [this.stream],
         });
+      peer.addTransceiver('video', { direction: 'sendrecv' });
     }
     await this.attachTracks();
     if (!this.valid(generation)) return;
@@ -340,6 +431,17 @@ export class MediaPeer {
         if (!this.valid(generation)) return;
         this.rememberLocal(generation);
       }
+      if (this.sharing) {
+        try {
+          await this.applyScreen();
+        } catch {
+          if (!this.closed) {
+            this.value.screenError =
+              'Screen sharing failed for this participant.';
+            this.changed();
+          }
+        }
+      }
       this.confirmConnected();
     });
   }
@@ -405,12 +507,16 @@ export class MediaPeer {
         repliesReceived = 0,
         audioLevel: number | null = null,
         pair: RTCStats | undefined;
+      const screenMid = this.screenTransceiver()?.mid;
       reports.forEach((report) => {
         if (report.type === 'outbound-rtp') sent += report.bytesSent ?? 0;
         if (report.type === 'inbound-rtp') {
           received += report.bytesReceived ?? 0;
           lost += report.packetsLost ?? 0;
-          if (report.kind === 'video') {
+          if (
+            report.kind === 'video' &&
+            (!screenMid || report.mid !== screenMid)
+          ) {
             frames += report.framesReceived ?? report.framesDecoded ?? 0;
             decoded += report.framesDecoded ?? 0;
           }
@@ -551,6 +657,10 @@ export class MediaPeer {
     this.connection.close();
     this.options.remote.srcObject = null;
     this.options.remote.pause();
+    if (this.shareVideo) {
+      this.shareVideo.srcObject = null;
+      this.shareVideo.pause();
+    }
     this.value.audioLevel = null;
     this.earlyIce = [];
     this.localIce = [];

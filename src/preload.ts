@@ -10,6 +10,10 @@ import type { ScreenCaptureState } from './screen-capture.ts';
 import type { CallHistoryEntry } from './call-history.ts';
 
 const bridge: ZoomTimeBridge = {
+  listCallScreenSources: (callId) =>
+    ipcRenderer.invoke('screen:call-sources', callId),
+  chooseCallScreenSource: (callId, id) =>
+    ipcRenderer.invoke('screen:call-source', callId, id),
   getScreenCaptureState: () => ipcRenderer.invoke('screen:state'),
   openScreenCaptureSettings: () => ipcRenderer.invoke('screen:settings'),
   resetScreenCapturePermission: () =>
@@ -29,6 +33,8 @@ const bridge: ZoomTimeBridge = {
     return () => ipcRenderer.removeListener('screen:state', handler);
   },
   getUpdateState: () => ipcRenderer.invoke('updates:state'),
+  readUpdateNotes: (version) =>
+    ipcRenderer.invoke('updates:read-notes', version),
   checkForUpdates: () => ipcRenderer.invoke('updates:check'),
   downloadUpdate: () => ipcRenderer.invoke('updates:download'),
   revealUpdate: () => ipcRenderer.invoke('updates:reveal'),

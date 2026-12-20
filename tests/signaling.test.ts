@@ -1,3 +1,4 @@
+import { CALL_PROTOCOL_VERSION } from '../src/protocol.ts';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
@@ -5,10 +6,10 @@ import { once } from 'node:events';
 import WebSocket from 'ws';
 import { startSignaling } from '../src/signaling.ts';
 import { hostFixture, id, waitFor } from './group-fixtures.ts';
-const wire = (message: object) => JSON.stringify({ v: 2, ...message });
+const wire = (message: object) => JSON.stringify({ v: CALL_PROTOCOL_VERSION, ...message });
 test('five real loopback sockets authenticate identities; unauthorized, duplicate, legacy and browser clients fail', async () => {
   const host = hostFixture(), server = await startSignaling(host, 0), owned: WebSocket[] = [];
-  const open = (token: string, version = '2', origin?: string) => {
+  const open = (token: string, version = String(CALL_PROTOCOL_VERSION), origin?: string) => {
     const ws = new WebSocket(`ws://127.0.0.1:${server.port}/zoomtime`, { headers: { Authorization: `Bearer ${token}`, 'X-ZoomTime-Protocol': version }, origin });
     owned.push(ws); ws.on('error', () => {}); return ws;
   };
@@ -28,7 +29,7 @@ test('five real loopback sockets authenticate identities; unauthorized, duplicat
 test('binary, oversized, malformed and excessive control messages close only the offending member', async () => {
   for (const kind of ['binary', 'oversized', 'malformed', 'rate']) {
     const host = hostFixture(), server = await startSignaling(host, 0);
-    const ws = new WebSocket(`ws://127.0.0.1:${server.port}/zoomtime`, { headers: { Authorization: `Bearer ${host.members[1].token}`, 'X-ZoomTime-Protocol': '2' } }); ws.on('error',()=>{});
+    const ws = new WebSocket(`ws://127.0.0.1:${server.port}/zoomtime`, { headers: { Authorization: `Bearer ${host.members[1].token}`, 'X-ZoomTime-Protocol': String(CALL_PROTOCOL_VERSION) } }); ws.on('error',()=>{});
     try {
       await once(ws,'open'); const closed = once(ws,'close');
       if (kind === 'binary') ws.send(Buffer.from('binary'));
@@ -41,7 +42,7 @@ test('binary, oversized, malformed and excessive control messages close only the
 });
 test('traffic control budget survives authenticated reconnection', async () => {
   const host=hostFixture(), server=await startSignaling(host,0), owned:WebSocket[]=[];
-  const open=()=>{const ws=new WebSocket(`ws://127.0.0.1:${server.port}/zoomtime`,{headers:{Authorization:`Bearer ${host.members[1].token}`,'X-ZoomTime-Protocol':'2'}}); ws.on('error',()=>{});owned.push(ws);return ws;};
+  const open=()=>{const ws=new WebSocket(`ws://127.0.0.1:${server.port}/zoomtime`,{headers:{Authorization:`Bearer ${host.members[1].token}`,'X-ZoomTime-Protocol':String(CALL_PROTOCOL_VERSION)}}); ws.on('error',()=>{});owned.push(ws);return ws;};
   try {
     const first=open();let replies=0;first.on('message',()=>replies++);await once(first,'open');
     for(let i=0;i<100;i++)first.send(wire({type:'sync'}));await waitFor(()=>replies>=101);
@@ -52,10 +53,10 @@ test('traffic control budget survives authenticated reconnection', async () => {
 test('four authorized pair budgets allow mesh ICE bursts without lending one pair another pair budget', async () => {
   const host=hostFixture(),server=await startSignaling(host,0),owned:WebSocket[]=[];
   try {
-    for(const m of host.members){const ws=new WebSocket(`ws://127.0.0.1:${server.port}/zoomtime`,{headers:{Authorization:`Bearer ${m.token}`,'X-ZoomTime-Protocol':'2'}});ws.on('error',()=>{});owned.push(ws);await once(ws,'open');}
+    for(const m of host.members){const ws=new WebSocket(`ws://127.0.0.1:${server.port}/zoomtime`,{headers:{Authorization:`Bearer ${m.token}`,'X-ZoomTime-Protocol':String(CALL_PROTOCOL_VERSION)}});ws.on('error',()=>{});owned.push(ws);await once(ws,'open');}
     await waitFor(()=>host.members.every(m=>server.coordinator.isOnline(m.id)));
-    server.coordinator.receive(id(1),{v:2,type:'request',operationId:id(101),targetIds:[2,3,4,5].map(id)},Date.now());
-    for(const n of [2,3,4,5])server.coordinator.receive(id(n),{v:2,type:'accept',callId:server.coordinator.snapshot!.id,invitationId:server.coordinator.snapshot!.members.find(m=>m.id===id(n))!.invitationId!,operationId:id(100+n)},Date.now());
+    server.coordinator.receive(id(1),{v:CALL_PROTOCOL_VERSION,type:'request',operationId:id(101),targetIds:[2,3,4,5].map(id)},Date.now());
+    for(const n of [2,3,4,5])server.coordinator.receive(id(n),{v:CALL_PROTOCOL_VERSION,type:'accept',callId:server.coordinator.snapshot!.id,invitationId:server.coordinator.snapshot!.members.find(m=>m.id===id(n))!.invitationId!,operationId:id(100+n)},Date.now());
     const call=server.coordinator.snapshot!;
     let routed=0;for(const ws of owned.slice(1))ws.on('message',data=>{if(JSON.parse(data.toString()).type==='ice')routed++;});
     const pairs=call.pairs.filter(p=>p.a===id(1));

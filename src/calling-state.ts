@@ -68,4 +68,4 @@ export function validLoopbackTurnUrl(value: unknown): value is string {
 }
 export type CaptureAction =
   | (StartCall & { operationId: string })
-  | { action: 'camera' | 'devices'; callId: string };
+  | { action: 'camera' | 'devices' | 'screen'; callId: string };

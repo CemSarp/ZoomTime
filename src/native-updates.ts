@@ -1,4 +1,8 @@
-import { fetchReleases, type UpdateState } from './updates.ts';
+import {
+  fetchReleases,
+  installedReleaseNotes,
+  type UpdateState,
+} from './updates.ts';
 import { selectNativeRelease } from './native-feed.ts';
 export interface NativeDriver {
   on(event: string, listener: (...args: unknown[]) => void): unknown;
@@ -11,6 +15,10 @@ export interface NativeSession {
   close(): Promise<void>;
   verifyRestart(): Promise<void>;
   recoveryPath(): Promise<string>;
+  recordNativeError?(
+    phase: 'downloading' | 'installing',
+    error: unknown,
+  ): Promise<void>;
 }
 export type NativePreparation = (
   release: NonNullable<ReturnType<typeof selectNativeRelease>>,
@@ -29,6 +37,8 @@ export class NativeUpdates {
   private prepare: NativePreparation;
   private changed: (state: UpdateState) => void;
   private load: typeof fetchReleases;
+  private notes?: string;
+  private checkedAt: number | null = null;
   constructor(
     current: string,
     arch: string,
@@ -36,6 +46,7 @@ export class NativeUpdates {
     prepare: NativePreparation,
     changed: (state: UpdateState) => void,
     load = fetchReleases,
+    bundledNotes?: string,
   ) {
     this.current = current;
     this.arch = arch;
@@ -43,26 +54,39 @@ export class NativeUpdates {
     this.prepare = prepare;
     this.changed = changed;
     this.load = load;
+    this.notes = bundledNotes;
     this.state = {
       status: 'idle',
       currentVersion: current,
+      installedNotes: this.notes,
       message:
-        'Updates run only when you ask. Update prepares installation on the next quit; Restart applies it now.',
+        'ZoomTime checks for releases when you open it. Download and restart are up to you.',
     };
-    driver.on('error', () => {
-      if (
-        !this.disposed &&
-        ['downloading', 'installing'].includes(this.state.status)
-      )
+    driver.on('error', (error) => {
+      const phase = this.state.status;
+      if (!this.disposed && (phase === 'downloading' || phase === 'installing')) {
+        this.recordNativeError(phase, error);
         void this.fail();
+      }
     });
     driver.on('update-downloaded', () => {
       if (!this.disposed && this.state.status === 'downloading')
         void this.ready();
     });
   }
+  private recordNativeError(
+    phase: 'downloading' | 'installing',
+    error: unknown,
+  ) {
+    // A diagnostic write failure must never hide the updater's failure state.
+    void this.session?.recordNativeError?.(phase, error).catch(() => {});
+  }
   private publish(value: Omit<UpdateState, 'currentVersion'>) {
-    this.state = { currentVersion: this.current, ...value };
+    this.state = {
+      currentVersion: this.current,
+      ...value,
+      installedNotes: this.notes,
+    };
     this.changed(this.state);
   }
   private async fail() {
@@ -98,16 +122,15 @@ export class NativeUpdates {
     )
       return;
     this.busy = true;
+    this.checkedAt = Date.now();
     this.selected = null;
     const epoch = ++this.epoch;
     this.publish({ status: 'checking', message: 'Checking GitHub…' });
     try {
-      const selected = selectNativeRelease(
-        await this.load(),
-        this.current,
-        this.arch,
-      );
+      const metadata = await this.load();
       if (this.disposed || epoch !== this.epoch) return;
+      this.notes ??= installedReleaseNotes(metadata, this.current);
+      const selected = selectNativeRelease(metadata, this.current, this.arch);
       this.selected = selected;
       this.publish(
         selected
@@ -127,6 +150,13 @@ export class NativeUpdates {
     } finally {
       if (epoch === this.epoch) this.busy = false;
     }
+  }
+  checkOnFocus(): Promise<void> | undefined {
+    if (
+      this.checkedAt === null ||
+      Date.now() - this.checkedAt >= 12 * 60 * 60_000
+    )
+      return this.check();
   }
   async download() {
     if (
@@ -166,8 +196,13 @@ export class NativeUpdates {
         return;
       }
       this.session = session;
-      this.driver.setFeedURL({ url: session.feedUrl, serverType: 'json' });
-      this.driver.checkForUpdates();
+      try {
+        this.driver.setFeedURL({ url: session.feedUrl, serverType: 'json' });
+        this.driver.checkForUpdates();
+      } catch (error) {
+        this.recordNativeError('downloading', error);
+        throw error;
+      }
     } catch {
       if (!this.disposed && epoch === this.epoch) await this.fail();
     }
@@ -209,7 +244,12 @@ export class NativeUpdates {
         version: this.selected!.release.version,
         message: 'Restarting to finish the verified update…',
       });
-      this.driver.quitAndInstall();
+      try {
+        this.driver.quitAndInstall();
+      } catch (error) {
+        this.recordNativeError('installing', error);
+        throw error;
+      }
     } catch {
       await this.fail();
     } finally {

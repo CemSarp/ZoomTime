@@ -37,6 +37,7 @@ export class ActiveSpeaker {
 interface Tile {
   root: HTMLElement;
   video: HTMLVideoElement;
+  screen?: HTMLVideoElement;
   name: HTMLElement;
   status: HTMLElement;
   pin: HTMLButtonElement;
@@ -77,6 +78,7 @@ export class GroupVideoView {
       pin = document.createElement('button');
     root.className = 'video-tile';
     root.dataset.participantId = id;
+    video.className = 'participant-camera';
     video.autoplay = true;
     video.playsInline = true;
     video.disablePictureInPicture = true;
@@ -125,6 +127,22 @@ export class GroupVideoView {
     this.tiles.set(id, tile);
     this.layout();
     return video;
+  }
+  remoteScreen(id: string): HTMLVideoElement {
+    this.remote(id);
+    const tile = this.tiles.get(id)!;
+    if (tile.screen) return tile.screen;
+    const screen = document.createElement('video');
+    screen.className = 'participant-screen';
+    screen.autoplay = true;
+    screen.playsInline = true;
+    screen.disablePictureInPicture = true;
+    screen.muted = true;
+    screen.hidden = true;
+    screen.addEventListener('loadeddata', this.changed);
+    tile.root.append(screen);
+    tile.screen = screen;
+    return screen;
   }
   remove(id: string): void {
     this.tiles.get(id)?.volumeRow.remove();
@@ -189,9 +207,30 @@ export class GroupVideoView {
       const membership = call?.members.find((m) => m.id === id),
         peer = state.peers[id];
       const name = names.get(id) ?? 'Participant';
+      const sharing = !!(
+        membership?.media.screen && peer?.connection === 'connected'
+      );
+      const screenReady = !!(
+        sharing &&
+        tile.screen &&
+        tile.screen.readyState >= 2
+      );
+      if (tile.screen) {
+        if (tile.screen.hidden === screenReady)
+          tile.screen.hidden = !screenReady;
+        setAttr(tile.screen, 'aria-label', `${name}’s shared screen`);
+      }
+      const sharingState = String(screenReady);
+      if (tile.root.dataset.sharing !== sharingState)
+        tile.root.dataset.sharing = sharingState;
       setText(tile.volumeRow.children[0], name);
       setAttr(tile.volumeInput, 'aria-label', `${name} volume`);
-      setText(tile.name, `${name}${membership?.media.audio ? '' : ' · muted'}`);
+      setText(
+        tile.name,
+        sharing
+          ? `${name} · Screen`
+          : `${name}${membership?.media.audio ? '' : ' · muted'}`,
+      );
       setAttr(tile.video, 'aria-label', `${name} video`);
       setAttr(
         tile.pin,
@@ -206,7 +245,8 @@ export class GroupVideoView {
       );
       const liveStr = String(visible);
       if (tile.root.dataset.live !== liveStr) tile.root.dataset.live = liveStr;
-      if (tile.status.hidden !== visible) tile.status.hidden = visible;
+      if (tile.status.hidden !== (visible || screenReady))
+        tile.status.hidden = visible || screenReady;
       setText(
         tile.status,
         peer?.connection === 'failed'
@@ -215,9 +255,11 @@ export class GroupVideoView {
             ? 'Video interrupted'
             : peer?.connection !== 'connected'
               ? 'Connecting…'
-              : !membership?.media.video
-                ? 'Camera off'
-                : 'Waiting for video…',
+              : sharing
+                ? 'Waiting for shared screen…'
+                : !membership?.media.video
+                  ? 'Camera off'
+                  : 'Waiting for video…',
       );
       if (peer && membership?.status === 'joined' && membership.media.audio)
         levels[id] = peer;

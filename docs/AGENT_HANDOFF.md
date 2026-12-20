@@ -1,6 +1,6 @@
 # ZoomTime: agent orientation and open investigations
 
-Updated 2026-11-27. This file is for any coding agent or maintainer. It is a navigation and investigation guide; the current user request, applicable `AGENTS.md` instructions, and live repository and device state take precedence over historical notes. Do not infer that a historical release or installation authorization applies to a new iteration.
+Updated 2026-12-19. Use this guide with the current user request, applicable `AGENTS.md` and live repository and device state. Release and installation authorizations apply to their stated iterations.
 
 ## Start here
 
@@ -24,7 +24,13 @@ For code changes, the project instructions require focused behavioral tests for 
 | Pairing and invitations | `src/pairing.ts`, `src/protocol.ts`, `src/calling-service.ts`, `tests/pairing.test.ts`, `tests/calling-service.test.ts` |
 | UI and privileged bridge | `src/index.html`, `src/renderer.ts`, `src/bridge.ts`, `src/preload.ts`, `src/main.ts` |
 | Microphone and peer audio | `src/audio-processing.ts`, `src/media-call.ts`, `src/media-peer.ts`, `src/call-view.ts`, `src/device-check.ts` and corresponding tests |
+| In-call screen share and upload budget | `src/main.ts`, `src/security.ts`, `src/media-call.ts`, `src/media-peer.ts`, `src/screen-share-quality.ts`, [capture guide](SCREEN_CAPTURE.md) |
+| Release notifications and notes | `src/native-updates.ts`, `src/updates.ts`, `src/renderer.ts`, [update guide](UPDATES.md) |
 | Existing echo design and evidence | [live echo plan](superpowers/plans/2026-10-21-live-speaker-echo.md), [verification](VERIFICATION.md) |
+
+## Current branch work
+
+`ui-updates` starts from published v0.8.0 plus the README screenshot commits. The earlier `feature/partner-screen-sharing` worktree contains a Swift pipe/WebCodecs prototype. This branch uses Electron’s native display track with a second video transceiver and protocol v3. Update all members together and keep the existing pairings. Start with the [latest handoff](../HANDOFF.md) and [verification evidence](VERIFICATION.md) for local results and physical gates.
 
 ## Open: quiet-room acoustic noise
 

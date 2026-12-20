@@ -14,8 +14,9 @@ assert.equal(process.platform, 'darwin', 'Packaged UI checks require macOS');
 assert.ok(existsSync(executable), 'Run npm run make:arm64 first, or pass an app bundle path');
 async function smoke(minimum) {
   const userData = mkdtempSync(join(tmpdir(), 'zoomtime-smoke-'));
-  if (minimum) writeFileSync(join(userData, 'window-bounds.json'), JSON.stringify({ version: 1,
-    normal: { x: 40, y: 40, width: 640, height: 420 }, mini: { x: 40, y: 40, width: 160, height: 90 } }));
+  writeFileSync(join(userData, 'window-bounds.json'), JSON.stringify({ version: 1,
+    preferences: { lastReadUpdate: '0.7.0' },
+    ...(minimum ? { normal: { x: 40, y: 40, width: 640, height: 420 }, mini: { x: 40, y: 40, width: 160, height: 90 } } : {}) }));
   const server = createServer();
   await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
   const port = server.address().port;
@@ -82,14 +83,25 @@ async function smoke(minimum) {
     assert.equal(await evaluate('typeof require'), 'undefined');
     assert.equal(await evaluate('typeof process'), 'undefined');
     assert.equal(await evaluate('isSecureContext'), true);
-    assert.deepEqual(await evaluate('Object.keys(window.zoomtime).sort()'), ['addMember', 'renameMember', 'revokeMember', 'authorizeCapture', 'close', 'copyInvitation', 'createHost', 'getCallingState', 'getState', 'importInvitation', 'updateEndpoint', 'repairHostEndpoint', 'onCallEvent', 'onIncomingAction', 'onState', 'onSettings', 'releaseCapture', 'resetPairing', 'restore', 'retryConnection', 'sendSignal', 'setMode', 'setPreferences', 'setupHost', 'setFullScreen', 'minimize', 'authorizeDeviceCheck', 'releaseDeviceCheck', 'getUpdateState', 'checkForUpdates', 'downloadUpdate', 'revealUpdate', 'installUpdate', 'onUpdateState', 'getScreenCaptureState', 'openScreenCaptureSettings', 'resetScreenCapturePermission', 'discoverScreenSources', 'startScreenCapture', 'stopScreenCapture', 'revealScreenCapture', 'onScreenCaptureState', 'testIncomingRing', 'chooseRingtone', 'resetRingtone', 'getCallHistory', 'clearCallHistory', 'onCallHistory'].sort());
+    assert.deepEqual(await evaluate('Object.keys(window.zoomtime).sort()'), ['addMember', 'renameMember', 'revokeMember', 'authorizeCapture', 'close', 'copyInvitation', 'createHost', 'getCallingState', 'getState', 'importInvitation', 'updateEndpoint', 'repairHostEndpoint', 'onCallEvent', 'onIncomingAction', 'onState', 'onSettings', 'releaseCapture', 'resetPairing', 'restore', 'retryConnection', 'sendSignal', 'setMode', 'setPreferences', 'setupHost', 'setFullScreen', 'minimize', 'authorizeDeviceCheck', 'releaseDeviceCheck', 'getUpdateState', 'readUpdateNotes', 'checkForUpdates', 'downloadUpdate', 'revealUpdate', 'installUpdate', 'onUpdateState', 'getScreenCaptureState', 'openScreenCaptureSettings', 'resetScreenCapturePermission', 'discoverScreenSources', 'startScreenCapture', 'stopScreenCapture', 'revealScreenCapture', 'onScreenCaptureState', 'listCallScreenSources', 'chooseCallScreenSource', 'testIncomingRing', 'chooseRingtone', 'resetRingtone', 'getCallHistory', 'clearCallHistory', 'onCallHistory'].sort());
     const updater = await evaluate('window.zoomtime.getUpdateState()');
-    assert.equal(updater.status, 'idle', 'No network check runs at startup');
+    assert.ok(['idle', 'checking', 'current', 'available', 'error'].includes(updater.status), 'Startup discovery never stages an update');
     assert.equal(updater.currentVersion, JSON.parse(readFileSync('package.json','utf8')).version);
-    assert.deepEqual(Object.keys(updater).sort(), ['currentVersion','message','status']);
+    assert.ok(Object.keys(updater).every(key => ['currentVersion','installedNotes','message','status','version','prerelease','canReveal'].includes(key)));
     assert.equal(await evaluate('window.zoomtime.revealUpdate().then(()=>false,()=>true)'),true,'Unverified files cannot be revealed');
-    await evaluate('window.zoomtime.downloadUpdate()');
-    assert.equal((await evaluate('window.zoomtime.getUpdateState()')).status,'idle','Downloading requires an available newer release');
+    assert.equal(await evaluate("window.zoomtime.listCallScreenSources('not-a-call').then(()=>false,()=>true)"), true, 'Unpaired apps cannot list screens for a call');
+    assert.equal(await evaluate("navigator.mediaDevices.getDisplayMedia({video:true,audio:false}).then(s=>{s.getTracks().forEach(t=>t.stop());return false},e=>e.name==='NotAllowedError')"), true, 'Display capture is denied without an explicitly selected source');
+    assert.ok(updater.installedNotes, 'The signed bundle must supply the installed version’s release notes');
+    {
+      assert.equal(await evaluate("document.getElementById('notification-dot').hidden"), false, 'Previously read notes do not dismiss a new version');
+      assert.equal(await evaluate("document.getElementById('open-notifications').click(); document.getElementById('notification-notes-body').textContent"), updater.installedNotes);
+      await evaluate("document.getElementById('close-notifications').click()");
+      for (let i = 0; i < 30; i++) {
+        if ((await evaluate('window.zoomtime.getState()')).preferences.lastReadUpdate === updater.currentVersion) break;
+        await delay(50);
+      }
+      assert.equal((await evaluate('window.zoomtime.getState()')).preferences.lastReadUpdate, updater.currentVersion);
+    }
     assert.equal(await evaluate("window.zoomtime.authorizeCapture('call').then(()=>false,()=>true)"), true, 'Unpaired apps cannot authorize capture');
     assert.equal(await evaluate("window.zoomtime.sendSignal({v:1,type:'request'}).then(()=>false,()=>true)"), true, 'Unpaired apps cannot signal a call');
     assert.deepEqual(await evaluate("window.zoomtime.getCallingState().then(s=>Object.keys(s).sort())"), ['busy','call','endpoint','error','groupId','hostId','members','network','role','selfId'].sort());
@@ -299,7 +311,7 @@ async function smoke(minimum) {
 
       assert.equal(await evaluate("getComputedStyle(document.getElementById('open-settings')).backgroundColor==='rgba(0, 0, 0, 0)'"),false,'Settings has a visible button surface');
       assert.equal(await evaluate("document.getElementById('check-video').srcObject===null&&document.getElementById('check-listen').disabled"),true,'Opening settings never captures or enables voice monitoring');
-      assert.equal(await evaluate("document.getElementById('update-download').hidden&&document.getElementById('update-reveal').hidden&&document.getElementById('update-install').hidden"),true,'No update is downloaded implicitly');
+      assert.equal(await evaluate("document.getElementById('update-progress').hidden&&document.getElementById('update-reveal').hidden&&document.getElementById('update-install').hidden"),true,'No update is downloaded implicitly');
       await evaluate("document.getElementById('update-check').click()");
       for (let attempt=0;attempt<200;attempt++) {
         const update = await evaluate('window.zoomtime.getUpdateState()');
@@ -352,7 +364,7 @@ async function smoke(minimum) {
       packagedBundle: bundle, checks: ['bundled secure origin', 'no renderer Node', 'narrow bridge', 'production CSP',
         'blocked network/new window/navigation', 'invalid IPC rejected', 'unpaired capture and signaling denied', 'camera/microphone capture denied', 'renderer identity continuity', 'duplicate instance reuses renderer',
         minimum ? '160x90 mini' : '320x180 mini', 'controls fit native window', 'hover exposes controls', 'Tab reaches restore and close',
-        'Enter and Escape restore', 'optional mini self-preview and mirror are local only', 'preferences validation','local call volume input, IPC validation, saved setting and both Mini layouts', 'symbol-only media controls with accessible labels', 'three-dot menu without disclosure arrow and no unpaired People action', 'reduced-motion control transitions', 'explicit local device check, meter, monitor and cleanup (normal-size run)', 'red Reset and bordered Settings', 'update IPC exposes no paths or arbitrary requests; no startup update/download', 'explicit Settings update result (normal-size run; see liveUpdateCheck for rate limits)', 'native full screen to mini and Dock minimize (normal-size run)', 'Settings dialog and system light/dark appearance', 'normal bounds restored', 'five repeated transitions', 'real packaged safeStorage and authenticated host', 'encrypted pairing survives retry', 'pairing reset'],
+        'Enter and Escape restore', 'optional mini self-preview and mirror are local only', 'preferences validation','local call volume input, IPC validation, saved setting and both Mini layouts', 'symbol-only media controls with accessible labels', 'three-dot menu without disclosure arrow and no unpaired People action', 'reduced-motion control transitions', 'explicit local device check, meter, monitor and cleanup (normal-size run)', 'red Reset and bordered Settings', 'update IPC exposes no paths or arbitrary requests; startup discovery without staging or installation', 'explicit Settings update result (normal-size run; see liveUpdateCheck for rate limits)', 'native full screen to mini and Dock minimize (normal-size run)', 'Settings dialog and system light/dark appearance', 'normal bounds restored', 'five repeated transitions', 'real packaged safeStorage and authenticated host', 'encrypted pairing survives retry', 'pairing reset'],
       directCaptureDenial: captureDenial === 'NotAllowedError' ? 'rejected with NotAllowedError before explicit call authorization' : `inconclusive: ${captureDenial}`,
       liveUpdateCheck: minimum ? 'tested in normal-size run' : await evaluate('window.zoomtime.getUpdateState()'),
       physicalFullScreenGate: 'user reports own Mac passing; partner Mac pending', rendererSession };

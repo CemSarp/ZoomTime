@@ -1,3 +1,4 @@
+import { CALL_PROTOCOL_VERSION } from './protocol.ts';
 import {
   approvedEndpoint,
   identifier,
@@ -145,7 +146,9 @@ export class CallingService {
     )
       throw new Error('Capture requires an explicit available call action.');
     if (
-      (value.action === 'camera' || value.action === 'devices') &&
+      (value.action === 'camera' ||
+        value.action === 'devices' ||
+        value.action === 'screen') &&
       keys(value, ['action', 'callId']) &&
       value.callId === call?.id &&
       own?.status === 'joined' &&
@@ -167,7 +170,7 @@ export class CallingService {
       )
     )
       pending = {
-        v: 2,
+        v: CALL_PROTOCOL_VERSION,
         type: 'request',
         operationId: value.operationId,
         targetIds: [...value.targetIds],
@@ -182,7 +185,7 @@ export class CallingService {
       !this.dismissed.includes(String(value.invitationId))
     )
       pending = {
-        v: 2,
+        v: CALL_PROTOCOL_VERSION,
         type: 'accept',
         operationId: value.operationId,
         callId: call!.id,
@@ -400,13 +403,17 @@ export class CallingService {
       this.dismissed = this.dismissed.slice(-32);
       if (notify)
         this.client?.send({
-          v: 2,
+          v: CALL_PROTOCOL_VERSION,
           type: 'reject',
           callId: call!.id,
           invitationId: own.invitationId,
         });
     } else if (own?.status === 'joined' && notify)
-      this.client?.send({ v: 2, type: 'hangup', callId: call!.id });
+      this.client?.send({
+        v: CALL_PROTOCOL_VERSION,
+        type: 'hangup',
+        callId: call!.id,
+      });
     this.releaseCapture();
     clearTimeout(this.recovery);
     this.recovery = undefined;
@@ -449,7 +456,11 @@ export class CallingService {
         own?.status === 'joined' &&
         (!this.captureAllowed || own.operationId !== this.operationId)
       ) {
-        this.client?.send({ v: 2, type: 'hangup', callId: message.call!.id });
+        this.client?.send({
+          v: CALL_PROTOCOL_VERSION,
+          type: 'hangup',
+          callId: message.call!.id,
+        });
         this.stopLocal(
           'The cancelled call was not resumed. Start a new call explicitly.',
           false,
@@ -462,7 +473,7 @@ export class CallingService {
         this.dismissed.includes(own.invitationId)
       ) {
         this.client?.send({
-          v: 2,
+          v: CALL_PROTOCOL_VERSION,
           type: 'reject',
           callId: message.call!.id,
           invitationId: own.invitationId,

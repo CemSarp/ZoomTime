@@ -3,6 +3,7 @@ import { createServer } from 'node:http';
 import { timingSafeEqual } from 'node:crypto';
 import { WebSocketServer, WebSocket } from 'ws';
 import {
+  CALL_PROTOCOL_VERSION,
   MAX_MESSAGE_BYTES,
   parseClientMessage,
   validToken,
@@ -63,7 +64,9 @@ export async function startSignaling(pairing: HostPairing, port = 47831) {
       reject(403);
       return;
     }
-    if (request.headers['x-zoomtime-protocol'] !== '2') {
+    if (
+      request.headers['x-zoomtime-protocol'] !== String(CALL_PROTOCOL_VERSION)
+    ) {
       reject(426);
       return;
     }

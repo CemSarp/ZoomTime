@@ -25,6 +25,7 @@ const wait = async (predicate, label, timeout = 32000) => {
   while (!predicate()) { assert.ok(Date.now() < end, label); await new Promise(r => setTimeout(r, 50)); }
 };
 app.whenReady().then(async () => {
+  const { CALL_PROTOCOL_VERSION } = await import(join(root, 'src/protocol.ts'));
   const { startSignaling } = await import(join(root, 'src/signaling.ts'));
   const { SignalingClient } = await import(join(root, 'src/signaling-client.ts'));
   const { allowCallMedia, CONTENT_SECURITY_POLICY, CALL_PERMISSIONS_POLICY } = await import(join(root,'src/security.ts'));
@@ -132,15 +133,15 @@ app.whenReady().then(async () => {
   action('host','camera'); await wait(()=>reports.get('host')?.state?.stats?.captureHeight===720,'Failed quality must not become the preference for reacquired camera');
   action('host','use-canvas-video'); await wait(()=>reports.get('host')?.state?.stats?.captureHeight===360,'Return to synthetic canvas for controlled freeze tests');
   const callId = server.coordinator.snapshot.id;
-  windows.get('host').webContents.send('harness:event', { v:2, type:'ice', callId, pairId:server.coordinator.snapshot.pairs[0].id, generation:999, candidate:null,fromId:member('guest').id });
+  windows.get('host').webContents.send('harness:event', { v:CALL_PROTOCOL_VERSION, type:'ice', callId, pairId:server.coordinator.snapshot.pairs[0].id, generation:999, candidate:null,fromId:member('guest').id });
   windows.get('host').setMinimumSize(160,90); windows.get('host').setBounds({width:160,height:90}); windows.get('host').setBounds({width:400,height:300});
-  await report(); assert.ok([...snapshot.values()].every(r=>r.samePeer&&r.transceivers===2));
+  await report(); assert.ok([...snapshot.values()].every(r=>r.samePeer&&r.transceivers===3));
   clients.get('guest').stop(); await wait(()=>phase()==='reconnecting','Observe real signaling outage');
   connect('guest'); await wait(()=>phase()==='connected','Resume the authenticated existing call');
   assert.equal(server.coordinator.snapshot.id,callId); await report(); assert.ok([...snapshot.values()].every(r=>r.samePeer));
-  server.coordinator.receive(member('guest').id,{v:2,type:'recover',callId,pairId:server.coordinator.snapshot.pairs[0].id,generation:generation()},Date.now());
+  server.coordinator.receive(member('guest').id,{v:CALL_PROTOCOL_VERSION,type:'recover',callId,pairId:server.coordinator.snapshot.pairs[0].id,generation:generation()},Date.now());
   await wait(()=>phase()==='connected'&&generation()===2,'Host-led ICE restart finishes using the original peers');
-  await report(); assert.ok([...snapshot.values()].every(r=>r.samePeer&&r.transceivers===2));
+  await report(); assert.ok([...snapshot.values()].every(r=>r.samePeer&&r.transceivers===3));
   windows.get('host').webContents.send('harness:event', { type: 'action', action: 'camera' });
   await wait(() => mediaOf('host').video === false && reports.get('host')?.liveTracks === 1, 'Camera off releases its actual track');
   windows.get('host').webContents.send('harness:event', { type: 'action', action: 'camera' });
@@ -188,10 +189,12 @@ app.whenReady().then(async () => {
   const collect=async targets=>{identityReports.clear();for(const role of targets)action(role,'report');await wait(()=>targets.every(role=>identityReports.has(role)),'Collect every mesh endpoint');return new Map(targets.map(role=>[role,identityReports.get(role)]));};
   const usable=async targets=>{
     const end=Date.now()+32000;
-    while(true){const rows=await collect(targets);if([...rows.values()].every(r=>r.liveTracks===2&&r.videoCount===targets.length-1&&r.peers.length===targets.length-1&&r.peers.every(p=>p.connection==='connected'&&p.transceivers===2&&p.videoHeight>0&&p.stats.receivedAudioPackets>0&&p.stats.receivedVideoFrames>0&&p.stats.decodedVideoFrames>0)))return rows;assert.ok(Date.now()<end,'Every directed mesh link must deliver actual audio/video');await new Promise(r=>setTimeout(r,100));}
+    while(true){const rows=await collect(targets);if([...rows.values()].every(r=>r.liveTracks===2&&r.videoCount===targets.length-1&&r.peers.length===targets.length-1&&r.peers.every(p=>p.connection==='connected'&&p.transceivers===3&&p.videoHeight>0&&p.stats.receivedAudioPackets>0&&p.stats.receivedVideoFrames>0&&p.stats.decodedVideoFrames>0)))return rows;assert.ok(Date.now()<end,'Every directed mesh link must deliver actual audio/video');await new Promise(r=>setTimeout(r,100));}
   };
   action('host','start',{targetIds:[member('guest').id]});await wait(()=>phase()==='connected','Two-person mesh connects');
   let meshRows=await usable(roles.slice(0,2));const beforeGrowth=meshRows;
+  action('host', 'start-screen');
+  await wait(() => mediaOf('host')?.screen === true, 'Screen has independent signaling state');
   action('host','output-volume',{volume:50});action('host','participant-volume',{participantId:member('guest').id,volume:40});
   for(let count=3;count<=5;count++){
     action('guest','invite',{targetIds:[member(roles[count-1]).id]});
@@ -200,6 +203,23 @@ app.whenReady().then(async () => {
     for(const role of ['host','guest']){const original=beforeGrowth.get(role);assert.deepEqual(meshRows.get(role).localTrackIds,original.localTrackIds);assert.equal(meshRows.get(role).acquisitions,original.acquisitions);assert.equal(meshRows.get(role).peers.find(p=>p.id===member(role==='host'?'guest':'host').id).identity,original.peers[0].identity);}
   }
   assert.ok([...meshRows.values()].every(r=>r.peers.length===4&&r.videoCount===4));
+  const shareDeadline = Date.now() + 15000;
+  while (true) {
+    meshRows = await collect(roles);
+    if (roles.slice(1).every(role => meshRows.get(role).peers.some(p => p.id === member('host').id && p.screenWidth > 0 && p.videoHeight > 0))) break;
+    assert.ok(Date.now() < shareDeadline, 'All four viewers decode the screen and camera on their existing peers');
+    await new Promise(r => setTimeout(r, 100));
+  }
+  const sharing = meshRows.get('host');
+  assert.deepEqual(sharing.localTrackIds, beforeGrowth.get('host').localTrackIds);
+  assert.equal(sharing.peers.find(p => p.id === member('guest').id).identity, beforeGrowth.get('host').peers[0].identity);
+  assert.ok(sharing.peers.every(p => p.videoBitrates[0] === 600000 && p.videoBitrates[1] === 2400000));
+  action('host', 'end-screen-source');
+  await wait(() => !mediaOf('host')?.screen, 'Ending the source stops sharing without ending video');
+  meshRows = await collect(roles);
+  assert.equal(meshRows.get('host').screenTrackState, 'ended');
+  assert.ok(meshRows.get('host').peers.every(p => p.videoBitrates[0] === 0));
+  console.log('SCREEN_SHARE_TEST_PASS: all four viewers decode separate camera and screen; caps, continuity and source stop verified.');
   for(const p of meshRows.get('host').peers)assert.equal(p.volume,p.id === member('guest').id ? 0.2 : 0.5,'Existing and newly joined participants use overall × individual volume');
   for(const role of roles.slice(1))assert.ok(meshRows.get(role).peers.every(p=>p.volume===1),'Local listening controls never change others’ output');
   action('host','participant-volume',{participantId:member('guest5').id,volume:0});meshRows=await usable(roles);assert.equal(meshRows.get('host').peers.find(p=>p.id===member('guest5').id).volume,0);

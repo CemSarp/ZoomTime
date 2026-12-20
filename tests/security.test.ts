@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { isTrustedIpc, isWindowMode, assetPath, allowCallMedia } from '../src/security.ts';
+import { isTrustedIpc, isWindowMode, assetPath, allowCallDisplay, allowCallMedia, isDisplayMediaRequest,
+  PROBE_PERMISSIONS_POLICY, CALL_PERMISSIONS_POLICY } from '../src/security.ts';
 
 const expected = 'zoomtime://app/main_window/index.html';
 test('only the exact app main-frame URL can invoke window commands', () => {
@@ -24,6 +25,20 @@ test('IPC accepts only the two supported modes', () => {
   assert.equal(isWindowMode('mini'), true);
   assert.equal(isWindowMode('normal'), true);
   for (const input of [true, null, {}, 'fullScreen', ['mini']]) assert.equal(isWindowMode(input), false);
+});
+test('in-call display capture requires the main frame, source authorization and a video-only gesture', () => {
+  const display = { userGesture: true, videoRequested: true, audioRequested: false };
+  assert.match(CALL_PERMISSIONS_POLICY, /display-capture=\(self\)/);
+  assert.match(PROBE_PERMISSIONS_POLICY, /display-capture=\(\)/);
+  assert.equal(isDisplayMediaRequest('media', []), true);
+  assert.equal(isDisplayMediaRequest('media', ['audio', 'video']), false);
+  assert.equal(isDisplayMediaRequest('media', undefined), false);
+  assert.equal(allowCallDisplay(expected, expected, true, true, display), true);
+  assert.equal(allowCallDisplay(expected, expected, false, true, display), false);
+  assert.equal(allowCallDisplay(expected, expected, true, false, display), false);
+  assert.equal(allowCallDisplay('zoomtime://app/incoming_widget/index.html', expected, true, true, display), false);
+  assert.equal(allowCallDisplay(expected, expected, true, true, { ...display, userGesture: false }), false);
+  assert.equal(allowCallDisplay(expected, expected, true, true, { ...display, audioRequested: true }), false);
 });
 test('the packaged scheme serves only explicitly bundled assets', () => {
   assert.equal(assetPath(expected), 'main_window/index.html');

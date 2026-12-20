@@ -43,7 +43,36 @@ export const WIDGET_CONTENT_SECURITY_POLICY =
 export const PROBE_PERMISSIONS_POLICY =
   'camera=(), microphone=(), display-capture=()';
 export const CALL_PERMISSIONS_POLICY =
-  'camera=(self), microphone=(self), display-capture=()';
+  'camera=(self), microphone=(self), display-capture=(self)';
+export function isDisplayMediaRequest(
+  permission: string,
+  types: readonly string[] | undefined,
+): boolean {
+  // Electron 44 routes getDisplayMedia through the media handler with an empty type list.
+  return (
+    permission === 'display-capture' ||
+    (permission === 'media' && types?.length === 0)
+  );
+}
+export function allowCallDisplay(
+  url: string,
+  expected: string,
+  mainFrame: boolean,
+  authorized: boolean,
+  request: {
+    videoRequested: boolean;
+    audioRequested: boolean;
+    userGesture: boolean;
+  },
+): boolean {
+  return (
+    authorized &&
+    isTrustedIpc(url, expected, mainFrame) &&
+    request.userGesture &&
+    request.videoRequested &&
+    !request.audioRequested
+  );
+}
 export function allowCallMedia(
   permission: string,
   url: string,

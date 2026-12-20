@@ -4,6 +4,7 @@ import {
   BrowserWindow,
   Menu,
   dialog,
+  desktopCapturer,
   ipcMain,
   nativeTheme,
   protocol,
@@ -12,10 +13,11 @@ import {
   safeStorage,
   clipboard,
   powerMonitor,
+  systemPreferences,
   shell,
   type IpcMainInvokeEvent,
 } from 'electron';
-import { readFileSync, existsSync } from 'node:fs';
+import { readFileSync, existsSync, statSync } from 'node:fs';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import {
@@ -43,12 +45,15 @@ import {
   CALL_PERMISSIONS_POLICY,
   PROBE_PERMISSIONS_POLICY,
   allowCallMedia,
+  allowCallDisplay,
+  isDisplayMediaRequest,
   isTrustedIpc,
   isWindowMode,
 } from './security.ts';
 import { readSettings, writeSettings } from './settings.ts';
 import type { WindowState } from './bridge.ts';
 import { NativeUpdates } from './native-updates.ts';
+import { releaseNotes } from './updates.ts';
 import { loadSigningPolicy } from './release-signing.ts';
 import {
   prepareNativeSession,
@@ -202,8 +207,10 @@ async function createWindow(): Promise<void> {
     minWidth: 640,
     minHeight: 420,
     show: false,
-    // A macOS panel can join another app's full-screen Space without activating it.
-    type: 'panel',
+    // Keep a standard NSWindow (not `type: 'panel'`); in Electron on macOS,
+    // `type: 'panel'` forces `isVisibleOnAllWorkspaces()` to stay true even
+    // after `setVisibleOnAllWorkspaces(false)`, causing the window to pop up
+    // over full-screen apps when always-on-top is disabled.
     title: 'ZoomTime',
     titleBarStyle: 'hiddenInset',
     trafficLightPosition: { x: 16, y: 16 },
@@ -221,17 +228,22 @@ async function createWindow(): Promise<void> {
       devTools: !app.isPackaged,
     },
   });
+  let appliedAllWorkspaces = false;
   const applyAlwaysOnTop = () => {
     const onTop =
       mode === 'mini'
         ? preferences.miniAlwaysOnTop
         : preferences.normalAlwaysOnTop;
     window.setAlwaysOnTop(onTop, onTop ? 'floating' : 'normal');
-    if (!window.isFullScreen()) {
+    if (
+      !window.isFullScreen() &&
+      (onTop !== appliedAllWorkspaces ||
+        window.isVisibleOnAllWorkspaces() !== onTop)
+    ) {
       window.setVisibleOnAllWorkspaces(onTop, {
         visibleOnFullScreen: onTop,
-        skipTransformProcessType: true,
       });
+      appliedAllWorkspaces = onTop;
     }
   };
   applyAlwaysOnTop();
@@ -729,6 +741,15 @@ async function createWindow(): Promise<void> {
         : undefined,
   );
   const nativeUpdateRoot = join(app.getPath('userData'), 'updates');
+  const bundledNotes = () => {
+    const path = join(process.resourcesPath, `v${app.getVersion()}.md`);
+    try {
+      if (app.isPackaged && statSync(path).size <= 32_768)
+        return releaseNotes(readFileSync(path, 'utf8'));
+    } catch {
+      // GitHub release metadata supplies the notes when no local copy exists.
+    }
+  };
   const updates = new NativeUpdates(
     app.getVersion(),
     process.arch,
@@ -753,6 +774,8 @@ async function createWindow(): Promise<void> {
       if (!window.isDestroyed() && !window.webContents.isDestroyed())
         window.webContents.send('updates:state', state);
     },
+    undefined,
+    bundledNotes(),
   );
   const nativeOutcome = await nativeUpdateOutcome(
     nativeUpdateRoot,
@@ -779,6 +802,72 @@ async function createWindow(): Promise<void> {
         window.webContents.send('screen:state', state);
     },
   );
+  let callSources: {
+    callId: string;
+    entries: Electron.DesktopCapturerSource[];
+  } | null = null;
+  let selectedScreen: {
+    callId: string;
+    source: Electron.DesktopCapturerSource;
+    expiresAt: number;
+  } | null = null;
+  const requireScreenCall = (callId: string) => {
+    calling.authorizeCapture({ action: 'screen', callId });
+    if (screenCapture.inUse)
+      throw new Error(
+        'Stop the local screen capture in Settings before sharing.',
+      );
+  };
+  const displayAllowed = () => {
+    if (!selectedScreen || selectedScreen.expiresAt < Date.now()) return false;
+    try {
+      requireScreenCall(selectedScreen.callId);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  ipcMain.handle('screen:call-sources', async (event, callId: unknown) => {
+    authorize(event);
+    if (typeof callId !== 'string')
+      throw new Error('Invalid screen share request.');
+    requireScreenCall(callId);
+    const permission = systemPreferences.getMediaAccessStatus('screen');
+    if (permission === 'denied' || permission === 'restricted')
+      throw new Error(
+        'Allow ZoomTime in System Settings → Privacy & Security → Screen Recording, then reopen the app.',
+      );
+    callSources = null;
+    selectedScreen = null;
+    const entries = (
+      await desktopCapturer.getSources({
+        types: ['screen', 'window'],
+        thumbnailSize: { width: 0, height: 0 },
+      })
+    ).slice(0, 250);
+    authorize(event);
+    requireScreenCall(callId);
+    callSources = { callId, entries };
+    return entries.map(({ id, name }) => ({ id, name }));
+  });
+  ipcMain.handle(
+    'screen:call-source',
+    (event, callId: unknown, id: unknown) => {
+      authorize(event);
+      if (
+        typeof callId !== 'string' ||
+        typeof id !== 'string' ||
+        callSources?.callId !== callId
+      )
+        throw new Error('Choose a screen or window again.');
+      requireScreenCall(callId);
+      const source = callSources.entries.find((entry) => entry.id === id);
+      if (!source)
+        throw new Error('The selected screen or window is unavailable.');
+      selectedScreen = { callId, source, expiresAt: Date.now() + 5000 };
+      callSources = null;
+    },
+  );
   ipcMain.handle('screen:state', (event) => {
     authorize(event);
     return screenCapture.state;
@@ -793,6 +882,10 @@ async function createWindow(): Promise<void> {
   });
   ipcMain.handle('screen:reset-permission', async (event) => {
     authorize(event);
+    if (calling.localInUse)
+      throw new Error(
+        'Finish the call or device check before resetting Screen Recording.',
+      );
     if (updates.state.status === 'installing')
       throw new Error('Wait for the update to finish.');
     await screenCapture.resetPermission();
@@ -807,6 +900,10 @@ async function createWindow(): Promise<void> {
   });
   ipcMain.handle('screen:start', async (event, selection: unknown) => {
     authorize(event);
+    if (calling.localInUse)
+      throw new Error(
+        'Finish the call or device check before starting local screen capture.',
+      );
     if (updates.state.status === 'installing')
       throw new Error('Wait for the update to finish.');
     await screenCapture.start(selection);
@@ -830,6 +927,17 @@ async function createWindow(): Promise<void> {
   ipcMain.handle('updates:state', (event) => {
     authorize(event);
     return updates.state;
+  });
+  ipcMain.handle('updates:read-notes', (event, version: unknown) => {
+    authorize(event);
+    if (
+      version !== updates.state.currentVersion ||
+      !updates.state.installedNotes
+    )
+      throw new Error('No release notes are available for this version.');
+    preferences = { ...preferences, lastReadUpdate: version as string };
+    save();
+    return state();
   });
   ipcMain.handle('updates:check', async (event) => {
     authorize(event);
@@ -1002,7 +1110,9 @@ async function createWindow(): Promise<void> {
       throw new Error(
         'End all calls, hosted calls and device checks before switching network mode.',
       );
-    preferences = { ...decoded, ringtoneName: preferences.ringtoneName };
+    const { lastReadUpdate, ringtoneName } = preferences;
+    preferences = { ...decoded, ringtoneName, lastReadUpdate };
+    if (lastReadUpdate === undefined) delete preferences.lastReadUpdate;
     nativeTheme.themeSource = preferences.theme;
     window.setBackgroundColor(windowBg());
     applyAlwaysOnTop();
@@ -1227,35 +1337,53 @@ async function createWindow(): Promise<void> {
 
   session.defaultSession.setPermissionRequestHandler(
     (contents, permission, callback, details) => {
-      const types = 'mediaTypes' in details ? (details.mediaTypes ?? []) : [];
+      const types = 'mediaTypes' in details ? details.mediaTypes : undefined;
       callback(
         contents === window.webContents &&
-          allowCallMedia(
-            permission,
-            details.requestingUrl,
-            entry,
-            details.isMainFrame,
-            calling.captureAllowed || calling.deviceCheckAllowed,
-            types,
-          ),
+          (isDisplayMediaRequest(permission, types)
+            ? isTrustedIpc(details.requestingUrl, entry, details.isMainFrame) &&
+              displayAllowed()
+            : allowCallMedia(
+                permission,
+                details.requestingUrl,
+                entry,
+                details.isMainFrame,
+                calling.captureAllowed || calling.deviceCheckAllowed,
+                types ?? [],
+              )),
       );
     },
   );
   session.defaultSession.setPermissionCheckHandler(
     (contents, permission, _origin, details) =>
       contents === window.webContents &&
-      allowCallMedia(
-        permission,
-        details.requestingUrl ?? '',
-        entry,
-        details.isMainFrame,
-        calling.captureAllowed || calling.deviceCheckAllowed,
-        details.mediaType ? [details.mediaType] : [],
-      ),
+      (permission === 'display-capture'
+        ? details.isMainFrame &&
+          details.requestingUrl === entry &&
+          displayAllowed()
+        : allowCallMedia(
+            permission,
+            details.requestingUrl ?? '',
+            entry,
+            details.isMainFrame,
+            calling.captureAllowed || calling.deviceCheckAllowed,
+            details.mediaType ? [details.mediaType] : [],
+          )),
   );
-  session.defaultSession.setDisplayMediaRequestHandler((_request, callback) =>
-    callback({}),
-  );
+  session.defaultSession.setDisplayMediaRequestHandler((request, callback) => {
+    const frame = request.frame;
+    const allowed = allowCallDisplay(
+      frame?.url ?? '',
+      entry,
+      frame === window.webContents.mainFrame,
+      displayAllowed(),
+      request,
+    );
+    const selection = selectedScreen;
+    if (!allowed || !selection) return callback({});
+    selectedScreen = null;
+    callback({ video: selection.source });
+  });
   session.defaultSession.setDevicePermissionHandler(() => false);
   session.defaultSession.on('will-download', (event) => event.preventDefault());
   const devOrigin = app.isPackaged ? '' : new URL(entry).origin;
@@ -1277,6 +1405,8 @@ async function createWindow(): Promise<void> {
     event.preventDefault(),
   );
   window.webContents.on('did-start-loading', () => {
+    callSources = null;
+    selectedScreen = null;
     dismissIncoming();
     void screenCapture.stop();
     if (calling.inUse)
@@ -1457,6 +1587,13 @@ async function createWindow(): Promise<void> {
     void embeddedTailscale.start(0);
   } else {
     embeddedTailscale.setSystemMode();
+  }
+  if (app.isPackaged) {
+    const discoverUpdate = () => {
+      void updates.checkOnFocus();
+    };
+    window.on('focus', discoverUpdate);
+    discoverUpdate();
   }
   await calling.initialize();
   if (

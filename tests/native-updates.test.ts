@@ -23,6 +23,32 @@ test('native errors and late events cannot revive cancelled staging or expose na
  await new Promise(r=>setImmediate(r));assert.equal(updates.state.status,'error');assert.doesNotMatch(updates.state.message,/secret-url|private\/cache/);assert.equal(await updates.verifiedPath(),'/private/backup.app');
  await updates.dispose();driver.emit('update-downloaded');assert.notEqual(updates.state.status,'ready');assert.ok(close>=1);
 });
+
+test('the original native error goes to the session diagnostic even if recording fails', async () => {
+  const { NativeUpdates } = await import('../src/native-updates.ts');
+  const driver = new Driver();
+  const nativeError = Object.assign(new Error('Native staging failed'), { code: 17 });
+  const recorded: unknown[] = [];
+  const updates = new NativeUpdates('0.5.0', 'arm64', driver, async () => ({
+    feedUrl: 'http://127.0.0.1/test',
+    close: async () => {},
+    verifyRestart: async () => {},
+    recoveryPath: async () => '/backup',
+    recordNativeError: async (phase, error) => {
+      recorded.push(phase, error);
+      throw Error('Cannot write diagnostic');
+    },
+  }), () => {}, async () => metadata);
+  await updates.check();
+  await updates.download();
+  driver.emit('error', nativeError);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(recorded[0], 'downloading');
+  assert.equal(recorded[1], nativeError);
+  assert.equal(updates.state.status, 'error');
+  assert.doesNotMatch(updates.state.message, /Native staging failed/);
+  await updates.dispose();
+});
 test('a session starting during backup verification retains the staged update; install errors are visible',async()=>{
  const {NativeUpdates}=await import('../src/native-updates.ts');const driver=new Driver();let checks=0;
  const updates=new NativeUpdates('0.5.0','arm64',driver,async()=>({feedUrl:'http://127.0.0.1/test',close:async()=>{},verifyRestart:async()=>{},recoveryPath:async()=>'/backup'}),()=>{},async()=>metadata);
@@ -35,4 +61,26 @@ test('disposing while preparation is pending closes it without starting native d
  const updates=new NativeUpdates('0.5.0','arm64',driver,()=>new Promise(resolve=>{finish=resolve;}),()=>{},async()=>metadata);
  await updates.check();const pending=updates.download();await updates.dispose();finish({feedUrl:'http://127.0.0.1/test',close:async()=>{closed++;},verifyRestart:async()=>{},recoveryPath:async()=>'/backup'});await pending;
  assert.equal(driver.checks,0);assert.equal(closed,1);
+});
+
+test('foreground discovery is throttled, surfaces installed notes and never stages a release', async () => {
+  const { NativeUpdates } = await import('../src/native-updates.ts');
+  const driver = new Driver();
+  let loads = 0;
+  const updates = new NativeUpdates('0.5.0', 'arm64', driver,
+    async () => { throw Error('Discovery must not stage an update'); }, () => {}, async () => {
+      loads++;
+      return [...metadata, { draft: false, tag_name: 'v0.5.0',
+        body: "# Title\n\n## What's new\n\n- **First change**\n\n## Install\nInstaller instructions" }];
+    });
+  await updates.checkOnFocus();
+  await updates.checkOnFocus();
+  assert.equal(loads, 1);
+  assert.equal(updates.state.status, 'available');
+  assert.equal(updates.state.installedNotes, '• First change');
+  assert.equal(driver.checks, 0);
+  assert.equal(driver.restarts, 0);
+  await updates.check();
+  assert.equal(loads, 2, 'Explicit check remains available');
+  await updates.dispose();
 });

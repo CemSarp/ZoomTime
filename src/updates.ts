@@ -37,6 +37,7 @@ export interface UpdateState {
   prerelease?: boolean;
   percent?: number;
   canReveal?: boolean;
+  installedNotes?: string;
   message: string;
 }
 function versionParts(value: string): number[] {
@@ -53,6 +54,34 @@ export function compareVersions(a: string, b: string): number {
   for (let i = 0; i < 3; i++)
     if (left[i] !== right[i]) return left[i] > right[i] ? 1 : -1;
   return 0;
+}
+export function releaseNotes(markdown: unknown): string | undefined {
+  if (typeof markdown !== 'string') return;
+  const bounded = markdown.slice(0, 16_384);
+  const heading = /^#{2,3}\s+what['’]s new[^\n]*\n/im.exec(bounded);
+  const text = heading
+    ? bounded.slice(heading.index + heading[0].length).split(/^#{1,2}\s/m, 1)[0]
+    : bounded.replace(/^# [^\n]*\n/, '');
+  return (
+    text
+      .replace(/^#{2,6}\s+/gm, '')
+      .replace(/\*\*([^*]+)\*\*/g, '$1')
+      .replace(/`([^`]+)`/g, '$1')
+      .replace(/^([ \t]*)[-*] /gm, '$1• ')
+      .replace(/\[([^\]]+)\]\([^\n)]+\)/g, '$1')
+      .trim()
+      .slice(0, 4000) || undefined
+  );
+}
+export function installedReleaseNotes(
+  metadata: unknown,
+  version: string,
+): string | undefined {
+  if (!Array.isArray(metadata)) return;
+  const installed = metadata.filter(
+    (entry) => entry?.draft === false && entry?.tag_name === `v${version}`,
+  );
+  if (installed.length === 1) return releaseNotes(installed[0].body);
 }
 export function selectUpdate(
   value: unknown,

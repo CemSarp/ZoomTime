@@ -1,3 +1,4 @@
+import { CALL_PROTOCOL_VERSION } from '../src/protocol.ts';
 import { hostFixture, id } from './group-fixtures.ts';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -23,7 +24,7 @@ test('main-owned client authenticates, validates messages and reconnects after a
   const client = new SignalingClient(`ws://127.0.0.1:${port}/zoomtime`, tokens.members[1].token, m => messages.push(m), s => statuses.push(s));
   try {
     client.start(); await wait(() => messages.some(m => m.type === 'state' && m.selfId === id(2)));
-    assert.equal(client.send({ v: 2, type: 'sync' }), true);
+    assert.equal(client.send({ v: CALL_PROTOCOL_VERSION, type: 'sync' }), true);
     await server.close(); await wait(() => statuses.at(-1)?.state === 'offline');
     server = await startSignaling(tokens, port); await wait(() => statuses.at(-1)?.state === 'online');
     assert.equal(server.coordinator.isOnline(id(2)), true);
@@ -64,8 +65,8 @@ test('repeated state messages do not re-emit duplicate online status events', as
     client.start();
     await wait(() => stateCount >= 1 && statuses.at(-1)?.state === 'online');
     const onlineBefore = statuses.filter(s => s.state === 'online').length;
-    client.send({ v: 2, type: 'sync' });
-    client.send({ v: 2, type: 'sync' });
+    client.send({ v: CALL_PROTOCOL_VERSION, type: 'sync' });
+    client.send({ v: CALL_PROTOCOL_VERSION, type: 'sync' });
     await wait(() => stateCount >= 3);
     assert.equal(statuses.filter(s => s.state === 'online').length, onlineBefore);
   } finally { client.stop(); await server.close(); }

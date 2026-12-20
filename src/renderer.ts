@@ -1,3 +1,4 @@
+import { CALL_PROTOCOL_VERSION } from './protocol.ts';
 import stylesheet from './index.css';
 import {
   decodePreferences,
@@ -11,6 +12,7 @@ import type { CallHistoryEntry } from './call-history.ts';
 import { DeviceCheck } from './device-check.ts';
 import { setupScreenCapture } from './screen-capture-ui.ts';
 import { MediaCall } from './media-call.ts';
+import { screenShareConstraints } from './screen-share-quality.ts';
 import { GroupVideoView } from './call-view.ts';
 import { renderMediaButton } from './call-controls.ts';
 import {
@@ -68,6 +70,11 @@ let speakerEchoDraft: boolean | null = null;
 let resizingPreview = false;
 let preferencesTimer: ReturnType<typeof setTimeout> | undefined;
 const settings = element<HTMLDialogElement>('settings');
+const notifications = element<HTMLDialogElement>('notifications');
+let updateState: UpdateState | undefined;
+const sharePicker = element<HTMLDialogElement>('share-picker');
+const callScreenSource = element<HTMLSelectElement>('call-screen-source');
+const contactSearch = element<HTMLInputElement>('contact-search');
 const selfPreview = element<HTMLDivElement>('self-preview');
 const diagnostics = document.querySelector<HTMLDetailsElement>('.diagnostics');
 let elapsedTimer: ReturnType<typeof setInterval> | undefined;
@@ -98,6 +105,7 @@ const videos = new GroupVideoView(
 const media = new MediaCall(window.zoomtime, {
   local,
   remote: (id) => videos.remote(id),
+  remoteScreen: (id) => videos.remoteScreen(id),
   removeRemote: (id) => videos.remove(id),
   changed: () => render(),
 });
@@ -147,6 +155,8 @@ function applyWindow(state: WindowState): void {
   if (state.mode === 'mini') {
     if (settings.open) settings.close();
     if (renameDialog.open) renameDialog.close();
+    if (notifications.open) notifications.close();
+    if (sharePicker.open) sharePicker.close();
   }
   const changedQuality = preferences.quality !== state.preferences.quality;
   const changedEcho =
@@ -157,6 +167,7 @@ function applyWindow(state: WindowState): void {
       (key) => preferences[key] !== state.preferences[key],
     );
   preferences = state.preferences;
+  renderNotifications();
   if (changedEcho) {
     void media
       .setSpeakerEchoReduction(preferences.speakerEchoReduction)
@@ -314,6 +325,8 @@ function renderCheck(): void {
   show('check-error', !!state.error);
 }
 function applyUpdate(state: UpdateState): void {
+  updateState = state;
+  renderNotifications();
   element('update-version').textContent =
     `Installed version ${state.currentVersion}`;
   element('update-status').textContent = state.message;
@@ -330,12 +343,56 @@ function applyUpdate(state: UpdateState): void {
   show('update-progress', state.status === 'downloading');
   element<HTMLProgressElement>('update-progress').value = state.percent ?? 0;
 }
+function renderNotifications(): void {
+  const state = updateState;
+  if (!state) return;
+  const available =
+    state.status === 'available' ||
+    state.status === 'downloading' ||
+    state.status === 'ready';
+  const unreadNotes =
+    !!state.installedNotes &&
+    state.currentVersion !== preferences.lastReadUpdate;
+  const announcement = available
+    ? `ZoomTime ${state.version} update available`
+    : unreadNotes
+      ? `What’s new in ZoomTime ${state.currentVersion}`
+      : '';
+  show('notification-dot', available || unreadNotes);
+  show('notification-label', available || unreadNotes);
+  setText(
+    'notification-label',
+    state.status === 'ready'
+      ? 'Update ready'
+      : available
+        ? 'Update available'
+        : 'What’s new',
+  );
+  setText('notification-announcement', announcement);
+  setAttr(
+    element('open-notifications'),
+    'aria-label',
+    announcement
+      ? `Update notifications · ${announcement}`
+      : 'Update notifications',
+  );
+  setText('notification-available', state.message);
+  show('notification-notes', !!state.installedNotes);
+  setText(
+    'notification-notes-title',
+    `What’s new in ZoomTime ${state.currentVersion}`,
+  );
+  setText('notification-notes-body', state.installedNotes ?? '');
+}
 function openSettings(): void {
   show('settings-error', false);
   renderCheck();
   if (!settings.open) settings.showModal();
 }
 function applyCalling(state: CallingState): void {
+  if (state.call?.id !== calling.call?.id && sharePicker.open)
+    sharePicker.close();
+  if (!state.role && calling.role) contactSearch.value = '';
   calling = state;
   if (state.call && (check.state.active || check.state.capturing))
     void check.stop('Device check stopped for the call.');
@@ -385,6 +442,10 @@ function renderContacts(): void {
       selected.delete(id);
     }
   const others = calling.members.filter((m) => m.id !== calling.selfId);
+  const searchKey = (text: string) =>
+    text.toLowerCase().normalize('NFD').replace(/\p{M}/gu, '');
+  const query = searchKey(contactSearch.value.trim());
+  let matches = 0;
   if (
     !selectionTouched &&
     !calling.call &&
@@ -460,6 +521,9 @@ function renderContacts(): void {
     }
     const own = member.id === calling.selfId,
       membership = calling.call?.members.find((m) => m.id === member.id);
+    const match = searchKey(member.name).includes(query);
+    if (row.root.hidden === match) row.root.hidden = !match;
+    if (match) matches++;
     const unavailable =
       own ||
       !member.online ||
@@ -505,7 +569,12 @@ function renderContacts(): void {
     }
   }
   disabled('add-member', setupBusy || calling.members.length >= 5);
+  show('contacts-empty', !!query && !matches);
 }
+contactSearch.addEventListener('input', () => {
+  element('contacts').scrollTop = 0;
+  renderContacts();
+});
 function render(): void {
   renderCheck();
   renderContacts();
@@ -752,6 +821,25 @@ function render(): void {
     String(!!call || state.capturing || localActive),
   );
   show('mini-people', !!calling.role);
+  show('share-screen', !!active && !outgoing);
+  disabled(
+    'share-screen',
+    !state.sharing &&
+      !state.choosingScreen &&
+      (reconnecting ||
+        !Object.values(state.peers).some(
+          (peer) => peer.connection === 'connected',
+        )),
+  );
+  setText(
+    'share-screen',
+    state.sharing
+      ? 'Stop sharing'
+      : state.choosingScreen
+        ? 'Cancel screen share'
+        : 'Share screen…',
+  );
+  show('screen-sharing-indicator', !!state.sharing);
   show('self-preview', localActive && state.cameraOn);
   const remoteJoined =
     call?.members.filter(
@@ -783,7 +871,10 @@ function render(): void {
   );
   const peerValues = Object.values(state.peers);
   const peerError = peerValues.find((p) => p.error)?.error;
-  const message = uiError || calling.error || state.error || peerError || '';
+  const screenError =
+    state.screenError || peerValues.find((p) => p.screenError)?.screenError;
+  const message =
+    uiError || calling.error || state.error || peerError || screenError || '';
   setText('error', message);
   show('error', !!message);
   const miniStatusText = message || status;
@@ -916,6 +1007,90 @@ element('mini-people').addEventListener('click', () =>
     element('group').focus();
   }),
 );
+element('share-screen').addEventListener('click', () => {
+  element<HTMLDetailsElement>('call-menu').open = false;
+  if (media.state.sharing || media.state.choosingScreen) {
+    media.stopScreenShare();
+    return;
+  }
+  const callId = calling.call?.id;
+  if (!callId || sharePicker.open) return;
+  void (async () => {
+    if (windowState?.mode === 'mini')
+      applyWindow(await window.zoomtime.restore());
+    if (calling.call?.id !== callId || sharePicker.open) return;
+    callScreenSource.replaceChildren();
+    disabled('confirm-share', true);
+    setText('share-picker-status', 'Finding screens and windows…');
+    sharePicker.showModal();
+    try {
+      const sources = await window.zoomtime.listCallScreenSources(callId);
+      if (!sharePicker.open || calling.call?.id !== callId) return;
+      callScreenSource.replaceChildren(
+        new Option('Select a screen or window', ''),
+        ...sources.map((source) => new Option(source.name, source.id)),
+      );
+      setText(
+        'share-picker-status',
+        sources.length
+          ? 'Participants in this call can see what you select. Your Mac’s playback audio stays local.'
+          : 'No sources found. Check Screen Recording in System Settings and reopen ZoomTime.',
+      );
+    } catch (error) {
+      if (sharePicker.open)
+        setText(
+          'share-picker-status',
+          error instanceof Error
+            ? error.message.replace(
+                /^Error invoking remote method '[^']+': Error: /,
+                '',
+              )
+            : 'Could not list screens. Check Screen Recording in System Settings.',
+        );
+    }
+  })().catch(error);
+});
+callScreenSource.addEventListener('change', () =>
+  disabled('confirm-share', !callScreenSource.value),
+);
+element('cancel-share-picker').addEventListener('click', () =>
+  sharePicker.close(),
+);
+sharePicker.addEventListener('close', () => {
+  if (media.state.choosingScreen) media.stopScreenShare();
+});
+element('confirm-share').addEventListener('click', () => {
+  const id = callScreenSource.value;
+  const quality = preferences.screenQuality;
+  if (!id || media.state.choosingScreen) return;
+  disabled('confirm-share', true);
+  callScreenSource.disabled = true;
+  setText('share-picker-status', 'Starting screen sharing…');
+  void media
+    .startScreenShare(quality, async (callId) => {
+      await window.zoomtime.chooseCallScreenSource(callId, id);
+      if (!sharePicker.open || calling.call?.id !== callId)
+        throw new Error('Screen sharing cancelled.');
+      return navigator.mediaDevices.getDisplayMedia(
+        screenShareConstraints(quality),
+      );
+    })
+    .then(() => {
+      if (sharePicker.open && media.state.sharing) sharePicker.close();
+    })
+    .catch(() => {
+      if (sharePicker.open) {
+        callScreenSource.replaceChildren();
+        setText(
+          'share-picker-status',
+          'Could not share this source. Check Screen Recording in System Settings, then close this picker and try again.',
+        );
+      }
+    })
+    .finally(() => {
+      callScreenSource.disabled = false;
+    });
+});
 element('retry').addEventListener('click', () => {
   void setup(() => window.zoomtime.retryConnection());
 });
@@ -956,7 +1131,7 @@ element('invite-members').addEventListener('click', () =>
   run(async () => {
     if (calling.call)
       await window.zoomtime.sendSignal({
-        v: 2,
+        v: CALL_PROTOCOL_VERSION,
         type: 'invite',
         callId: calling.call.id,
         targetIds: selectedMembers(),
@@ -1004,6 +1179,29 @@ element('update-install').addEventListener('click', () =>
 element('update-reveal').addEventListener('click', () =>
   run(() => window.zoomtime.revealUpdate()),
 );
+element('open-notifications').addEventListener('click', () =>
+  notifications.showModal(),
+);
+function markUpdateNotesRead(): void {
+  const state = updateState;
+  if (
+    state?.installedNotes &&
+    state.currentVersion !== preferences.lastReadUpdate
+  )
+    run(async () =>
+      applyWindow(await window.zoomtime.readUpdateNotes(state.currentVersion)),
+    );
+}
+notifications.addEventListener('close', markUpdateNotesRead);
+element('close-notifications').addEventListener('click', () =>
+  notifications.close(),
+);
+element('notification-updates').addEventListener('click', () => {
+  notifications.close();
+  openSettings();
+  element('updates-title').scrollIntoView({ block: 'start' });
+  element('update-check').focus({ preventScroll: true });
+});
 window.zoomtime.onUpdateState(applyUpdate);
 settings.addEventListener('close', () => {
   if (!settings.open) void check.stop();
@@ -1514,7 +1712,7 @@ run(async () => {
   networkBackend = net;
   applyWindow(win);
   applyCalling(call);
-  applyUpdate(update);
+  if (!updateState) applyUpdate(update);
   renderHistory();
   render();
 });

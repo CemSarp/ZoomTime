@@ -29,7 +29,13 @@ export interface IncomingWidgetAction {
   callId: string;
   invitationId: string;
 }
+export interface CallScreenSource {
+  id: string;
+  name: string;
+}
 export interface ZoomTimeBridge {
+  listCallScreenSources(callId: string): Promise<CallScreenSource[]>;
+  chooseCallScreenSource(callId: string, id: string): Promise<void>;
   getScreenCaptureState(): Promise<ScreenCaptureState>;
   openScreenCaptureSettings(): Promise<void>;
   resetScreenCapturePermission(): Promise<void>;
@@ -41,6 +47,7 @@ export interface ZoomTimeBridge {
     callback: (state: ScreenCaptureState) => void,
   ): () => void;
   getUpdateState(): Promise<UpdateState>;
+  readUpdateNotes(version: string): Promise<WindowState>;
   checkForUpdates(): Promise<void>;
   downloadUpdate(): Promise<void>;
   revealUpdate(): Promise<void>;
