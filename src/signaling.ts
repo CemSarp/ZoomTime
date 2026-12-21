@@ -7,6 +7,8 @@ import {
   MAX_MESSAGE_BYTES,
   parseClientMessage,
   validToken,
+  type ClientMessage,
+  type ServerMessage,
 } from './protocol.ts';
 import { validateHost, type HostPairing } from './pairing.ts';
 
@@ -244,9 +246,41 @@ export async function startSignaling(pairing: HostPairing, port = 47831) {
   schedule();
   server.on('error', () => coordinator.end('failed'));
   let closing: Promise<void> | null = null;
+  let localHostActive = false;
   return {
     port: address.port,
     coordinator,
+    attachHost(receive: (message: ServerMessage) => void) {
+      if (closed || localHostActive) return null;
+      const hostId = current.hostId;
+      let active = true;
+      const attached = coordinator.attach(
+        hostId,
+        (message) => {
+          if (!active || closed) return;
+          const copy = structuredClone(message);
+          queueMicrotask(() => {
+            if (active && !closed) receive(copy);
+          });
+        },
+        Date.now(),
+      );
+      if (!attached) return null;
+      localHostActive = true;
+      return {
+        send(message: ClientMessage): boolean {
+          if (!active || closed) return false;
+          coordinator.receive(hostId, message, Date.now());
+          return true;
+        },
+        stop(): void {
+          if (!active) return;
+          active = false;
+          localHostActive = false;
+          coordinator.detach(hostId, Date.now());
+        },
+      };
+    },
     updatePairing(next: HostPairing): void {
       if (
         !validateHost(next) ||

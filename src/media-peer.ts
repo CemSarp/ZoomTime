@@ -87,8 +87,10 @@ export class MediaPeer {
       options.iceConfig.turn !== undefined &&
       validLoopbackTurnUrl(options.iceConfig.turn.url);
     this.embeddedMode = useEmbeddedTurn;
-    const peer = new RTCPeerConnection(
-      useEmbeddedTurn
+    const peer = new RTCPeerConnection({
+      bundlePolicy: 'max-bundle',
+      rtcpMuxPolicy: 'require',
+      ...(useEmbeddedTurn
         ? {
             iceServers: [
               {
@@ -99,16 +101,10 @@ export class MediaPeer {
             ],
             // Embedded tsnet has no kernel utun interface: skip unreachable LAN/mDNS probing
             // and allocate the Tailscale-CGNAT-only loopback relay in 1 RTT.
-            iceTransportPolicy: 'relay',
-            bundlePolicy: 'max-bundle',
-            rtcpMuxPolicy: 'require',
+            iceTransportPolicy: 'relay' as const,
           }
-        : {
-            iceServers: [],
-            bundlePolicy: 'max-bundle',
-            rtcpMuxPolicy: 'require',
-          },
-    );
+        : { iceServers: [] }),
+    });
     this.connection = peer;
     peer.ontrack = (event) => {
       if (this.closed) return;
@@ -425,6 +421,15 @@ export class MediaPeer {
     }
     this.localIce = remaining;
   }
+  private async addCandidateSafe(
+    candidate: RTCIceCandidateInit | null,
+  ): Promise<void> {
+    try {
+      await this.connection.addIceCandidate(candidate);
+    } catch {
+      /* Ignore incompatible or late ICE candidates without dropping the peer. */
+    }
+  }
   async handleSignal(message: ServerMessage): Promise<void> {
     if (
       (message.type !== 'description' && message.type !== 'ice') ||
@@ -444,11 +449,7 @@ export class MediaPeer {
           this.earlyIce.push({ generation, candidate: message.candidate });
           return;
         }
-        try {
-          await peer.addIceCandidate(message.candidate);
-        } catch {
-          /* Ignore incompatible or late ICE candidates without dropping the peer. */
-        }
+        await this.addCandidateSafe(message.candidate);
         return;
       }
       if (
@@ -467,11 +468,7 @@ export class MediaPeer {
       this.earlyIce = [];
       for (const item of candidates)
         if (item.generation === generation) {
-          try {
-            await peer.addIceCandidate(item.candidate);
-          } catch {
-            /* Ignore incompatible or late ICE candidates without dropping the peer. */
-          }
+          await this.addCandidateSafe(item.candidate);
           if (!this.valid(generation)) return;
         }
       if (message.description.type === 'offer') {

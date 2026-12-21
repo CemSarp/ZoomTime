@@ -1,13 +1,10 @@
-import {
-  spawn,
-  type ChildProcessByStdio,
-} from 'node:child_process';
-import type { Readable, Writable } from 'node:stream';
+import { spawn, type ChildProcessByStdio } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { createConnection, type Socket } from 'node:net';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
+import type { Readable, Writable } from 'node:stream';
 import { writeAtomicFile } from './atomic-store.ts';
 import type {
   LoopbackIceConfig,
@@ -20,6 +17,24 @@ const VALID_AUTH_URL =
   /^https:\/\/login\.tailscale\.com\/[A-Za-z0-9/_.~-]{1,256}$/;
 const VALID_HOSTNAME = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const VALID_DNS_NAME = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+ts\.net$/;
+const HELPER_STATUSES = new Set<NetworkBackendStatus>([
+  'starting',
+  'needs-login',
+  'running',
+  'stopped',
+  'error',
+]);
+const SETTLED_STATUSES = new Set<NetworkBackendStatus>([
+  'running',
+  'needs-login',
+  'stopped',
+  'error',
+]);
+const validPort = (value: unknown): value is number =>
+  typeof value === 'number' &&
+  Number.isInteger(value) &&
+  value >= 1 &&
+  value <= 65535;
 
 export function validTailscaleAuthUrl(value: unknown): value is string {
   return typeof value === 'string' && VALID_AUTH_URL.test(value);
@@ -44,23 +59,21 @@ export function dialViaTunnel(
   timeoutMs = 10_000,
 ): Promise<Socket> {
   if (
-    !Number.isInteger(tunnelPort) ||
-    tunnelPort < 1 ||
-    tunnelPort > 65535 ||
+    !validPort(tunnelPort) ||
     !VALID_DNS_NAME.test(targetHost) ||
     targetPort !== 8443
-  ) {
+  )
     return Promise.reject(
       new Error('Invalid embedded Tailscale signaling target.'),
     );
-  }
   return new Promise<Socket>((resolve, reject) => {
     const socket = createConnection({ host: '127.0.0.1', port: tunnelPort });
     let settled = false;
     let buffer = Buffer.alloc(0);
-    const timer = setTimeout(() => {
-      fail(new Error('Embedded Tailscale signaling connection timed out.'));
-    }, timeoutMs);
+    const timer = setTimeout(
+      () => fail(new Error('Embedded Tailscale signaling connection timed out.')),
+      timeoutMs,
+    );
     const cleanup = () => {
       clearTimeout(timer);
       socket.removeListener('data', onData);
@@ -81,9 +94,8 @@ export function dialViaTunnel(
       buffer = Buffer.concat([buffer, chunk]);
       const newline = buffer.indexOf(0x0a);
       if (newline === -1) {
-        if (buffer.length > 64) {
+        if (buffer.length > 64)
           fail(new Error('Unexpected response from embedded Tailscale tunnel.'));
-        }
         return;
       }
       if (newline > 64) {
@@ -119,7 +131,6 @@ interface RawHelperEvent {
   state?: unknown;
   authUrl?: unknown;
   dnsName?: unknown;
-  ip4?: unknown;
   certAvailable?: unknown;
   signalingDialPort?: unknown;
   turnPort?: unknown;
@@ -127,23 +138,26 @@ interface RawHelperEvent {
   message?: unknown;
 }
 
-type SpawnFn = typeof spawn;
+const emptyState = (
+  status: NetworkBackendStatus,
+  message: string,
+  mode: NetworkBackendState['mode'] = 'embedded',
+): NetworkBackendState => ({
+  mode,
+  status,
+  dnsName: null,
+  certAvailable: false,
+  hasAuthUrl: false,
+  hostListening: false,
+  message,
+});
 
 export class EmbeddedTailscale {
-  state: NetworkBackendState = {
-    mode: 'embedded',
-    status: 'disabled',
-    dnsName: null,
-    certAvailable: false,
-    hasAuthUrl: false,
-    hostListening: false,
-    message: 'Built-in Tailscale is off.',
-  };
+  state: NetworkBackendState = emptyState(
+    'disabled',
+    'Built-in Tailscale is off.',
+  );
 
-  private binary: string;
-  private stateDir: string;
-  private changed: (state: NetworkBackendState) => void;
-  private spawnFn: SpawnFn;
   private child: ChildProcessByStdio<Writable, Readable, null> | null = null;
   private stopping: Promise<void> | null = null;
   private turnUser = '';
@@ -159,11 +173,16 @@ export class EmbeddedTailscale {
     timer: ReturnType<typeof setTimeout>;
   }[] = [];
 
+  private binary: string;
+  private stateDir: string;
+  private changed: (state: NetworkBackendState) => void;
+  private spawnFn: typeof spawn;
+
   constructor(
     binary: string,
     stateDir: string,
     changed: (state: NetworkBackendState) => void,
-    spawnFn: SpawnFn = spawn,
+    spawnFn: typeof spawn = spawn,
   ) {
     this.binary = binary;
     this.stateDir = stateDir;
@@ -188,8 +207,7 @@ export class EmbeddedTailscale {
     if (
       this.state.mode === 'embedded' &&
       this.state.status === 'running' &&
-      this.turnPort >= 1 &&
-      this.turnPort <= 65535 &&
+      validPort(this.turnPort) &&
       this.turnUser &&
       this.turnPass
     ) {
@@ -205,19 +223,15 @@ export class EmbeddedTailscale {
     return { mode: 'system' };
   }
 
-  setSystemMode(): void {
+  private clearEndpoints(): void {
     this.authUrl = null;
     this.signalingDialPort = 0;
     this.turnPort = 0;
-    this.publish({
-      mode: 'system',
-      status: 'disabled',
-      dnsName: null,
-      certAvailable: false,
-      hasAuthUrl: false,
-      hostListening: false,
-      message: 'Using the system Tailscale app.',
-    });
+  }
+
+  setSystemMode(): void {
+    this.clearEndpoints();
+    this.publish(emptyState('disabled', 'Using the system Tailscale app.', 'system'));
   }
 
   async start(hostBackendPort = 0): Promise<void> {
@@ -227,16 +241,12 @@ export class EmbeddedTailscale {
       return;
     }
     if (!existsSync(this.binary)) {
-      this.publish({
-        mode: 'embedded',
-        status: 'error',
-        dnsName: null,
-        certAvailable: false,
-        hasAuthUrl: false,
-        hostListening: false,
-        message:
+      this.publish(
+        emptyState(
+          'error',
           'Built-in Tailscale helper is missing. Run npm run build:net or reinstall ZoomTime.',
-      });
+        ),
+      );
       return;
     }
 
@@ -244,19 +254,8 @@ export class EmbeddedTailscale {
     this.turnUser = randomBytes(24).toString('base64url');
     this.turnPass = randomBytes(24).toString('base64url');
     this.dialNonce = randomBytes(24).toString('base64url');
-    this.authUrl = null;
-    this.signalingDialPort = 0;
-    this.turnPort = 0;
-
-    this.publish({
-      mode: 'embedded',
-      status: 'starting',
-      dnsName: null,
-      certAvailable: false,
-      hasAuthUrl: false,
-      hostListening: false,
-      message: 'Starting built-in Tailscale…',
-    });
+    this.clearEndpoints();
+    this.publish(emptyState('starting', 'Starting built-in Tailscale…'));
 
     const child = this.spawnFn(this.binary, [], {
       stdio: ['pipe', 'pipe', 'ignore'],
@@ -270,42 +269,23 @@ export class EmbeddedTailscale {
 
     const rl = createInterface({ input: child.stdout, crlfDelay: Infinity });
     rl.on('line', (line) => {
-      if (this.child !== child) return;
-      this.handleLine(line);
+      if (this.child === child) this.handleLine(line);
     });
 
     child.on('error', () => {
       if (this.child !== child) return;
       this.child = null;
-      this.signalingDialPort = 0;
-      this.turnPort = 0;
-      this.authUrl = null;
-      this.publish({
-        status: 'error',
-        dnsName: null,
-        certAvailable: false,
-        hasAuthUrl: false,
-        hostListening: false,
-        message: 'Built-in Tailscale helper failed to launch.',
-      });
+      this.clearEndpoints();
+      this.publish(emptyState('error', 'Built-in Tailscale helper failed to launch.'));
     });
 
     child.on('exit', () => {
       rl.close();
       if (this.child !== child) return;
       this.child = null;
-      this.signalingDialPort = 0;
-      this.turnPort = 0;
-      this.authUrl = null;
+      this.clearEndpoints();
       if (this.state.mode === 'embedded' && this.state.status !== 'disabled') {
-        this.publish({
-          status: 'stopped',
-          dnsName: null,
-          certAvailable: false,
-          hasAuthUrl: false,
-          hostListening: false,
-          message: 'Built-in Tailscale stopped.',
-        });
+        this.publish(emptyState('stopped', 'Built-in Tailscale stopped.'));
       }
     });
 
@@ -335,14 +315,11 @@ export class EmbeddedTailscale {
     this.sendCommand({ type: 'wake' });
   }
 
-  async openAuthUrl(
-    openExternal: (url: string) => Promise<void>,
-  ): Promise<void> {
-    if (!this.authUrl || !validTailscaleAuthUrl(this.authUrl)) {
+  async openAuthUrl(openExternal: (url: string) => Promise<void>): Promise<void> {
+    if (!this.authUrl || !validTailscaleAuthUrl(this.authUrl))
       throw new Error(
         'No Tailscale sign-in link is ready yet. Wait a moment and retry.',
       );
-    }
     await openExternal(this.authUrl);
   }
 
@@ -356,36 +333,15 @@ export class EmbeddedTailscale {
   }
 
   waitUntilSettled(timeoutMs = 20_000): Promise<NetworkBackendState> {
-    if (
-      this.state.status === 'running' ||
-      this.state.status === 'needs-login' ||
-      this.state.status === 'stopped' ||
-      this.state.status === 'error'
-    ) {
+    if (SETTLED_STATUSES.has(this.state.status))
       return Promise.resolve(this.state);
-    }
-    return this.waitFor(
-      (s) =>
-        s.status === 'running' ||
-        s.status === 'needs-login' ||
-        s.status === 'stopped' ||
-        s.status === 'error',
-      timeoutMs,
-    );
+    return this.waitFor((s) => SETTLED_STATUSES.has(s.status), timeoutMs);
   }
 
   createSignalingSocket(hostname: string, port: number): Promise<Socket> {
-    if (this.state.status !== 'running' || this.signalingDialPort <= 0) {
-      return Promise.reject(
-        new Error('Built-in Tailscale is still connecting.'),
-      );
-    }
-    return dialViaTunnel(
-      this.signalingDialPort,
-      this.dialNonce,
-      hostname,
-      port,
-    );
+    if (this.state.status !== 'running' || this.signalingDialPort <= 0)
+      return Promise.reject(new Error('Built-in Tailscale is still connecting.'));
+    return dialViaTunnel(this.signalingDialPort, this.dialNonce, hostname, port);
   }
 
   async stop(): Promise<void> {
@@ -394,9 +350,7 @@ export class EmbeddedTailscale {
     if (!child) return;
     this.stopping = (async () => {
       this.child = null;
-      this.signalingDialPort = 0;
-      this.turnPort = 0;
-      this.authUrl = null;
+      this.clearEndpoints();
       try {
         if (!child.stdin.destroyed) {
           child.stdin.write(`${JSON.stringify({ type: 'stop' })}\n`, 'utf8');
@@ -447,15 +401,11 @@ export class EmbeddedTailscale {
     } catch {
       return;
     }
-    if (!parsed || typeof parsed !== 'object' || parsed.type !== 'status')
-      return;
+    if (!parsed || typeof parsed !== 'object' || parsed.type !== 'status') return;
+    const status = parsed.state as NetworkBackendStatus;
+    if (!HELPER_STATUSES.has(status)) return;
 
-    const status = this.normalizeStatus(parsed.state);
-    if (!status) return;
-
-    const authUrl = validTailscaleAuthUrl(parsed.authUrl)
-      ? parsed.authUrl
-      : null;
+    const authUrl = validTailscaleAuthUrl(parsed.authUrl) ? parsed.authUrl : null;
     if (authUrl) this.authUrl = authUrl;
     else if (status === 'running' || status === 'stopped') this.authUrl = null;
 
@@ -464,26 +414,12 @@ export class EmbeddedTailscale {
         ? parsed.dnsName
         : this.state.dnsName;
 
-    if (
-      typeof parsed.signalingDialPort === 'number' &&
-      Number.isInteger(parsed.signalingDialPort) &&
-      parsed.signalingDialPort >= 1 &&
-      parsed.signalingDialPort <= 65535
-    ) {
+    if (validPort(parsed.signalingDialPort))
       this.signalingDialPort = parsed.signalingDialPort;
-    } else if (status !== 'running') {
-      this.signalingDialPort = 0;
-    }
-    if (
-      typeof parsed.turnPort === 'number' &&
-      Number.isInteger(parsed.turnPort) &&
-      parsed.turnPort >= 1 &&
-      parsed.turnPort <= 65535
-    ) {
-      this.turnPort = parsed.turnPort;
-    } else if (status !== 'running') {
-      this.turnPort = 0;
-    }
+    else if (status !== 'running') this.signalingDialPort = 0;
+
+    if (validPort(parsed.turnPort)) this.turnPort = parsed.turnPort;
+    else if (status !== 'running') this.turnPort = 0;
 
     const message =
       typeof parsed.message === 'string' && parsed.message.trim().length > 0
@@ -501,19 +437,6 @@ export class EmbeddedTailscale {
     });
   }
 
-  private normalizeStatus(value: unknown): NetworkBackendStatus | null {
-    if (
-      value === 'starting' ||
-      value === 'needs-login' ||
-      value === 'running' ||
-      value === 'stopped' ||
-      value === 'error'
-    ) {
-      return value;
-    }
-    return null;
-  }
-
   private waitFor(
     predicate: (state: NetworkBackendState) => boolean,
     timeoutMs: number,
@@ -525,7 +448,11 @@ export class EmbeddedTailscale {
         predicate,
         timer: setTimeout(() => {
           this.waiters = this.waiters.filter((w) => w !== entry);
-          reject(new Error('Built-in Tailscale timed out. Check your internet connection and retry.'));
+          reject(
+            new Error(
+              'Built-in Tailscale timed out. Check your internet connection and retry.',
+            ),
+          );
         }, timeoutMs),
       };
       this.waiters.push(entry);

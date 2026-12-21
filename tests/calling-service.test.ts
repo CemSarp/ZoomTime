@@ -134,3 +134,34 @@ test('updateEndpoint preserves group identity and tokens, rejects while in use, 
     assert.equal(afterInvite.participantId, beforeInvite.participantId);
   } finally { await s.close(); }
 });
+test('direct in-process host link blocks duplicate external host WebSockets with 409', async () => {
+  const file = join(mkdtempSync(join(tmpdir(), 'zoomtime-host-409-')), 'pairing.bin');
+  let stored = '';
+  const codec = {
+    isEncryptionAvailable: () => true,
+    encryptString: (text: string) => { stored = text; return Buffer.from('opaque'); },
+    decryptString: () => stored,
+  };
+  const service = new CallingService(file, codec, () => {}, 0);
+  try {
+    await service.createHost(endpoint);
+    await waitFor(() => service.state.network.state === 'online');
+    const saved = JSON.parse(stored);
+    const hostToken = saved.members.find((m: { id: string }) => m.id === saved.hostId).token;
+    const { WebSocket } = await import('ws');
+    const status = await new Promise<number>((resolve, reject) => {
+      const ws = new WebSocket(`ws://127.0.0.1:${service.localPort}/zoomtime`, {
+        headers: {
+          authorization: `Bearer ${hostToken}`,
+          'x-zoomtime-protocol': String(CALL_PROTOCOL_VERSION),
+        },
+      });
+      ws.once('unexpected-response', (_req, res) => resolve(res.statusCode ?? 0));
+      ws.once('open', () => { ws.close(); reject(new Error('duplicate host should not connect')); });
+      ws.once('error', () => {});
+    });
+    assert.equal(status, 409);
+  } finally {
+    await service.shutdown();
+  }
+});

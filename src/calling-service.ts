@@ -42,6 +42,13 @@ export {
   type CaptureAction,
 } from './calling-state.ts';
 type Pending = Extract<ClientMessage, { type: 'request' | 'accept' }>;
+interface SignalingLink {
+  send(message: ClientMessage): boolean;
+  stop(): void;
+  reconnectNow?(): void;
+  setPaused?(paused: boolean): void;
+  setFastReconnect?(fast: boolean): void;
+}
 export class CallingService {
   private file: string;
   private codec: SecretCodec;
@@ -49,7 +56,7 @@ export class CallingService {
   private port: number;
   private getTunnelFactory?: () => TunnelSocketFactory | undefined;
   private pairing: Pairing | null = null;
-  private client: SignalingClient | null = null;
+  private client: SignalingLink | null = null;
   private server: Awaited<ReturnType<typeof startSignaling>> | null = null;
   private starting: ReturnType<typeof startSignaling> | null = null;
   private value = emptyCallingState();
@@ -129,7 +136,7 @@ export class CallingService {
     this.publish({ type: 'check-stop', reason });
   }
   private syncReconnect(): void {
-    this.client?.setFastReconnect(
+    this.client?.setFastReconnect?.(
       this.value.call !== null || this.captureAllowed,
     );
   }
@@ -376,11 +383,11 @@ export class CallingService {
     await this.connect();
   }
   reconnectNow(): void {
-    this.client?.reconnectNow();
+    this.client?.reconnectNow?.();
   }
   setPaused(paused: boolean): void {
     this.paused = paused;
-    if (this.pairing?.role === 'guest') this.client?.setPaused(paused);
+    if (this.pairing?.role === 'guest') this.client?.setPaused?.(paused);
   }
   async updateEndpoint(value: unknown): Promise<string> {
     if (!this.pairing || this.value.error)
@@ -587,13 +594,30 @@ export class CallingService {
       }
     }
     if (revision !== this.revision) return;
-    this.client = new SignalingClient(
-      p.role === 'host'
-        ? `ws://127.0.0.1:${this.server!.port}/zoomtime`
-        : p.endpoint,
-      p.role === 'host'
-        ? p.members.find((m) => m.id === p.hostId)!.token
-        : p.token,
+    if (p.role === 'host') {
+      const hostLink = this.server!.attachHost((message) => {
+        if (revision === this.revision) this.receive(message);
+      });
+      if (!hostLink) {
+        this.value.network = {
+          state: 'error',
+          message:
+            'The local host could not attach. Close other host instances, then retry.',
+        };
+        this.changed();
+        return;
+      }
+      this.client = hostLink;
+      this.value.network = {
+        state: 'online',
+        message: 'Connected to your private host.',
+      };
+      this.changed();
+      return;
+    }
+    const guestClient = new SignalingClient(
+      p.endpoint,
+      p.token,
       (message) => {
         if (revision === this.revision) this.receive(message);
       },
@@ -615,11 +639,12 @@ export class CallingService {
           );
         this.changed();
       },
-      p.role === 'guest' ? this.getTunnelFactory?.() : undefined,
+      this.getTunnelFactory?.(),
     );
+    this.client = guestClient;
     this.syncReconnect();
-    if (p.role === 'guest' && this.paused) this.client.setPaused(true);
-    this.client.start();
+    if (this.paused) guestClient.setPaused(true);
+    guestClient.start();
   }
   private async disconnect(): Promise<void> {
     this.revision++;
