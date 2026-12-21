@@ -6,7 +6,7 @@ import {
   loadSigningPolicy,
   NET_HELPER_ID,
   signingRequirement,
-} from '../src/release-signing.ts';
+} from '../src/updater/verify.ts';
 
 const signing = loadSigningPolicy(resolve('build/signing-policy.json'));
 const arch = process.argv[2] ?? process.arch;

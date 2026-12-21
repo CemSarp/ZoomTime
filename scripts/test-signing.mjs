@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {mkdtempSync,mkdirSync,writeFileSync} from 'node:fs';
 import {resolve,join} from 'node:path';
 import {execFileSync,spawnSync} from 'node:child_process';
-import {loadSigningPolicy,signingRequirement,verifyPinnedCode,verifyPinnedData} from '../src/release-signing.ts';
+import {loadSigningPolicy,signingRequirement,verifyPinnedCode,verifyPinnedData} from '../src/updater/verify.ts';
 const policy=loadSigningPolicy('build/signing-policy.json'),directory=mkdtempSync(resolve('out/verification/signing-'));
 const requirement=signingRequirement(policy,policy.appId),requirements=[];
 for(const version of ['A','B']){

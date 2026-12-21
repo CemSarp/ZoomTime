@@ -7,12 +7,10 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {packager} from '@electron/packager';
 import {sign} from '@electron/osx-sign';
 import {flipFuses,FuseVersion,FuseV1Options} from '@electron/fuses';
-import {loadSigningPolicy,signingRequirement,normalizeBundlePermissions,verifyPinnedCode,skipNonCodeSigning} from '../src/release-signing.ts';
-import {selectNativeRelease} from '../src/native-feed.ts';
-import {prepareNativeSession} from '../src/native-installation.ts';
-import {extractApplication,validateApplication} from '../src/update-installer.ts';
+import {loadSigningPolicy,signingRequirement,normalizeBundlePermissions,verifyPinnedCode,skipNonCodeSigning,extractApplication,validateApplication} from '../src/updater/verify.ts';
+import {selectNativeRelease,releaseFeed} from '../src/updater/feed.ts';
+import {prepareNativeSession} from '../src/updater/controller.ts';
 import {produceUpdate,treeDigest} from './make-update.mjs';
-import {releaseFeed} from '../src/update-release.ts';
 const fixtureRoot=process.argv.slice(2).find(arg=>!arg.startsWith('--'));
 const root=fixtureRoot?resolve(fixtureRoot):mkdtempSync(resolve('out/verification/native-update-')),config=join(root,'config.json'),events=join(root,'events.jsonl'),policy=loadSigningPolicy('build/signing-policy.json');
 const execute=(file,args)=>execFileSync(file,args,{encoding:'utf8',timeout:300000,maxBuffer:1024*1024});
@@ -36,7 +34,7 @@ const electronProbe = join(root, 'extract-in-electron.mjs');
 const extractedFull = join(mkdtempSync(join(root, 'electron-extract-')), 'verified');
 writeFileSync(electronProbe, `
   import { app } from 'electron';
-  import { extractApplication } from ${JSON.stringify(new URL('../src/update-installer.ts', import.meta.url).href)};
+  import { extractApplication } from ${JSON.stringify(new URL('../src/updater/verify.ts', import.meta.url).href)};
   app.setPath('userData', ${JSON.stringify(join(root, 'extract-profile'))});
   try {
     await extractApplication(

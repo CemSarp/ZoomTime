@@ -52,13 +52,13 @@ import {
 } from './security.ts';
 import { readSettings, writeSettings } from './settings.ts';
 import type { WindowState } from './bridge.ts';
-import { NativeUpdates } from './native-updates.ts';
-import { releaseNotes } from './updates.ts';
-import { loadSigningPolicy } from './release-signing.ts';
 import {
-  prepareNativeSession,
+  NativeUpdates,
   nativeUpdateOutcome,
-} from './native-installation.ts';
+  prepareNativeSession,
+} from './updater/controller.ts';
+import { releaseNotes } from './updater/feed.ts';
+import { loadSigningPolicy } from './updater/verify.ts';
 import { CallingService } from './calling-service.ts';
 import {
   CallHistoryTracker,

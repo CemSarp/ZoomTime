@@ -3,9 +3,8 @@ import {readFileSync,writeFileSync,mkdirSync,mkdtempSync,statSync,lstatSync,read
 import {execFileSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {resolve,join,basename} from 'node:path';
-import {loadSigningPolicy,NET_HELPER_ID,verifyPinnedCode,verifyPinnedData,signingRequirement} from '../src/release-signing.ts';
-import {releaseFeed} from '../src/update-release.ts';
-import {compareVersions} from '../src/updates.ts';
+import {loadSigningPolicy,NET_HELPER_ID,verifyPinnedCode,verifyPinnedData,signingRequirement} from '../src/updater/verify.ts';
+import {compareVersions,releaseFeed} from '../src/updater/feed.ts';
 const run=(file,args)=>execFileSync(file,args,{encoding:'utf8',maxBuffer:1024*1024,timeout:300000});
 export const bundleVersion=app=>run('/usr/libexec/PlistBuddy',['-c','Print :CFBundleVersion',join(app,'Contents/Info.plist')]).trim();
 export function treeDigest(root){

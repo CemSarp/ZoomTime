@@ -4,7 +4,7 @@ import type {
   WindowState,
   ZoomTimeBridge,
 } from './bridge.ts';
-import type { UpdateState } from './updates.ts';
+import type { UpdateState } from './updater/feed.ts';
 import type { CallingEvent, NetworkBackendState } from './calling-state.ts';
 import type { ScreenCaptureState } from './screen-capture.ts';
 import type { CallHistoryEntry } from './call-history.ts';

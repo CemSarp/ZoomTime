@@ -2,7 +2,7 @@ import { mkdir } from 'node:fs/promises';
 import { execFileSync } from 'node:child_process';
 import { resolve } from 'node:path';
 import { requireAppleSilicon } from '../src/platform.ts';
-import { loadSigningPolicy, signingRequirement } from '../src/release-signing.ts';
+import { loadSigningPolicy, signingRequirement } from '../src/updater/verify.ts';
 const signing = loadSigningPolicy(resolve('build/signing-policy.json'));
 const arch = process.argv[2] ?? process.arch;
 requireAppleSilicon(arch);

@@ -6,9 +6,9 @@ import { FuseV1Options, FuseVersion } from '@electron/fuses';
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { loadSigningPolicy, NET_HELPER_ID, signingRequirement, normalizeBundlePermissions, verifyPinnedCode, skipNonCodeSigning } from './src/release-signing.ts';
+import { loadSigningPolicy, NET_HELPER_ID, signingRequirement, normalizeBundlePermissions, verifyPinnedCode, skipNonCodeSigning } from './src/updater/verify.ts';
 import { requireAppleSilicon } from './src/platform.ts';
-import { releaseNotes } from './src/updates.ts';
+import { releaseNotes } from './src/updater/feed.ts';
 
 import { mainConfig } from './webpack.main.config';
 import { rendererConfig } from './webpack.renderer.config';

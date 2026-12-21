@@ -1,7 +1,7 @@
 import { decodePreferences } from '../src/preferences.ts';
 import { emptyCallingState, type CallingEvent, type NetworkBackendState } from '../src/calling-state.ts';
 import type { ZoomTimeBridge, WindowState } from '../src/bridge.ts';
-import type { UpdateState } from '../src/updates.ts';
+import type { UpdateState } from '../src/updater/feed.ts';
 import type { ScreenCaptureState } from '../src/screen-capture.ts';
 import { MediaPeer } from '../src/media-peer.ts';
 

@@ -21,7 +21,7 @@ import {
   type StartCall,
   type CallingState,
 } from './calling-state.ts';
-import type { UpdateState } from './updates.ts';
+import type { UpdateState } from './updater/feed.ts';
 import type { WindowState } from './bridge.ts';
 const link = document.createElement('link');
 link.rel = 'stylesheet';

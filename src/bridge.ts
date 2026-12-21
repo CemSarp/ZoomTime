@@ -1,4 +1,4 @@
-import type { UpdateState } from './updates.ts';
+import type { UpdateState } from './updater/feed.ts';
 import type { Preferences } from './preferences.ts';
 import type { Bounds, WindowMode } from './window-state.ts';
 import type {
