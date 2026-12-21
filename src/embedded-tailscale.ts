@@ -4,10 +4,11 @@ import {
 } from 'node:child_process';
 import type { Readable, Writable } from 'node:stream';
 import { randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { createConnection, type Socket } from 'node:net';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
+import { writeAtomicFile } from './atomic-store.ts';
 import type {
   LoopbackIceConfig,
   NetworkBackendState,
@@ -25,14 +26,13 @@ export function validTailscaleAuthUrl(value: unknown): value is string {
 }
 
 export function loadOrCreateNodeHostname(stateDir: string): string {
-  mkdirSync(stateDir, { recursive: true, mode: 0o700 });
   const file = join(stateDir, 'hostname.txt');
   if (existsSync(file)) {
     const existing = readFileSync(file, 'utf8').trim().toLowerCase();
     if (VALID_HOSTNAME.test(existing)) return existing;
   }
   const generated = `zoomtime-${randomBytes(4).toString('hex')}`;
-  writeFileSync(file, `${generated}\n`, { mode: 0o600 });
+  writeAtomicFile(file, `${generated}\n`);
   return generated;
 }
 

@@ -520,8 +520,25 @@ async function createWindow(): Promise<void> {
     )
       throw new Error('Unauthorized incoming-widget request');
   };
-  ipcMain.handle('incoming:accept', (event, audioOnly: unknown) => {
-    authorizeWidget(event);
+  const handle = (
+    channel: string,
+    fn: (...args: unknown[]) => unknown,
+  ): void => {
+    ipcMain.handle(channel, (event, ...args) => {
+      authorize(event);
+      return fn(...args);
+    });
+  };
+  const handleWidget = (
+    channel: string,
+    fn: (...args: unknown[]) => unknown,
+  ): void => {
+    ipcMain.handle(channel, (event, ...args) => {
+      authorizeWidget(event);
+      return fn(...args);
+    });
+  };
+  handleWidget('incoming:accept', (audioOnly) => {
     const current = activeIncoming;
     dismissIncoming();
     if (!current || current.preview) return;
@@ -539,8 +556,7 @@ async function createWindow(): Promise<void> {
       invitationId: current.invitationId,
     });
   });
-  ipcMain.handle('incoming:decline', (event) => {
-    authorizeWidget(event);
+  handleWidget('incoming:decline', () => {
     const current = activeIncoming;
     dismissIncoming();
     if (!current || current.preview) return;
@@ -551,18 +567,15 @@ async function createWindow(): Promise<void> {
       invitationId: current.invitationId,
     });
   });
-  ipcMain.handle('incoming:mute', (event) => {
-    authorizeWidget(event);
+  handleWidget('incoming:mute', () => {
     if (!preferences.ringtone) return;
     ringtone.setMuted(!ringtone.isMuted);
     sendWidgetData();
   });
-  ipcMain.handle('incoming:open', (event) => {
-    authorizeWidget(event);
+  handleWidget('incoming:open', () => {
     restoreWindow?.();
   });
-  ipcMain.handle('incoming:test', (event) => {
-    authorize(event);
+  handle('incoming:test', () => {
     if (activeIncoming && !activeIncoming.preview) return;
     showIncoming({
       callId: 'preview',
@@ -573,8 +586,7 @@ async function createWindow(): Promise<void> {
       preview: true,
     });
   });
-  ipcMain.handle('ringtone:choose', async (event) => {
-    authorize(event);
+  handle('ringtone:choose', async () => {
     const picked = await dialog.showOpenDialog(window, {
       title: 'Choose ringtone',
       buttonLabel: 'Use ringtone',
@@ -592,8 +604,7 @@ async function createWindow(): Promise<void> {
     publish();
     return state();
   });
-  ipcMain.handle('ringtone:reset', async (event) => {
-    authorize(event);
+  handle('ringtone:reset', async () => {
     await clearCustomRingtone(ringtoneDir);
     ringtone.setFile(defaultRingtone);
     preferences = { ...preferences, ringtoneName: null };
@@ -610,8 +621,7 @@ async function createWindow(): Promise<void> {
     writeCallHistory(historyFile, callHistory);
     send('history:update', callHistory);
   };
-  ipcMain.handle('history:list', (event) => {
-    authorize(event);
+  handle('history:list', () => {
     const pruned = pruneCallHistory(callHistory);
     if (pruned.length !== callHistory.length) {
       callHistory = pruned;
@@ -619,8 +629,7 @@ async function createWindow(): Promise<void> {
     }
     return callHistory;
   });
-  ipcMain.handle('history:clear', (event) => {
-    authorize(event);
+  handle('history:clear', () => {
     callHistory = [];
     writeCallHistory(historyFile, callHistory);
     send('history:update', callHistory);
@@ -797,8 +806,7 @@ async function createWindow(): Promise<void> {
       return false;
     }
   };
-  ipcMain.handle('screen:call-sources', async (event, callId: unknown) => {
-    authorize(event);
+  handle('screen:call-sources', async (callId) => {
     if (typeof callId !== 'string')
       throw new Error('Invalid screen share request.');
     requireScreenCall(callId);
@@ -817,43 +825,34 @@ async function createWindow(): Promise<void> {
     )
       .filter((entry) => !entry.name.toLowerCase().includes('facetime'))
       .slice(0, 250);
-    authorize(event);
+    if (window.isDestroyed()) throw new Error('Window closed.');
     requireScreenCall(callId);
     callSources = { callId, entries };
     return entries.map(({ id, name }) => ({ id, name }));
   });
-  ipcMain.handle(
-    'screen:call-source',
-    (event, callId: unknown, id: unknown) => {
-      authorize(event);
-      if (
-        typeof callId !== 'string' ||
-        typeof id !== 'string' ||
-        callSources?.callId !== callId
-      )
-        throw new Error('Choose a screen or window again.');
-      requireScreenCall(callId);
-      const source = callSources.entries.find((entry) => entry.id === id);
-      if (!source)
-        throw new Error('The selected screen or window is unavailable.');
-      selectedScreen = { callId, source, expiresAt: Date.now() + 5000 };
-      callSources = null;
-    },
-  );
-  ipcMain.handle('screen:state', (event) => {
-    authorize(event);
-    return screenCapture.state;
+  handle('screen:call-source', (callId, id) => {
+    if (
+      typeof callId !== 'string' ||
+      typeof id !== 'string' ||
+      callSources?.callId !== callId
+    )
+      throw new Error('Choose a screen or window again.');
+    requireScreenCall(callId);
+    const source = callSources.entries.find((entry) => entry.id === id);
+    if (!source)
+      throw new Error('The selected screen or window is unavailable.');
+    selectedScreen = { callId, source, expiresAt: Date.now() + 5000 };
+    callSources = null;
   });
-  ipcMain.handle('screen:settings', async (event) => {
-    authorize(event);
-    await screenCapture.openPermissionSettings(() =>
+  handle('screen:state', () => screenCapture.state);
+  handle('screen:settings', () =>
+    screenCapture.openPermissionSettings(() =>
       shell.openExternal(
         'x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture',
       ),
-    );
-  });
-  ipcMain.handle('screen:reset-permission', async (event) => {
-    authorize(event);
+    ),
+  );
+  handle('screen:reset-permission', async () => {
     if (calling.localInUse)
       throw new Error(
         'Finish the call or device check before resetting Screen Recording.',
@@ -862,16 +861,14 @@ async function createWindow(): Promise<void> {
       throw new Error('Wait for the update to finish.');
     await screenCapture.resetPermission();
   });
-  ipcMain.handle('screen:discover', async (event, request: unknown) => {
-    authorize(event);
+  handle('screen:discover', async (request) => {
     if (typeof request !== 'boolean')
       throw new Error('Invalid permission request.');
     if (updates.state.status === 'installing')
       throw new Error('Wait for the update to finish.');
     return screenCapture.discover(request);
   });
-  ipcMain.handle('screen:start', async (event, selection: unknown) => {
-    authorize(event);
+  handle('screen:start', async (selection) => {
     if (calling.localInUse)
       throw new Error(
         'Finish the call or device check before starting local screen capture.',
@@ -880,20 +877,12 @@ async function createWindow(): Promise<void> {
       throw new Error('Wait for the update to finish.');
     await screenCapture.start(selection);
   });
-  ipcMain.handle('screen:stop', async (event) => {
-    authorize(event);
-    await screenCapture.stop();
-  });
-  ipcMain.handle('screen:reveal', (event) => {
-    authorize(event);
+  handle('screen:stop', () => screenCapture.stop());
+  handle('screen:reveal', () => {
     shell.showItemInFolder(screenCapture.outputPath());
   });
-  ipcMain.handle('updates:state', (event) => {
-    authorize(event);
-    return updates.state;
-  });
-  ipcMain.handle('updates:read-notes', (event, version: unknown) => {
-    authorize(event);
+  handle('updates:state', () => updates.state);
+  handle('updates:read-notes', (version) => {
     if (
       version !== updates.state.currentVersion ||
       !updates.state.installedNotes
@@ -903,29 +892,33 @@ async function createWindow(): Promise<void> {
     save();
     return state();
   });
-  ipcMain.handle('updates:check', async (event) => {
-    authorize(event);
-    await updates.check();
-  });
-  ipcMain.handle('updates:download', async (event) => {
-    authorize(event);
-    await updates.download();
-  });
-  ipcMain.handle('updates:install', async (event) => {
-    authorize(event);
-    await updates.install(() => {
+  handle('updates:check', () => updates.check());
+  handle('updates:download', () => updates.download());
+  handle('updates:install', () =>
+    updates.install(() => {
       if (!app.isPackaged || calling.inUse || screenCapture.inUse)
         throw new Error(
           'End all calls, device checks and screen capture before restarting.',
         );
-    });
-  });
-  ipcMain.handle('updates:reveal', async (event) => {
-    authorize(event);
+    }),
+  );
+  handle('updates:reveal', async () => {
     shell.showItemInFolder(await updates.verifiedPath());
   });
   const exec = promisify(execFile);
   let setupPending = false;
+  const withSetupLock = async <T>(
+    fn: () => Promise<T>,
+    busyMessage = 'Wait for host setup to finish.',
+  ): Promise<T> => {
+    if (setupPending) throw new Error(busyMessage);
+    setupPending = true;
+    try {
+      return await fn();
+    } finally {
+      setupPending = false;
+    }
+  };
   const tailscaleCommand = async (args: string[]): Promise<string> => {
     const cli = [
       '/usr/local/bin/tailscale',
@@ -998,29 +991,21 @@ async function createWindow(): Promise<void> {
     }
     return embeddedTailscale.readyEndpoint;
   };
-  ipcMain.handle('network:state', (event) => {
-    authorize(event);
-    return embeddedTailscale.state;
-  });
-  ipcMain.handle('network:open-login', async (event) => {
-    authorize(event);
-    await embeddedTailscale.openAuthUrl((url) => shell.openExternal(url));
-  });
-  ipcMain.handle('network:open-admin', async (event, page: unknown) => {
-    authorize(event);
+  handle('network:state', () => embeddedTailscale.state);
+  handle('network:open-login', () =>
+    embeddedTailscale.openAuthUrl((url) => shell.openExternal(url)),
+  );
+  handle('network:open-admin', async (page) => {
     if (page !== 'dns' && page !== 'users')
       throw new Error('Unsupported Tailscale admin page.');
-    const target =
+    await shell.openExternal(
       page === 'dns'
         ? 'https://login.tailscale.com/admin/dns'
-        : 'https://login.tailscale.com/admin/users';
-    await shell.openExternal(target);
+        : 'https://login.tailscale.com/admin/users',
+    );
   });
-  ipcMain.handle('network:connect', async (event) => {
-    authorize(event);
-    if (setupPending) throw new Error('Wait for network setup to finish.');
-    setupPending = true;
-    try {
+  handle('network:connect', () =>
+    withSetupLock(async () => {
       if (preferences.networkMode === 'embedded') {
         await embeddedTailscale.start(
           calling.state.role === 'host' ? (calling.localPort ?? 47831) : 0,
@@ -1028,64 +1013,48 @@ async function createWindow(): Promise<void> {
         return embeddedTailscale.state;
       }
       await openAndConnectTailscale(calling.state.role === 'host');
-      if (calling.state.role && !calling.inUse) {
-        await calling.retry();
-      }
+      if (calling.state.role && !calling.inUse) await calling.retry();
       return embeddedTailscale.state;
-    } finally {
-      setupPending = false;
-    }
-  });
-  ipcMain.handle('network:logout', async (event) => {
-    authorize(event);
-    if (setupPending) throw new Error('Wait for network setup to finish.');
-    if (calling.inUse)
-      throw new Error(
-        'End all calls, hosted calls and device checks before signing out of built-in Tailscale.',
-      );
-    setupPending = true;
-    try {
+    }, 'Wait for network setup to finish.'),
+  );
+  handle('network:logout', () =>
+    withSetupLock(async () => {
+      if (calling.inUse)
+        throw new Error(
+          'End all calls, hosted calls and device checks before signing out of built-in Tailscale.',
+        );
       await embeddedTailscale.logout();
       return embeddedTailscale.state;
-    } finally {
-      setupPending = false;
-    }
-  });
-  ipcMain.handle('network:ice-config', (event) => {
-    authorize(event);
-    if (preferences.networkMode !== 'embedded') return { mode: 'system' };
-    return embeddedTailscale.getIceConfig();
-  });
-  ipcMain.handle('pairing:auto-host', async (event) => {
-    authorize(event);
+    }, 'Wait for network setup to finish.'),
+  );
+  handle('network:ice-config', () =>
+    preferences.networkMode !== 'embedded'
+      ? { mode: 'system' }
+      : embeddedTailscale.getIceConfig(),
+  );
+  handle('pairing:auto-host', async () => {
     if (setupPending || calling.state.role || calling.state.error)
       throw new Error('Reset existing pairing before setting up a host.');
-    setupPending = true;
-    try {
-      let endpoint: string;
-      if (preferences.networkMode === 'embedded') {
-        endpoint = (await requireEmbeddedReady({
-          hostPort: 47831,
-          requireCert: true,
-          openLogin: true,
-          loginMessage:
-            'Finish signing in to Tailscale in your browser, then press Host on this Mac again.',
-          certMessage:
-            'Enable HTTPS certificates in your Tailscale admin DNS settings, then press Host again.',
-        }))!;
-      } else {
-        await openAndConnectTailscale();
-        endpoint = await setupTailscaleHost(tailscaleCommand);
-      }
+    await withSetupLock(async () => {
+      const endpoint =
+        preferences.networkMode === 'embedded'
+          ? (await requireEmbeddedReady({
+              hostPort: 47831,
+              requireCert: true,
+              openLogin: true,
+              loginMessage:
+                'Finish signing in to Tailscale in your browser, then press Host on this Mac again.',
+              certMessage:
+                'Enable HTTPS certificates in your Tailscale admin DNS settings, then press Host again.',
+            }))!
+          : (await openAndConnectTailscale(),
+            await setupTailscaleHost(tailscaleCommand));
       if (window.isDestroyed()) return;
       await calling.createHost(endpoint);
       syncHostListener();
-    } finally {
-      setupPending = false;
-    }
+    });
   });
-  ipcMain.handle('preferences:set', async (event, value: unknown) => {
-    authorize(event);
+  handle('preferences:set', async (value) => {
     const decoded = decodePreferences(value);
     const record =
       value && typeof value === 'object'
@@ -1122,8 +1091,7 @@ async function createWindow(): Promise<void> {
     save();
     publish();
     if (networkModeChanged) {
-      setupPending = true;
-      try {
+      await withSetupLock(async () => {
         if (preferences.networkMode === 'embedded') {
           await embeddedTailscale.start(
             calling.state.role === 'host' ? (calling.localPort ?? 47831) : 0,
@@ -1133,45 +1101,30 @@ async function createWindow(): Promise<void> {
           await embeddedTailscale.stop();
           embeddedTailscale.setSystemMode();
         }
-        if (calling.state.role && !calling.inUse) {
-          await calling.retry();
-        }
-      } finally {
-        setupPending = false;
-      }
+        if (calling.state.role && !calling.inUse) await calling.retry();
+      }, 'Wait for network setup to finish.');
     }
     return state();
   });
-  ipcMain.handle('call:state', (event) => {
-    authorize(event);
-    return calling.state;
-  });
-  ipcMain.handle('pairing:host', async (event, endpoint: unknown) => {
-    authorize(event);
+  handle('call:state', () => calling.state);
+  handle('pairing:host', async (endpoint) => {
     if (setupPending) throw new Error('Wait for host setup to finish.');
     await calling.createHost(endpoint);
   });
-  ipcMain.handle('pairing:copy', async (event, id: unknown) => {
-    authorize(event);
-    await clipboard.writeText(calling.invitation(id));
-  });
-  ipcMain.handle('pairing:add', (event, name: unknown) => {
-    authorize(event);
+  handle('pairing:copy', (id) => clipboard.writeText(calling.invitation(id)));
+  handle('pairing:add', (name) => {
     if (setupPending) throw new Error('Wait for host setup.');
     calling.addMember(name);
   });
-  ipcMain.handle('pairing:rename', (event, id: unknown, name: unknown) => {
-    authorize(event);
+  handle('pairing:rename', (id, name) => {
     if (setupPending) throw new Error('Wait for host setup.');
     calling.renameMember(id, name);
   });
-  ipcMain.handle('pairing:revoke', (event, id: unknown) => {
-    authorize(event);
+  handle('pairing:revoke', (id) => {
     if (setupPending) throw new Error('Wait for host setup.');
     calling.revokeMember(id);
   });
-  ipcMain.handle('pairing:import', async (event) => {
-    authorize(event);
+  handle('pairing:import', async () => {
     if (setupPending) throw new Error('Wait for host setup to finish.');
     const invitation = await clipboard.readText();
     let valid = false;
@@ -1184,8 +1137,7 @@ async function createWindow(): Promise<void> {
       throw new Error(
         'Invalid ZoomTime invitation. Copy a fresh invitation from the host.',
       );
-    setupPending = true;
-    try {
+    await withSetupLock(async () => {
       if (preferences.networkMode === 'embedded') {
         await requireEmbeddedReady({
           openLogin: true,
@@ -1197,63 +1149,47 @@ async function createWindow(): Promise<void> {
       }
       if (window.isDestroyed()) return;
       await calling.importInvitation(invitation);
-    } finally {
-      setupPending = false;
-    }
+    });
   });
-  ipcMain.handle('pairing:endpoint', async (event, endpoint: unknown) => {
-    authorize(event);
-    if (setupPending) throw new Error('Wait for host setup to finish.');
-    setupPending = true;
-    try {
-      return await calling.updateEndpoint(endpoint);
-    } finally {
-      setupPending = false;
-    }
-  });
-  ipcMain.handle('pairing:repair-host', async (event) => {
-    authorize(event);
+  handle('pairing:endpoint', (endpoint) =>
+    withSetupLock(() => calling.updateEndpoint(endpoint)),
+  );
+  handle('pairing:repair-host', async () => {
     if (setupPending) throw new Error('Wait for host setup to finish.');
     const current = calling.state;
     if (current.role !== 'host' || !current.endpoint || current.error)
       throw new Error(
         'Only a paired host can detect and update its Tailscale Serve address.',
       );
+    const currentEndpoint = current.endpoint;
     if (calling.inUse)
       throw new Error(
         'End all calls, hosted calls and device checks before updating the host address.',
       );
-    setupPending = true;
-    try {
-      let next: string;
-      if (preferences.networkMode === 'embedded') {
-        next = (await requireEmbeddedReady({
-          hostPort: calling.localPort ?? 47831,
-          requireCert: true,
-          loginMessage:
-            'Sign in to built-in Tailscale first, then retry detecting your address.',
-          certMessage:
-            'Enable MagicDNS and HTTPS certificates in your Tailscale DNS settings, then retry.',
-        }))!;
-      } else {
-        await openAndConnectTailscale();
-        next = await repairTailscaleHost(tailscaleCommand, current.endpoint);
-      }
+    return withSetupLock(async () => {
+      const next =
+        preferences.networkMode === 'embedded'
+          ? (await requireEmbeddedReady({
+              hostPort: calling.localPort ?? 47831,
+              requireCert: true,
+              loginMessage:
+                'Sign in to built-in Tailscale first, then retry detecting your address.',
+              certMessage:
+                'Enable MagicDNS and HTTPS certificates in your Tailscale DNS settings, then retry.',
+            }))!
+          : (await openAndConnectTailscale(),
+            await repairTailscaleHost(tailscaleCommand, currentEndpoint));
       if (window.isDestroyed()) return next;
       const updated = await calling.updateEndpoint(next);
       syncHostListener();
       return updated;
-    } finally {
-      setupPending = false;
-    }
+    });
   });
-  ipcMain.handle('pairing:reset', async (event) => {
-    authorize(event);
+  handle('pairing:reset', async () => {
     if (setupPending) throw new Error('Wait for host setup to finish.');
     await calling.reset();
   });
-  ipcMain.handle('call:retry', async (event) => {
-    authorize(event);
+  handle('call:retry', async () => {
     if (setupPending) throw new Error('Wait for host setup to finish.');
     if (preferences.networkMode === 'embedded') {
       if (embeddedTailscale.state.status !== 'running') {
@@ -1268,61 +1204,50 @@ async function createWindow(): Promise<void> {
     }
     await calling.retry();
   });
-  ipcMain.handle('check:authorize', (event) => {
-    authorize(event);
+  handle('check:authorize', () => {
     if (updates.state.status === 'installing')
       throw new Error('Wait for the update to finish.');
     calling.authorizeDeviceCheck();
     syncBackgroundThrottling();
   });
-  ipcMain.handle('check:release', (event) => {
-    authorize(event);
+  handle('check:release', () => {
     calling.releaseDeviceCheck();
     syncBackgroundThrottling();
   });
-  ipcMain.handle('call:authorize', (event, action: unknown) => {
-    authorize(event);
+  handle('call:authorize', (action) => {
     if (updates.state.status === 'installing')
       throw new Error('Wait for the update to finish.');
     calling.authorizeCapture(action);
     if (activeIncoming && !activeIncoming.preview) dismissIncoming();
     syncBackgroundThrottling();
   });
-  ipcMain.handle('call:release', (event) => {
-    authorize(event);
+  handle('call:release', () => {
     calling.releaseCapture();
     syncBackgroundThrottling();
   });
-  ipcMain.handle('call:send', (event, value: unknown) => {
-    authorize(event);
+  handle('call:send', (value) => {
     const parsed = parseClientMessage(value);
     const activeCallId = calling.state.call?.id;
-    if (parsed && activeCallId && 'callId' in parsed && parsed.callId === activeCallId) {
+    if (
+      parsed &&
+      activeCallId &&
+      'callId' in parsed &&
+      parsed.callId === activeCallId
+    ) {
       if (parsed.type === 'reject') historyTracker.markDeclined(parsed.callId);
       else if (parsed.type === 'cancel')
         historyTracker.markCancelled(parsed.callId);
     }
     calling.send(value);
   });
-  ipcMain.handle('window:getState', (event) => {
-    authorize(event);
-    return state();
-  });
-  ipcMain.handle('window:setMode', (event, next: unknown) => {
-    authorize(event);
+  handle('window:getState', () => state());
+  handle('window:setMode', (next) => {
     if (!isWindowMode(next)) throw new Error('Unsupported window mode');
     return queueWindow(() => setMode(next));
   });
-  ipcMain.handle('window:restore', (event) => {
-    authorize(event);
-    return queueWindow(restore);
-  });
-  ipcMain.handle('window:minimize', (event) => {
-    authorize(event);
-    return queueWindow(minimize);
-  });
-  ipcMain.handle('window:fullScreen', (event, enabled: unknown) => {
-    authorize(event);
+  handle('window:restore', () => queueWindow(restore));
+  handle('window:minimize', () => queueWindow(minimize));
+  handle('window:fullScreen', (enabled) => {
     if (typeof enabled !== 'boolean')
       throw new Error('Invalid full-screen request.');
     return queueWindow(async () => {
@@ -1331,8 +1256,7 @@ async function createWindow(): Promise<void> {
       return state();
     });
   });
-  ipcMain.handle('window:close', (event) => {
-    authorize(event);
+  handle('window:close', () => {
     window.close();
   });
 

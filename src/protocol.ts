@@ -67,139 +67,82 @@ export type EndReason =
   | 'failed';
 export type ClientMessage =
   | { v: typeof CALL_PROTOCOL_VERSION; type: 'sync' }
-  | {
-      v: typeof CALL_PROTOCOL_VERSION;
-      type: 'request';
-      operationId: string;
-      targetIds: ParticipantId[];
-    }
-  | {
-      v: typeof CALL_PROTOCOL_VERSION;
-      type: 'invite';
-      callId: string;
-      targetIds: ParticipantId[];
-    }
-  | {
-      v: typeof CALL_PROTOCOL_VERSION;
-      type: 'accept';
-      callId: string;
-      invitationId: string;
-      operationId: string;
-    }
-  | {
-      v: typeof CALL_PROTOCOL_VERSION;
-      type: 'reject';
-      callId: string;
-      invitationId: string;
-    }
-  | {
-      v: typeof CALL_PROTOCOL_VERSION;
-      type: 'cancel' | 'hangup';
-      callId: string;
-    }
-  | {
-      v: typeof CALL_PROTOCOL_VERSION;
-      type: 'recover' | 'connected' | 'failed';
-      callId: string;
-      pairId: string;
-      generation: number;
-    }
-  | ({
-      v: typeof CALL_PROTOCOL_VERSION;
-      type: 'media';
-      callId: string;
-    } & MediaStatus)
-  | {
-      v: typeof CALL_PROTOCOL_VERSION;
-      type: 'description';
-      callId: string;
-      pairId: string;
-      generation: number;
-      description: RTCSessionDescriptionInit;
-    }
-  | {
-      v: typeof CALL_PROTOCOL_VERSION;
-      type: 'ice';
-      callId: string;
-      pairId: string;
-      generation: number;
-      candidate: RTCIceCandidateInit | null;
-    };
-export type PairSignal = Extract<
-  ClientMessage,
-  { type: 'description' | 'ice' }
->;
+  | { v: typeof CALL_PROTOCOL_VERSION; type: 'request'; operationId: string; targetIds: ParticipantId[] }
+  | { v: typeof CALL_PROTOCOL_VERSION; type: 'invite'; callId: string; targetIds: ParticipantId[] }
+  | { v: typeof CALL_PROTOCOL_VERSION; type: 'accept'; callId: string; invitationId: string; operationId: string }
+  | { v: typeof CALL_PROTOCOL_VERSION; type: 'reject'; callId: string; invitationId: string }
+  | { v: typeof CALL_PROTOCOL_VERSION; type: 'cancel' | 'hangup'; callId: string }
+  | { v: typeof CALL_PROTOCOL_VERSION; type: 'recover' | 'connected' | 'failed'; callId: string; pairId: string; generation: number }
+  | ({ v: typeof CALL_PROTOCOL_VERSION; type: 'media'; callId: string } & MediaStatus)
+  | { v: typeof CALL_PROTOCOL_VERSION; type: 'description'; callId: string; pairId: string; generation: number; description: RTCSessionDescriptionInit }
+  | { v: typeof CALL_PROTOCOL_VERSION; type: 'ice'; callId: string; pairId: string; generation: number; candidate: RTCIceCandidateInit | null };
+export type PairSignal = Extract<ClientMessage, { type: 'description' | 'ice' }>;
 export type ServerMessage =
-  | {
-      v: typeof CALL_PROTOCOL_VERSION;
-      type: 'state';
-      groupId: string;
-      hostId: ParticipantId;
-      selfId: ParticipantId;
-      members: Member[];
-      busy: boolean;
-      call: CallSnapshot | null;
-    }
+  | { v: typeof CALL_PROTOCOL_VERSION; type: 'state'; groupId: string; hostId: ParticipantId; selfId: ParticipantId; members: Member[]; busy: boolean; call: CallSnapshot | null }
   | (PairSignal & { fromId: ParticipantId })
-  | {
-      v: typeof CALL_PROTOCOL_VERSION;
-      type: 'ended';
-      callId: string;
-      reason: EndReason;
-    }
-  | {
-      v: typeof CALL_PROTOCOL_VERSION;
-      type: 'error';
-      code: string;
-      message: string;
-    };
+  | { v: typeof CALL_PROTOCOL_VERSION; type: 'ended'; callId: string; reason: EndReason }
+  | { v: typeof CALL_PROTOCOL_VERSION; type: 'error'; code: string; message: string };
 
-export const identifier = (value: unknown): value is string =>
-  typeof value === 'string' &&
-  /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(
-    value,
-  );
-export const validToken = (value: unknown): value is string =>
-  typeof value === 'string' &&
-  /^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/.test(value);
-export const object = (value: unknown): value is Record<string, unknown> =>
-  value !== null && typeof value === 'object' && !Array.isArray(value);
+type Check = (value: unknown) => boolean;
+export const object = (v: unknown): v is Record<string, unknown> =>
+  v !== null && typeof v === 'object' && !Array.isArray(v);
 export const keys = (
-  value: Record<string, unknown>,
+  v: Record<string, unknown>,
   required: string[],
   optional: string[] = [],
 ): boolean =>
-  required.every((key) => Object.hasOwn(value, key)) &&
-  Object.keys(value).every(
-    (key) => required.includes(key) || optional.includes(key),
-  );
-export const validName = (value: unknown): value is string =>
-  typeof value === 'string' &&
-  value === value.trim().normalize('NFC') &&
-  value.length > 0 &&
-  value.length <= 40 &&
-  !/[\p{Cc}\p{Bidi_Control}]/u.test(value);
-export const targetIds = (value: unknown): value is string[] =>
-  Array.isArray(value) &&
-  value.length > 0 &&
-  value.length < MAX_MEMBERS &&
-  value.every(identifier) &&
-  new Set(value).size === value.length;
+  required.every((k) => Object.hasOwn(v, k)) &&
+  Object.keys(v).every((k) => required.includes(k) || optional.includes(k));
+const shape = (
+  v: unknown,
+  req: Record<string, Check>,
+  opt: Record<string, Check> = {},
+): boolean =>
+  object(v) &&
+  keys(v, Object.keys(req), Object.keys(opt)) &&
+  Object.entries(req).every(([k, check]) => check(v[k])) &&
+  Object.entries(opt).every(([k, check]) => !Object.hasOwn(v, k) || check(v[k]));
+const str = (max: number, min = 0): Check => (v) =>
+  typeof v === 'string' && v.length >= min && v.length <= max;
+const bool: Check = (v) => typeof v === 'boolean';
+const nullable = (check: Check): Check => (v) => v === null || check(v);
+const optNullable = (check: Check): Check => (v) => v === undefined || v === null || check(v);
+const oneOf = (values: readonly string[]): Check => (v) =>
+  typeof v === 'string' && values.includes(v);
+
+export const identifier = (v: unknown): v is string =>
+  typeof v === 'string' &&
+  /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(v);
+export const validToken = (v: unknown): v is string =>
+  typeof v === 'string' && /^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/.test(v);
+export const validName = (v: unknown): v is string =>
+  typeof v === 'string' &&
+  v === v.trim().normalize('NFC') &&
+  v.length > 0 &&
+  v.length <= 40 &&
+  !/[\p{Cc}\p{Bidi_Control}]/u.test(v);
+export const targetIds = (v: unknown): v is string[] =>
+  Array.isArray(v) &&
+  v.length > 0 &&
+  v.length < MAX_MEMBERS &&
+  v.every(identifier) &&
+  new Set(v).size === v.length;
+const generation: Check = (v) => Number.isSafeInteger(v) && (v as number) > 0;
+const nonNegInt: Check = (v) => Number.isSafeInteger(v) && (v as number) >= 0;
+
 const textEncoder = new TextEncoder();
-const generation = (value: unknown): value is number =>
-  Number.isSafeInteger(value) && (value as number) > 0;
 function serializeBounded(value: unknown): string | null {
   try {
     if (!object(value)) return null;
     const wire = JSON.stringify(value);
     if (wire.length > MAX_MESSAGE_BYTES) return null;
-    // Fast path: max UTF-8 expansion is 3 bytes/UTF-16 code unit (surrogate pairs are 4 bytes / 2 units).
     if (wire.length * 3 <= MAX_MESSAGE_BYTES) return wire;
     return textEncoder.encode(wire).length <= MAX_MESSAGE_BYTES ? wire : null;
   } catch {
     return null;
   }
 }
+
 export function approvedEndpoint(value: unknown): string | null {
   if (typeof value !== 'string' || value.length > 512) return null;
   try {
@@ -212,9 +155,7 @@ export function approvedEndpoint(value: unknown): string | null {
       url.password ||
       url.search ||
       url.hash ||
-      !/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+ts\.net$/.test(
-        url.hostname,
-      ) ||
+      !/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+ts\.net$/.test(url.hostname) ||
       url.href !== value
     )
       return null;
@@ -223,299 +164,223 @@ export function approvedEndpoint(value: unknown): string | null {
     return null;
   }
 }
+
 export function normalizeEndpointInput(value: unknown): string | null {
   if (typeof value !== 'string') return null;
   const trimmed = value.trim();
   if (!trimmed || trimmed.length > 512) return null;
-  if (trimmed.startsWith('wss://')) return approvedEndpoint(trimmed);
-  return approvedEndpoint(
-    `wss://${trimmed.replace(/\.$/, '').toLowerCase()}:8443/zoomtime`,
-  );
+  return trimmed.startsWith('wss://')
+    ? approvedEndpoint(trimmed)
+    : approvedEndpoint(`wss://${trimmed.replace(/\.$/, '').toLowerCase()}:8443/zoomtime`);
 }
+
 export function parseInvitation(value: unknown): Invitation | null {
-  if (
-    !object(value) ||
-    value.app !== 'ZoomTime' ||
-    value.role !== 'guest' ||
-    !approvedEndpoint(value.endpoint) ||
-    !validToken(value.token)
-  )
-    return null;
-  const base = ['app', 'v', 'role', 'endpoint', 'token'];
-  if (value.v === 1 && keys(value, base))
+  const base = {
+    app: (v: unknown) => v === 'ZoomTime',
+    role: (v: unknown) => v === 'guest',
+    endpoint: (v: unknown) => !!approvedEndpoint(v),
+    token: validToken,
+  };
+  if (shape(value, { ...base, v: (v) => v === 1 }))
     return value as unknown as LegacyInvitation;
-  return value.v === 2 &&
-    keys(value, [...base, 'groupId', 'hostId', 'participantId']) &&
-    identifier(value.groupId) &&
-    identifier(value.hostId) &&
-    identifier(value.participantId) &&
-    value.hostId !== value.participantId
-    ? (value as unknown as GroupInvitation)
-    : null;
-}
-function candidate(value: unknown): boolean {
-  return (
-    value === null ||
-    (object(value) &&
-      keys(
-        value,
-        ['candidate'],
-        ['sdpMid', 'sdpMLineIndex', 'usernameFragment'],
-      ) &&
-      typeof value.candidate === 'string' &&
-      value.candidate.length <= 4096 &&
-      (value.sdpMid === undefined ||
-        value.sdpMid === null ||
-        (typeof value.sdpMid === 'string' && value.sdpMid.length <= 256)) &&
-      (value.sdpMLineIndex === undefined ||
-        value.sdpMLineIndex === null ||
-        (Number.isSafeInteger(value.sdpMLineIndex) &&
-          (value.sdpMLineIndex as number) >= 0 &&
-          (value.sdpMLineIndex as number) < 256)) &&
-      (value.usernameFragment === undefined ||
-        value.usernameFragment === null ||
-        (typeof value.usernameFragment === 'string' &&
-          value.usernameFragment.length <= 256)))
-  );
-}
-function validateClientMessage(
-  value: Record<string, unknown>,
-): ClientMessage | null {
-  if (value.v !== CALL_PROTOCOL_VERSION) return null;
-  const base = ['v', 'type'];
-  const valid = (fields: string[], condition = true) =>
-    keys(value, [...base, ...fields]) && condition
-      ? (value as unknown as ClientMessage)
-      : null;
-  if (value.type === 'sync') return valid([]);
-  if (value.type === 'request')
-    return valid(
-      ['operationId', 'targetIds'],
-      identifier(value.operationId) && targetIds(value.targetIds),
-    );
-  if (!identifier(value.callId)) return null;
-  if (value.type === 'invite')
-    return valid(['callId', 'targetIds'], targetIds(value.targetIds));
-  if (value.type === 'accept')
-    return valid(
-      ['callId', 'invitationId', 'operationId'],
-      identifier(value.invitationId) && identifier(value.operationId),
-    );
-  if (value.type === 'reject')
-    return valid(['callId', 'invitationId'], identifier(value.invitationId));
-  if (value.type === 'cancel' || value.type === 'hangup')
-    return valid(['callId']);
-  if (value.type === 'media')
-    return keys(value, [...base, 'callId', 'audio', 'video'], ['screen']) &&
-      validMedia(value)
-      ? (value as unknown as ClientMessage)
-      : null;
-  if (!identifier(value.pairId) || !generation(value.generation)) return null;
-  const pair = ['callId', 'pairId', 'generation'];
   if (
-    value.type === 'connected' ||
-    value.type === 'recover' ||
-    value.type === 'failed'
+    shape(value, {
+      ...base,
+      v: (v) => v === 2,
+      groupId: identifier,
+      hostId: identifier,
+      participantId: identifier,
+    }) &&
+    (value as Record<string, unknown>).hostId !==
+      (value as Record<string, unknown>).participantId
   )
-    return valid(pair);
-  if (value.type === 'ice')
-    return valid([...pair, 'candidate'], candidate(value.candidate));
-  if (value.type === 'description')
-    return valid(
-      [...pair, 'description'],
-      object(value.description) &&
-        keys(value.description, ['type', 'sdp']) &&
-        (value.description.type === 'offer' ||
-          value.description.type === 'answer') &&
-        typeof value.description.sdp === 'string' &&
-        value.description.sdp.length > 0 &&
-        value.description.sdp.length <= 60_000,
-    );
+    return value as unknown as GroupInvitation;
   return null;
 }
+
+const isCandidate: Check = nullable((v) =>
+  shape(
+    v,
+    { candidate: str(4096) },
+    {
+      sdpMid: optNullable(str(256)),
+      sdpMLineIndex: optNullable((n) => nonNegInt(n) && (n as number) < 256),
+      usernameFragment: optNullable(str(256)),
+    },
+  ),
+);
+
+const isDescription: Check = (v) =>
+  shape(v, { type: oneOf(['offer', 'answer']), sdp: str(60_000, 1) });
+
+const isMedia: Check = (v) => shape(v, { audio: bool, video: bool }, { screen: bool });
+
+const PAIR_FIELDS = { callId: identifier, pairId: identifier, generation };
+const CLIENT_SHAPES: Record<string, [Record<string, Check>, Record<string, Check>?]> = {
+  sync: [{}],
+  request: [{ operationId: identifier, targetIds }],
+  invite: [{ callId: identifier, targetIds }],
+  accept: [{ callId: identifier, invitationId: identifier, operationId: identifier }],
+  reject: [{ callId: identifier, invitationId: identifier }],
+  cancel: [{ callId: identifier }],
+  hangup: [{ callId: identifier }],
+  media: [{ callId: identifier, audio: bool, video: bool }, { screen: bool }],
+  connected: [PAIR_FIELDS],
+  recover: [PAIR_FIELDS],
+  failed: [PAIR_FIELDS],
+  ice: [{ ...PAIR_FIELDS, candidate: isCandidate }],
+  description: [{ ...PAIR_FIELDS, description: isDescription }],
+};
+
+function validateClientMessage(value: Record<string, unknown>): ClientMessage | null {
+  if (value.v !== CALL_PROTOCOL_VERSION || typeof value.type !== 'string')
+    return null;
+  const spec = CLIENT_SHAPES[value.type];
+  if (!spec) return null;
+  return shape(value, { v: () => true, type: () => true, ...spec[0] }, spec[1])
+    ? (value as unknown as ClientMessage)
+    : null;
+}
+
 export function parseClientMessage(value: unknown): ClientMessage | null {
   if (!object(value)) return null;
   const valid = validateClientMessage(value);
   return valid && serializeBounded(value) !== null ? valid : null;
 }
+
 export function encodeClientMessage(value: unknown): string | null {
   if (!object(value) || !validateClientMessage(value)) return null;
   return serializeBounded(value);
 }
-function validMedia(value: Record<string, unknown>): boolean {
-  return (
-    typeof value.audio === 'boolean' &&
-    typeof value.video === 'boolean' &&
-    (!Object.hasOwn(value, 'screen') || typeof value.screen === 'boolean')
-  );
-}
-// Caller and inviter IDs are historical; revocation removes directory access, not call history.
-export function validCall(
-  value: unknown,
-  directory: Member[],
-): value is CallSnapshot {
+
+const MEMBER_STATUSES = ['invited', 'joined', 'declined', 'left', 'expired'] as const;
+const PAIR_PHASES = ['connecting', 'connected', 'reconnecting', 'failed'] as const;
+const END_REASONS = [
+  'hangup',
+  'cancelled',
+  'rejected',
+  'ring-timeout',
+  'connect-timeout',
+  'recovery-timeout',
+  'peer-left',
+  'pairing-reset',
+  'sleep',
+  'failed',
+] as const;
+
+export function validCall(value: unknown, directory: Member[]): value is CallSnapshot {
   if (
-    !object(value) ||
-    !keys(value, ['id', 'callerId', 'members', 'pairs']) ||
-    !identifier(value.id) ||
-    !identifier(value.callerId) ||
-    !Array.isArray(value.members) ||
-    value.members.length < 1 ||
-    value.members.length > MAX_MEMBERS ||
-    !Array.isArray(value.pairs) ||
-    value.pairs.length > 10
+    !shape(value, {
+      id: identifier,
+      callerId: identifier,
+      members: (v) => Array.isArray(v) && v.length >= 1 && v.length <= MAX_MEMBERS,
+      pairs: (v) => Array.isArray(v) && v.length <= 10,
+    })
   )
     return false;
-  const ids = new Set(directory.map((m) => m.id)),
-    memberIds = new Set<string>();
-  for (const member of value.members) {
+  const snap = value as CallSnapshot;
+  const dirIds = new Set(directory.map((m) => m.id)),
+    memberIds = new Set<string>(),
+    joinedIds = new Set<string>();
+  for (const m of snap.members) {
     if (
-      !object(member) ||
-      !keys(member, [
-        'id',
-        'status',
-        'invitationId',
-        'invitedById',
-        'expiresAt',
-        'operationId',
-        'media',
-      ]) ||
-      !identifier(member.id) ||
-      !ids.has(member.id) ||
-      memberIds.has(member.id) ||
-      !['invited', 'joined', 'declined', 'left', 'expired'].includes(
-        String(member.status),
-      ) ||
-      !(member.invitationId === null || identifier(member.invitationId)) ||
-      !(member.invitedById === null || identifier(member.invitedById)) ||
-      !(member.operationId === null || identifier(member.operationId)) ||
-      !(
-        member.expiresAt === null ||
-        (Number.isSafeInteger(member.expiresAt) &&
-          (member.expiresAt as number) >= 0)
-      ) ||
-      !object(member.media) ||
-      !keys(member.media, ['audio', 'video'], ['screen']) ||
-      !validMedia(member.media) ||
-      (member.status === 'invited' &&
-        (!identifier(member.invitationId) ||
-          !identifier(member.invitedById) ||
-          member.expiresAt === null)) ||
-      (member.status === 'joined' && !identifier(member.operationId))
+      !shape(m, {
+        id: (id) => identifier(id) && dirIds.has(id) && !memberIds.has(id),
+        status: oneOf(MEMBER_STATUSES),
+        invitationId: nullable(identifier),
+        invitedById: nullable(identifier),
+        expiresAt: nullable(nonNegInt),
+        operationId: nullable(identifier),
+        media: isMedia,
+      }) ||
+      (m.status === 'invited' &&
+        (!identifier(m.invitationId) || !identifier(m.invitedById) || m.expiresAt === null)) ||
+      (m.status === 'joined' && !identifier(m.operationId))
     )
       return false;
-    memberIds.add(member.id);
+    memberIds.add(m.id);
+    if (m.status === 'joined') joinedIds.add(m.id);
   }
-  const pairIds = new Set(),
-    endpoints = new Set();
-  for (const pair of value.pairs) {
+  const pairIds = new Set<string>(),
+    endpoints = new Set<string>();
+  for (const p of snap.pairs) {
+    const key = `${p.a}:${p.b}`;
     if (
-      !object(pair) ||
-      !keys(pair, ['id', 'a', 'b', 'offererId', 'generation', 'phase']) ||
-      !identifier(pair.id) ||
-      !identifier(pair.a) ||
-      !identifier(pair.b) ||
-      pair.a >= pair.b ||
-      pair.offererId !== pair.a ||
-      !generation(pair.generation) ||
-      !['connecting', 'connected', 'reconnecting', 'failed'].includes(
-        String(pair.phase),
-      ) ||
-      pairIds.has(pair.id) ||
-      endpoints.has(`${pair.a}:${pair.b}`) ||
-      !value.members.some((m) => m.id === pair.a && m.status === 'joined') ||
-      !value.members.some((m) => m.id === pair.b && m.status === 'joined')
+      !shape(p, {
+        id: (id) => identifier(id) && !pairIds.has(id),
+        a: (id) => identifier(id) && joinedIds.has(id),
+        b: (id) => identifier(id) && joinedIds.has(id),
+        offererId: identifier,
+        generation,
+        phase: oneOf(PAIR_PHASES),
+      }) ||
+      p.a >= p.b ||
+      p.offererId !== p.a ||
+      endpoints.has(key)
     )
       return false;
-    pairIds.add(pair.id);
-    endpoints.add(`${pair.a}:${pair.b}`);
+    pairIds.add(p.id);
+    endpoints.add(key);
   }
   return true;
 }
+
 export function parseServerMessage(value: unknown): ServerMessage | null {
   if (serializeBounded(value) === null) return null;
-  const record = value as Record<string, unknown>;
-  if (record.v !== CALL_PROTOCOL_VERSION) return null;
-  if (record.type === 'description' || record.type === 'ice') {
-    const { fromId, ...signal } = record;
+  const r = value as Record<string, unknown>;
+  if (r.v !== CALL_PROTOCOL_VERSION) return null;
+  if (r.type === 'description' || r.type === 'ice') {
+    const { fromId, ...signal } = r;
     return identifier(fromId) && validateClientMessage(signal)
-      ? (record as unknown as ServerMessage)
+      ? (r as unknown as ServerMessage)
       : null;
   }
-  if (record.type === 'error')
-    return keys(record, ['v', 'type', 'code', 'message']) &&
-      typeof record.code === 'string' &&
-      record.code.length <= 64 &&
-      typeof record.message === 'string' &&
-      record.message.length <= 240
-      ? (record as unknown as ServerMessage)
+  if (r.type === 'error')
+    return shape(r, { v: () => true, type: () => true, code: str(64), message: str(240) })
+      ? (r as unknown as ServerMessage)
       : null;
-  if (record.type === 'ended')
-    return keys(record, ['v', 'type', 'callId', 'reason']) &&
-      identifier(record.callId) &&
-      [
-        'hangup',
-        'cancelled',
-        'rejected',
-        'ring-timeout',
-        'connect-timeout',
-        'recovery-timeout',
-        'peer-left',
-        'pairing-reset',
-        'sleep',
-        'failed',
-      ].includes(String(record.reason))
-      ? (record as unknown as ServerMessage)
+  if (r.type === 'ended')
+    return shape(r, { v: () => true, type: () => true, callId: identifier, reason: oneOf(END_REASONS) })
+      ? (r as unknown as ServerMessage)
       : null;
   if (
-    record.type !== 'state' ||
-    !keys(record, [
-      'v',
-      'type',
-      'groupId',
-      'hostId',
-      'selfId',
-      'members',
-      'busy',
-      'call',
-    ]) ||
-    !identifier(record.groupId) ||
-    !identifier(record.hostId) ||
-    !identifier(record.selfId) ||
-    typeof record.busy !== 'boolean' ||
-    !Array.isArray(record.members) ||
-    record.members.length < 1 ||
-    record.members.length > MAX_MEMBERS
+    r.type !== 'state' ||
+    !shape(r, {
+      v: () => true,
+      type: () => true,
+      groupId: identifier,
+      hostId: identifier,
+      selfId: identifier,
+      busy: bool,
+      members: (v) => Array.isArray(v) && v.length >= 1 && v.length <= MAX_MEMBERS,
+      call: () => true,
+    })
   )
     return null;
-  const ids = new Set(),
-    names = new Set();
-  for (const member of record.members) {
+  const ids = new Set<string>(),
+    names = new Set<string>();
+  for (const m of r.members as unknown[]) {
     if (
-      !object(member) ||
-      !keys(member, ['id', 'name', 'online']) ||
-      !identifier(member.id) ||
-      !validName(member.name) ||
-      typeof member.online !== 'boolean' ||
-      ids.has(member.id) ||
-      names.has(member.name.toLowerCase())
+      !shape(m, {
+        id: (id) => identifier(id) && !ids.has(id),
+        name: (n) => validName(n) && !names.has(n.toLowerCase()),
+        online: bool,
+      })
     )
       return null;
-    ids.add(member.id);
-    names.add(member.name.toLowerCase());
+    ids.add((m as Member).id);
+    names.add((m as Member).name.toLowerCase());
   }
   if (
-    !ids.has(record.hostId) ||
-    !ids.has(record.selfId) ||
-    (record.call !== null &&
-      (!record.busy ||
-        !validCall(record.call, record.members as Member[]) ||
-        !record.call.members.some(
-          (m) =>
-            m.id === record.selfId &&
-            (m.status === 'invited' || m.status === 'joined'),
+    !ids.has(r.hostId as string) ||
+    !ids.has(r.selfId as string) ||
+    (r.call !== null &&
+      (!r.busy ||
+        !validCall(r.call, r.members as Member[]) ||
+        !(r.call as CallSnapshot).members.some(
+          (m) => m.id === r.selfId && (m.status === 'invited' || m.status === 'joined'),
         )))
   )
     return null;
-  return record as unknown as ServerMessage;
+  return r as unknown as ServerMessage;
 }

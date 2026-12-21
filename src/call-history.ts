@@ -1,14 +1,4 @@
-import { randomUUID } from 'node:crypto';
-import {
-  chmodSync,
-  mkdirSync,
-  readFileSync,
-  renameSync,
-  statSync,
-  unlinkSync,
-  writeFileSync,
-} from 'node:fs';
-import { dirname } from 'node:path';
+import { readBoundedFile, writeAtomicFile } from './atomic-store.ts';
 import type { CallingState } from './calling-state.ts';
 
 export type CallDirection = 'incoming' | 'outgoing';
@@ -101,8 +91,9 @@ export function readCallHistory(
   now = Date.now(),
 ): CallHistoryEntry[] {
   try {
-    if (statSync(file).size > MAX_CALL_HISTORY_BYTES) return [];
-    const parsed = JSON.parse(readFileSync(file, 'utf8'));
+    const parsed = JSON.parse(
+      readBoundedFile(file, MAX_CALL_HISTORY_BYTES).toString('utf8'),
+    );
     if (!Array.isArray(parsed)) return [];
     const decoded = parsed
       .map(decodeEntry)
@@ -118,23 +109,10 @@ export function writeCallHistory(
   entries: CallHistoryEntry[],
   now = Date.now(),
 ): boolean {
-  const pruned = pruneCallHistory(entries, now);
-  const temp = `${file}.${process.pid}.${randomUUID()}.tmp`;
   try {
-    mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
-    writeFileSync(temp, `${JSON.stringify(pruned)}\n`, {
-      flag: 'wx',
-      mode: 0o600,
-    });
-    chmodSync(temp, 0o600);
-    renameSync(temp, file);
+    writeAtomicFile(file, `${JSON.stringify(pruneCallHistory(entries, now))}\n`);
     return true;
   } catch {
-    try {
-      unlinkSync(temp);
-    } catch {
-      /* Ignore cleanup error. */
-    }
     return false;
   }
 }

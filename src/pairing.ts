@@ -1,13 +1,6 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import {
-  readFileSync,
-  statSync,
-  writeFileSync,
-  mkdirSync,
-  renameSync,
-  unlinkSync,
-} from 'node:fs';
-import { dirname } from 'node:path';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { readBoundedFile, writeAtomicFile } from './atomic-store.ts';
 import {
   approvedEndpoint,
   identifier,
@@ -161,9 +154,8 @@ export function updatePairingEndpoint(
 }
 export function readPairing(file: string, codec: SecretCodec): Pairing | null {
   try {
-    if (statSync(file).size > 8192 || !codec.isEncryptionAvailable())
-      throw storageError();
-    const ciphertext = readFileSync(file),
+    if (!codec.isEncryptionAvailable()) throw storageError();
+    const ciphertext = readBoundedFile(file, 8192),
       raw: unknown = JSON.parse(codec.decryptString(ciphertext));
     if (
       object(raw) &&
@@ -200,19 +192,10 @@ export function writePairing(
   value: Pairing | null,
   codec: SecretCodec,
 ): void {
-  const temporary = `${file}.${randomUUID()}.tmp`;
   try {
     if (!codec.isEncryptionAvailable()) throw storageError();
-    const encrypted = codec.encryptString(JSON.stringify(validate(value)));
-    mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
-    writeFileSync(temporary, encrypted, { flag: 'wx', mode: 0o600 });
-    renameSync(temporary, file);
+    writeAtomicFile(file, codec.encryptString(JSON.stringify(validate(value))));
   } catch {
-    try {
-      unlinkSync(temporary);
-    } catch {
-      /* Only remove this attempted write's temporary file. */
-    }
     throw storageError();
   }
 }

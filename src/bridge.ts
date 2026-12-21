@@ -15,6 +15,7 @@ import type {
   ScreenCaptureState,
 } from './screen-capture.ts';
 import type { CallHistoryEntry } from './call-history.ts';
+
 export interface WindowState {
   mode: WindowMode;
   bounds: Bounds;
@@ -33,6 +34,71 @@ export interface CallScreenSource {
   id: string;
   name: string;
 }
+
+export const IPC_INVOKE = {
+  listCallScreenSources: 'screen:call-sources',
+  chooseCallScreenSource: 'screen:call-source',
+  getScreenCaptureState: 'screen:state',
+  openScreenCaptureSettings: 'screen:settings',
+  resetScreenCapturePermission: 'screen:reset-permission',
+  discoverScreenSources: 'screen:discover',
+  startScreenCapture: 'screen:start',
+  stopScreenCapture: 'screen:stop',
+  revealScreenCapture: 'screen:reveal',
+  getUpdateState: 'updates:state',
+  readUpdateNotes: 'updates:read-notes',
+  checkForUpdates: 'updates:check',
+  downloadUpdate: 'updates:download',
+  revealUpdate: 'updates:reveal',
+  installUpdate: 'updates:install',
+  getState: 'window:getState',
+  setMode: 'window:setMode',
+  setPreferences: 'preferences:set',
+  setupHost: 'pairing:auto-host',
+  setFullScreen: 'window:fullScreen',
+  minimize: 'window:minimize',
+  restore: 'window:restore',
+  close: 'window:close',
+  getCallingState: 'call:state',
+  createHost: 'pairing:host',
+  copyInvitation: 'pairing:copy',
+  addMember: 'pairing:add',
+  renameMember: 'pairing:rename',
+  revokeMember: 'pairing:revoke',
+  importInvitation: 'pairing:import',
+  updateEndpoint: 'pairing:endpoint',
+  repairHostEndpoint: 'pairing:repair-host',
+  resetPairing: 'pairing:reset',
+  retryConnection: 'call:retry',
+  authorizeDeviceCheck: 'check:authorize',
+  releaseDeviceCheck: 'check:release',
+  authorizeCapture: 'call:authorize',
+  releaseCapture: 'call:release',
+  sendSignal: 'call:send',
+  testIncomingRing: 'incoming:test',
+  chooseRingtone: 'ringtone:choose',
+  resetRingtone: 'ringtone:reset',
+  getCallHistory: 'history:list',
+  clearCallHistory: 'history:clear',
+  getNetworkBackendState: 'network:state',
+  openNetworkLogin: 'network:open-login',
+  openTailscaleAdmin: 'network:open-admin',
+  reconnectNetworkBackend: 'network:connect',
+  logoutNetworkBackend: 'network:logout',
+  getIceConfig: 'network:ice-config',
+} as const;
+
+export const IPC_EVENTS = {
+  onScreenCaptureState: 'screen:state',
+  onUpdateState: 'updates:state',
+  onSettings: 'settings:open',
+  onState: 'window:state',
+  onCallEvent: 'call:event',
+  onIncomingAction: 'incoming:action',
+  onCallHistory: 'history:update',
+  onNetworkBackendState: 'network:state',
+} as const;
+
 export interface ZoomTimeBridge {
   listCallScreenSources(callId: string): Promise<CallScreenSource[]>;
   chooseCallScreenSource(callId: string, id: string): Promise<void>;
@@ -43,9 +109,7 @@ export interface ZoomTimeBridge {
   startScreenCapture(selection: CaptureSelection): Promise<void>;
   stopScreenCapture(): Promise<void>;
   revealScreenCapture(): Promise<void>;
-  onScreenCaptureState(
-    callback: (state: ScreenCaptureState) => void,
-  ): () => void;
+  onScreenCaptureState(callback: (state: ScreenCaptureState) => void): () => void;
   getUpdateState(): Promise<UpdateState>;
   readUpdateNotes(version: string): Promise<WindowState>;
   checkForUpdates(): Promise<void>;
@@ -80,9 +144,7 @@ export interface ZoomTimeBridge {
   releaseCapture(): Promise<void>;
   sendSignal(message: ClientMessage): Promise<void>;
   onCallEvent(callback: (event: CallingEvent) => void): () => void;
-  onIncomingAction(
-    callback: (action: IncomingWidgetAction) => void,
-  ): () => void;
+  onIncomingAction(callback: (action: IncomingWidgetAction) => void): () => void;
   testIncomingRing(): Promise<void>;
   chooseRingtone(): Promise<WindowState>;
   resetRingtone(): Promise<WindowState>;
@@ -95,7 +157,5 @@ export interface ZoomTimeBridge {
   reconnectNetworkBackend(): Promise<NetworkBackendState>;
   logoutNetworkBackend(): Promise<NetworkBackendState>;
   getIceConfig(): Promise<LoopbackIceConfig>;
-  onNetworkBackendState(
-    callback: (state: NetworkBackendState) => void,
-  ): () => void;
+  onNetworkBackendState(callback: (state: NetworkBackendState) => void): () => void;
 }
