@@ -104,17 +104,18 @@ final class WindowCaptureSource: ScreenCaptureSource {
 
 final class CapturePipeline {
     private let queue = DispatchQueue(label: "com.cemsarp.zoomtime.capture", qos: .userInteractive)
+    private let pngQueue = DispatchQueue(label: "com.cemsarp.zoomtime.capture.png", qos: .utility)
     private let renderer: CompositeFrameRenderer
     private let encoder: VideoEncoder
     private let width: Int
     private let height: Int
     private var sources: [ScreenCaptureSource] = []
-    private var layers: [CIImage?] = [], statuses: [String] = []
+    private var layers: [CIImage?] = [], statuses: [String] = [], receivedFrames: [Bool] = []
     private var timer: DispatchSourceTimer?
-    private var generation = 0, frame = 0
+    private var generation = 0, nextGeneration = 0, frame = 0, ticksSinceEncode = 0
     private var started = CMClockGetTime(CMClockGetHostTimeClock())
-    private var wrotePNG = false, reportedError = false
-    private var dirty = true
+    private var startedPNG = false, wrotePNG = false, reportedError = false
+    private var dirty = false
     private var lastBuffer: CVPixelBuffer?
     private let path: String
     init(path: String, width: Int = 1280, height: Int = 720, bitrate: Int = 4_000_000) throws {
@@ -133,26 +134,46 @@ final class CapturePipeline {
         } else {
             guard selection.ids.allSatisfy({ id in content.windows.contains { $0.windowID == id && allowedCaptureApplication($0.owningApplication?.bundleIdentifier) } }) else { throw CaptureFailure("Window unavailable or excluded by capture policy") }
         }
-        queue.sync { generation += 1; dirty = true; lastBuffer = nil; layers = Array(repeating: nil, count: selection.ids.count); statuses = Array(repeating: "waiting", count: selection.ids.count) }
-        for source in sources { await source.stop() }
-        sources = []
-        let epoch = queue.sync { generation }
+        let columns = selection.ids.count == 1 ? 1 : 2, rows = selection.ids.count > 2 ? 2 : 1
+        let tileWidth = max(2, (width / columns) & ~1), tileHeight = max(2, (height / rows) & ~1)
+        let nextEpoch = queue.sync { nextGeneration += 1; return nextGeneration }
+        var nextSources: [ScreenCaptureSource] = []
+        var stagedLayers = Array<CIImage?>(repeating: nil, count: selection.ids.count)
+        var stagedStatuses = Array(repeating: "waiting", count: selection.ids.count)
+        var stagedReceived = Array(repeating: false, count: selection.ids.count)
         do {
             for (index, id) in selection.ids.enumerated() {
                 let callback: (CIImage?, String) -> Void = { [weak self] image, status in
-                    guard let self, self.generation == epoch else { return }
-                    self.layers[index] = image; self.statuses[index] = status; self.dirty = true
+                    guard let self else { return }
+                    if self.generation == nextEpoch {
+                        self.layers[index] = image; self.statuses[index] = status; self.dirty = true
+                        if image != nil { self.receivedFrames[index] = true }
+                    } else if self.generation < nextEpoch {
+                        stagedLayers[index] = image; stagedStatuses[index] = status
+                        if image != nil { stagedReceived[index] = true }
+                    }
                 }
                 let source: ScreenCaptureSource
-                if selection.kind == "display" { source = try StandardScreenCaptureSource(display: content.displays.first { $0.displayID == id }!, excludedApplications: content.applications.filter { !allowedCaptureApplication($0.bundleIdentifier) }, width: width, height: height, queue: queue, changed: callback) }
-                else { source = try WindowCaptureSource(window: content.windows.first { $0.windowID == id }!, width: width, height: height, queue: queue, changed: callback) }
-                sources.append(source); try await source.start()
+                if selection.kind == "display" { source = try StandardScreenCaptureSource(display: content.displays.first { $0.displayID == id }!, excludedApplications: content.applications.filter { !allowedCaptureApplication($0.bundleIdentifier) }, width: tileWidth, height: tileHeight, queue: queue, changed: callback) }
+                else { source = try WindowCaptureSource(window: content.windows.first { $0.windowID == id }!, width: tileWidth, height: tileHeight, queue: queue, changed: callback) }
+                nextSources.append(source); try await source.start()
             }
         } catch {
-            for source in sources { await source.stop() }; sources = []
-            queue.sync { dirty = true; lastBuffer = nil; layers = layers.map { _ in nil }; statuses = statuses.map { _ in "source-start-failed" } }
+            for source in nextSources { await source.stop() }
             throw error
         }
+        let previous = sources
+        sources = nextSources
+        queue.sync {
+            generation = nextEpoch
+            layers = stagedLayers
+            statuses = stagedStatuses
+            receivedFrames = stagedReceived
+            lastBuffer = nil
+            dirty = stagedReceived.contains(true)
+            ticksSinceEncode = 30
+        }
+        for source in previous { await source.stop() }
         if timer == nil {
             started = CMClockGetTime(CMClockGetHostTimeClock())
             let timer = DispatchSource.makeTimerSource(queue: queue)
@@ -164,21 +185,37 @@ final class CapturePipeline {
     private func tick() {
         guard !reportedError else { return }
         do {
-            if encoder.canAccept {
-                let buffer: CVPixelBuffer
-                if dirty || lastBuffer == nil {
-                    buffer = try renderer.render(layers)
-                    lastBuffer = buffer; dirty = false
-                } else {
-                    buffer = lastBuffer!
-                }
-                try encoder.encode(buffer, time: CMTimeSubtract(CMClockGetTime(CMClockGetHostTimeClock()), started))
-                if !wrotePNG && layers.allSatisfy({ $0 != nil }) {
-                    try renderer.writePNG(buffer, path: path + ".png"); wrotePNG = true
-                }
-            } else { encoder.noteDroppedFrame() }
+            let hasFrame = receivedFrames.contains(true)
+            if hasFrame && (dirty || ticksSinceEncode >= 30) {
+                if encoder.canAccept {
+                    let buffer: CVPixelBuffer
+                    if dirty || lastBuffer == nil {
+                        buffer = try renderer.render(layers)
+                        lastBuffer = buffer; dirty = false
+                        // Release single-source IOSurface promptly once composited.
+                        if layers.count == 1 { layers[0] = nil }
+                    } else {
+                        buffer = lastBuffer!
+                    }
+                    try encoder.encode(buffer, time: CMTimeSubtract(CMClockGetTime(CMClockGetHostTimeClock()), started))
+                    ticksSinceEncode = 0
+                    if !startedPNG && receivedFrames.allSatisfy({ $0 }) {
+                        startedPNG = true
+                        let pngPath = path + ".png"
+                        pngQueue.async { [renderer, weak self] in
+                            if (try? renderer.writePNG(buffer, path: pngPath)) != nil {
+                                self?.queue.async { self?.wrotePNG = true }
+                            }
+                        }
+                    }
+                } else { encoder.noteDroppedFrame() }
+            } else if hasFrame {
+                ticksSinceEncode += 1
+            }
             frame += 1
             if frame % 30 == 0 { emit(["type": "statistics", "encoder": encoder.statistics, "sources": statuses, "protectedContent": "unsupported: no verified protected-pixel access or reliable DRM detector"]) }
+        } catch is PoolExhaustedError {
+            encoder.noteDroppedFrame()
         } catch {
             reportedError = true; emit(["type": "error", "message": error.localizedDescription])
         }
@@ -186,7 +223,12 @@ final class CapturePipeline {
     func stop() async throws {
         queue.sync { timer?.cancel(); timer = nil; generation += 1 }
         for source in sources { await source.stop() }; sources = []
-        try queue.sync { layers = []; lastBuffer = nil; dirty = true; try encoder.finish() }
-        emit(["type": "stopped", "encoder": encoder.statistics, "previewWritten": wrotePNG])
+        pngQueue.sync {}
+        let didWritePNG = try queue.sync {
+            layers = []; lastBuffer = nil; dirty = false
+            try encoder.finish()
+            return wrotePNG
+        }
+        emit(["type": "stopped", "encoder": encoder.statistics, "previewWritten": didWritePNG])
     }
 }

@@ -40,7 +40,7 @@
               <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="currentColor"><circle cx="5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="19" cy="12" r="1.7"/></svg>
             </summary>
             <div>
-              <button id="share-screen" type="button" hidden>Share screen…</button>
+              <button id="share-screen" type="button" hidden>Share screen</button>
               <label for="focus-person">Video view</label>
               <select id="focus-person" aria-label="Pin a participant or show everyone"><option value="">Show everyone</option></select>
               <label class="output-volume" for="output-volume">Call volume <output id="output-volume-value">100%</output></label>
@@ -98,7 +98,7 @@
         <section id="group" class="card people-card" aria-labelledby="group-title" tabindex="-1" hidden>
           <div class="card-head">
             <h2 id="group-title">People</h2>
-            <span class="card-meta">Up to 5</span>
+            <span id="group-meta" class="card-meta">Up to 5</span>
           </div>
           <p class="card-sub">Select who to call or invite. Everyone joins explicitly.</p>
           <label class="sr-only" for="contact-search">Search people</label>
@@ -120,7 +120,7 @@
             <h2>Connection</h2>
             <div class="row compact-row">
               <button id="retry" type="button">Retry</button>
-              <button id="reset" class="danger-soft" type="button">Reset…</button>
+              <button id="reset" class="danger-soft" type="button">Reset</button>
             </div>
           </div>
           <p id="pairing-status" class="card-sub"></p>
@@ -298,8 +298,17 @@
         <button id="rename-cancel" type="button">Cancel</button>
         <button id="rename-save" class="primary" type="submit">Save name</button>
       </div>
-      <p id="rename-error" role="alert" hidden></p>
+      <p id="rename-error" class="notice" role="alert" hidden></p>
     </form>
+  </dialog>
+
+  <dialog id="confirm-dialog" aria-labelledby="confirm-title" aria-describedby="confirm-message">
+    <h2 id="confirm-title">Confirm action</h2>
+    <p id="confirm-message" class="confirm-message"></p>
+    <div class="dialog-actions">
+      <button id="confirm-cancel" type="button">Cancel</button>
+      <button id="confirm-ok" class="danger" type="button">Confirm</button>
+    </div>
   </dialog>
 
   <dialog id="settings" aria-labelledby="settings-title">
@@ -329,7 +338,7 @@
           <div class="setting-row setting-action-row">
             <span><strong>Ringtone sound</strong><small id="ringtone-name">Default</small></span>
             <div class="setting-btn-group">
-              <button id="choose-ringtone" type="button">Choose audio...</button>
+              <button id="choose-ringtone" type="button">Choose audio</button>
               <button id="reset-ringtone" type="button" disabled>Use default</button>
             </div>
           </div>
@@ -399,7 +408,7 @@
             <button id="screen-refresh" type="button">Refresh sources</button>
           </div>
           <label class="setting-row" for="screen-quality"><span><strong>Screen quality</strong><small>Maximum resolution for your next share or local capture. Lower it for slower connections.</small></span><select id="screen-quality"><option value="480p">480p · Data saver</option><option value="720p">720p · HD</option><option value="1080p">1080p · Full HD</option><option value="1440p">1440p · QHD</option></select></label>
-          <label class="setting-row" for="screen-kind"><span>Capture source</span><select id="screen-kind"><option value="display">Display</option><option value="window">Windows · up to four</option></select></label>
+          <label class="setting-row" for="screen-kind"><span><strong>Capture source</strong><small>Capture one display or tile up to four windows.</small></span><select id="screen-kind"><option value="display">Display</option><option value="window">Windows · up to four</option></select></label>
           <label for="screen-sources" class="setting-help">Select sources (Command-click for multiple windows)</label>
           <select id="screen-sources" aria-label="Screen capture sources"></select>
           <div class="row">
@@ -428,7 +437,7 @@
     </div>
 
     <p id="settings-error" class="notice" role="alert" hidden></p>
-    <p class="setting-help settings-footnote">Press <kbd>⌘⇧M</kbd> for Mini window · <kbd>Esc</kbd> to restore or exit full screen.</p>
+    <p class="setting-help settings-footnote">Shortcuts: <kbd>M</kbd> mute · <kbd>V</kbd> camera · <kbd>⌘⇧S</kbd> share screen · <kbd>⌘⇧M</kbd> Mini · <kbd>Esc</kbd> restore.</p>
   </dialog>
   <dialog id="notifications" aria-labelledby="notifications-title">
     <div class="dialog-head">

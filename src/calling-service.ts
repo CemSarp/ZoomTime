@@ -62,6 +62,7 @@ export class CallingService {
   private recovery: ReturnType<typeof setTimeout> | undefined;
   private dismissed: string[] = [];
   private revision = 0;
+  private paused = false;
   constructor(
     file: string,
     codec: SecretCodec,
@@ -364,8 +365,22 @@ export class CallingService {
     this.interrupt('Connection retried. Start a new call when ready.');
     await this.disconnect();
     this.value.error = null;
-    this.pairing = readPairing(this.file, this.codec);
+    try {
+      this.pairing = readPairing(this.file, this.codec);
+    } catch (error) {
+      this.value.error =
+        'Pairing could not be unlocked. Unlock macOS Keychain and retry, or explicitly reset pairing.';
+      this.changed();
+      throw error;
+    }
     await this.connect();
+  }
+  reconnectNow(): void {
+    this.client?.reconnectNow();
+  }
+  setPaused(paused: boolean): void {
+    this.paused = paused;
+    if (this.pairing?.role === 'guest') this.client?.setPaused(paused);
   }
   async updateEndpoint(value: unknown): Promise<string> {
     if (!this.pairing || this.value.error)
@@ -491,6 +506,7 @@ export class CallingService {
       this.value.members = message.members;
       this.value.busy = message.busy;
       this.value.call = message.call;
+      this.value.error = null;
       if (own?.status === 'joined') this.pending = null;
       clearTimeout(this.recovery);
       this.recovery = undefined;
@@ -602,6 +618,7 @@ export class CallingService {
       p.role === 'guest' ? this.getTunnelFactory?.() : undefined,
     );
     this.syncReconnect();
+    if (p.role === 'guest' && this.paused) this.client.setPaused(true);
     this.client.start();
   }
   private async disconnect(): Promise<void> {

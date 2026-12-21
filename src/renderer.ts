@@ -62,6 +62,8 @@ document.body.dataset.rendererSession = rendererSession;
 element('session').textContent = rendererSession.slice(0, 8);
 const startedAt = Date.now();
 let connectedAt: number | null = null;
+let callDurationTimer: ReturnType<typeof setInterval> | undefined;
+let toastTimer: ReturnType<typeof setTimeout> | undefined;
 let windowState: WindowState | null = null;
 let preferences = decodePreferences(null);
 let settingsBusy = false;
@@ -71,6 +73,8 @@ let resizingPreview = false;
 let preferencesTimer: ReturnType<typeof setTimeout> | undefined;
 const settings = element<HTMLDialogElement>('settings');
 const notifications = element<HTMLDialogElement>('notifications');
+const confirmDialog = element<HTMLDialogElement>('confirm-dialog');
+let confirmResolve: ((accepted: boolean) => void) | null = null;
 let updateState: UpdateState | undefined;
 const sharePicker = element<HTMLDialogElement>('share-picker');
 const callScreenSource = element<HTMLSelectElement>('call-screen-source');
@@ -88,12 +92,17 @@ let networkBackend: NetworkBackendState = {
   hostListening: false,
   message: 'Starting built-in Tailscale…',
 };
+let receivedWindowEvent = false;
+let receivedCallEvent = false;
+let receivedHistoryEvent = false;
+let receivedNetworkEvent = false;
 const selected = new Set<string>();
 let selectionTouched = false;
 let renamingId: string | null = null;
 const renameDialog = element<HTMLDialogElement>('rename-member');
 let action: StartCall | null = null;
 let setupBusy = false;
+let setupAction: 'host' | 'import' | 'other' | null = null;
 let uiError = '';
 const local = element<HTMLVideoElement>('local');
 const videos = new GroupVideoView(
@@ -113,15 +122,81 @@ const check = new DeviceCheck(
   window.zoomtime,
   element<HTMLVideoElement>('check-video'),
   () => renderCheck(),
+  (level) => {
+    element<HTMLMeterElement>('check-level').value = level;
+  },
 );
-function error(error: unknown): void {
-  uiError =
-    error instanceof Error
-      ? error.message.replace(
-          /^Error invoking remote method '[^']+': Error: /,
-          '',
-        )
-      : 'That action failed. Check the connection and retry.';
+function cleanError(cause: unknown, fallback: string): string {
+  return cause instanceof Error
+    ? cause.message.replace(
+        /^Error invoking remote method '[^']+': Error: /,
+        '',
+      )
+    : fallback;
+}
+function toneFor(key: string): string {
+  let hash = 0;
+  for (let i = 0; i < key.length; i++)
+    hash = (hash * 31 + key.charCodeAt(i)) | 0;
+  return String(Math.abs(hash) % 5);
+}
+function showToast(text: string, durationMs = 6000): void {
+  clearTimeout(toastTimer);
+  toastTimer = undefined;
+  setText('toast', text);
+  if (text && durationMs > 0) {
+    toastTimer = setTimeout(() => {
+      toastTimer = undefined;
+      if (element('toast').textContent === text) setText('toast', '');
+    }, durationMs);
+  }
+}
+function formatLiveDuration(ms: number): string {
+  const totalSeconds = Math.max(0, Math.floor(ms / 1000));
+  const hours = Math.floor(totalSeconds / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+  const seconds = totalSeconds % 60;
+  return hours > 0
+    ? `${hours}:${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`
+    : `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
+}
+function confirmAction(options: {
+  title: string;
+  message: string;
+  confirmLabel: string;
+  danger?: boolean;
+}): Promise<boolean> {
+  if (confirmResolve) {
+    confirmResolve(false);
+    confirmResolve = null;
+  }
+  setText('confirm-title', options.title);
+  setText('confirm-message', options.message);
+  const ok = element<HTMLButtonElement>('confirm-ok');
+  ok.textContent = options.confirmLabel;
+  ok.className = options.danger === false ? 'primary' : 'danger';
+  return new Promise<boolean>((resolve) => {
+    confirmResolve = resolve;
+    if (!confirmDialog.open) confirmDialog.showModal();
+  });
+}
+element('confirm-ok').addEventListener('click', () => {
+  const resolve = confirmResolve;
+  confirmResolve = null;
+  confirmDialog.close();
+  resolve?.(true);
+});
+element('confirm-cancel').addEventListener('click', () => confirmDialog.close());
+confirmDialog.addEventListener('close', () => {
+  const resolve = confirmResolve;
+  confirmResolve = null;
+  resolve?.(false);
+});
+function error(cause: unknown): void {
+  uiError = cleanError(
+    cause,
+    'That action failed. Check the connection and retry.',
+  );
   if (settings.open) {
     setText('settings-error', uiError);
     show('settings-error', true);
@@ -132,18 +207,23 @@ function run(operation: () => Promise<unknown>): void {
   uiError = '';
   void operation().catch(error);
 }
-async function setup(operation: () => Promise<void>): Promise<void> {
+async function setup(
+  operation: () => Promise<void>,
+  kind: 'host' | 'import' | 'other' = 'other',
+): Promise<void> {
   if (setupBusy) return;
   setupBusy = true;
+  setupAction = kind;
   uiError = '';
   render();
   try {
     await operation();
   } catch (cause) {
-    element('toast').textContent = '';
+    showToast('', 0);
     error(cause);
   } finally {
     setupBusy = false;
+    setupAction = null;
     render();
   }
 }
@@ -157,8 +237,11 @@ function applyWindow(state: WindowState): void {
     if (renameDialog.open) renameDialog.close();
     if (notifications.open) notifications.close();
     if (sharePicker.open) sharePicker.close();
+    if (confirmDialog.open) confirmDialog.close();
   }
   const changedQuality = preferences.quality !== state.preferences.quality;
+  const changedScreenQuality =
+    preferences.screenQuality !== state.preferences.screenQuality;
   const changedEcho =
     preferences.speakerEchoReduction !== state.preferences.speakerEchoReduction;
   const changedPrefs =
@@ -178,6 +261,7 @@ function applyWindow(state: WindowState): void {
   }
   if (changedPrefs) applyPreferences();
   if (changedQuality) void media.setQuality(preferences.quality).catch(error);
+  if (changedScreenQuality) media.setScreenQuality(preferences.screenQuality);
   setText('size', `${state.bounds.width} × ${state.bounds.height}`);
   show('preferences', state.preferencesError);
   if (previousMode !== state.mode) syncDiagnostics();
@@ -254,14 +338,17 @@ async function updatePreferences(patch: Partial<Preferences>): Promise<void> {
   show('settings-error', false);
   try {
     await media.setQuality(next.quality);
+    media.setScreenQuality(next.screenQuality);
     await media.setSpeakerEchoReduction(next.speakerEchoReduction);
     await check.setSpeakerEchoReduction(next.speakerEchoReduction);
     applyWindow(await window.zoomtime.setPreferences(next));
   } catch (cause) {
     await Promise.allSettled([
+      media.setQuality(preferences.quality),
       media.setSpeakerEchoReduction(preferences.speakerEchoReduction),
       check.setSpeakerEchoReduction(preferences.speakerEchoReduction),
     ]);
+    media.setScreenQuality(preferences.screenQuality);
     applyPreferences();
     error(cause);
     element('settings-error').textContent = uiError;
@@ -270,14 +357,14 @@ async function updatePreferences(patch: Partial<Preferences>): Promise<void> {
     settingsBusy = false;
     for (const id of preferenceControls)
       (element(id) as HTMLInputElement).disabled = false;
-    renderCheck();
+    render();
   }
 }
 function renderSpeakerEcho(): void {
   const status = check.state.active
     ? check.state.speakerEcho
     : media.state.speakerEcho;
-  const usingMicrophone = check.state.active || !!local.srcObject;
+  const usingMicrophone = check.state.active || media.active;
   const activeStatus = {
     all: 'System-audio cancellation applied. Acoustic results still depend on your speakers and room.',
     unavailable:
@@ -303,7 +390,7 @@ function renderCheck(): void {
   );
   disabled(
     'check-start',
-    !!calling.call || media.state.capturing || !!local.srcObject || busy,
+    !!calling.call || media.state.capturing || media.active || busy,
   );
   show('check-start', !busy);
   show('check-stop', busy);
@@ -409,11 +496,6 @@ const contactRows = new Map<
     actions: HTMLButtonElement[];
   }
 >();
-function memberTone(id: string): string {
-  let hash = 0;
-  for (let i = 0; i < id.length; i++) hash = (hash * 31 + id.charCodeAt(i)) | 0;
-  return String(Math.abs(hash) % 5);
-}
 function selectedMembers(): string[] {
   return [...selected].filter(
     (id) =>
@@ -435,6 +517,13 @@ function memberNames(ids: string[]): string {
 function renderContacts(): void {
   show('group', !!calling.role);
   show('member-management', calling.role === 'host');
+  const onlineCount = calling.members.filter((m) => m.online).length;
+  setText(
+    'group-meta',
+    calling.members.length
+      ? `${onlineCount} online · ${calling.members.length}/5`
+      : 'Up to 5',
+  );
   for (const [id, row] of contactRows)
     if (!calling.members.some((m) => m.id === id)) {
       row.root.remove();
@@ -468,7 +557,7 @@ function renderContacts(): void {
       input.value = member.id;
       avatar.className = 'contact-avatar';
       avatar.setAttribute('aria-hidden', 'true');
-      avatar.dataset.tone = memberTone(member.id);
+      avatar.dataset.tone = toneFor(member.id);
       status.className = 'contact-status';
       input.addEventListener('change', () => {
         selectionTouched = true;
@@ -482,21 +571,31 @@ function renderContacts(): void {
       if (calling.role === 'host') {
         const actionsWrap = document.createElement('div');
         actionsWrap.className = 'contact-actions';
-        const button = (text: string, operation: () => Promise<void>) => {
+        const button = (
+          text: string,
+          operation: (btn: HTMLButtonElement) => Promise<void>,
+        ) => {
           const b = document.createElement('button');
           b.type = 'button';
           b.textContent = text;
+          b.dataset.baseLabel = text;
           b.addEventListener('click', () => {
-            void setup(operation);
+            void setup(() => operation(b));
           });
           actions.push(b);
           actionsWrap.append(b);
         };
         if (member.id !== calling.selfId)
-          button('Copy invitation', async () => {
+          button('Copy invitation', async (btn) => {
             await window.zoomtime.copyInvitation(member.id);
-            element('toast').textContent =
-              'Invitation copied. It contains a secret; share it privately with this person only.';
+            showToast(
+              'Invitation copied. It contains a secret; share it privately with this person only.',
+            );
+            btn.textContent = 'Copied ✓';
+            setTimeout(() => {
+              if (btn.textContent === 'Copied ✓')
+                btn.textContent = 'Copy invitation';
+            }, 1800);
           });
         button('Rename', async () => {
           renamingId = member.id;
@@ -505,13 +604,17 @@ function renderContacts(): void {
           renameDialog.showModal();
         });
         if (member.id !== calling.selfId)
-          button('Revoke…', async () => {
-            if (
-              confirm(
-                `Revoke ${calling.members.find((m) => m.id === member.id)?.name ?? 'this member'} and remove them from the call?`,
-              )
-            )
-              await window.zoomtime.revokeMember(member.id);
+          button('Revoke', async () => {
+            const targetName =
+              calling.members.find((m) => m.id === member.id)?.name ??
+              'this member';
+            const confirmed = await confirmAction({
+              title: `Revoke ${targetName}`,
+              message: `Revoke ${targetName}’s private invitation and remove them from any active call?`,
+              confirmLabel: 'Revoke',
+              danger: true,
+            });
+            if (confirmed) await window.zoomtime.revokeMember(member.id);
           });
         root.append(actionsWrap);
       }
@@ -564,7 +667,7 @@ function renderContacts(): void {
       setAttr(
         button,
         'aria-label',
-        `${button.textContent?.replace('…', '')} · ${member.name}`,
+        `${button.dataset.baseLabel ?? button.textContent} · ${member.name}`,
       );
     }
   }
@@ -587,7 +690,7 @@ function render(): void {
   const incoming = own?.status === 'invited',
     active = own?.status === 'joined';
   const outgoing = active && call!.pairs.length === 0;
-  const localActive = !!local.srcObject,
+  const localActive = media.active,
     targets = selectedMembers(),
     names = memberNames(targets);
   const ready =
@@ -599,6 +702,31 @@ function render(): void {
   const reconnecting = !!call && calling.network.state !== 'online';
   const embeddedNotReady =
     networkBackend.mode === 'embedded' && networkBackend.status !== 'running';
+  if (!call) {
+    connectedAt = null;
+    if (callDurationTimer) {
+      clearInterval(callDurationTimer);
+      callDurationTimer = undefined;
+    }
+  } else if (
+    state.connection === 'connected' ||
+    state.connection === 'degraded'
+  ) {
+    if (connectedAt === null) connectedAt = Date.now();
+    if (!callDurationTimer) {
+      callDurationTimer = setInterval(() => {
+        if (
+          connectedAt !== null &&
+          calling.call &&
+          calling.network.state === 'online' &&
+          !media.state.capturing &&
+          media.state.connection === 'connected'
+        ) {
+          setText('status', `Connected · ${formatLiveDuration(Date.now() - connectedAt)}`);
+        }
+      }, 1000);
+    }
+  }
   let status = !calling.role
     ? embeddedNotReady && networkBackend.status === 'needs-login'
       ? 'Sign in to Tailscale to begin'
@@ -618,7 +746,9 @@ function render(): void {
               : reconnecting
                 ? 'Signaling reconnecting…'
                 : state.connection === 'connected'
-                  ? 'Connected'
+                  ? connectedAt !== null
+                    ? `Connected · ${formatLiveDuration(Date.now() - connectedAt)}`
+                    : 'Connected'
                   : state.connection === 'degraded'
                     ? 'Some connections interrupted'
                     : 'Connecting media…';
@@ -776,7 +906,16 @@ function render(): void {
     disabled(id, setupBusy);
   disabled('retry', setupBusy || (calling.role === 'host' && calling.busy));
   show('retry', calling.network.state !== 'online');
-  setText('host', setupBusy ? 'Setting up…' : 'Host on this Mac');
+  setText(
+    'host',
+    setupBusy && setupAction === 'host' ? 'Setting up…' : 'Host on this Mac',
+  );
+  setText(
+    'import',
+    setupBusy && setupAction === 'import'
+      ? 'Connecting…'
+      : 'Paste my invitation',
+  );
   show('call', !call && !state.capturing && !localActive);
   disabled('call', !ready || state.capturing);
   setText('call', names ? `Call ${names}` : 'Select people to call');
@@ -837,7 +976,7 @@ function render(): void {
       ? 'Stop sharing'
       : state.choosingScreen
         ? 'Cancel screen share'
-        : 'Share screen…',
+        : 'Share screen',
   );
   show('screen-sharing-indicator', !!state.sharing);
   show('self-preview', localActive && state.cameraOn);
@@ -889,9 +1028,6 @@ function render(): void {
       (p) => p.error === 'Click Resume audio to start participant playback.',
     ),
   );
-  if (!call) connectedAt = null;
-  else if (state.connection === 'connected' || state.connection === 'degraded')
-    connectedAt ??= Date.now();
   renderStatistics(state);
 }
 function renderStatistics(state = media.state): void {
@@ -933,6 +1069,7 @@ function updateElapsed(): void {
 }
 function syncDiagnostics(): void {
   const visible = !!diagnostics?.open && windowState?.mode !== 'mini';
+  media.setDetailedStats(visible);
   if (visible) {
     updateElapsed();
     renderStatistics();
@@ -948,30 +1085,36 @@ function syncDiagnostics(): void {
 }
 element('host').addEventListener('click', () => {
   void setup(async () => {
-    element('toast').textContent =
-      'Opening Tailscale and preparing your private endpoint…';
+    showToast(
+      preferences.networkMode === 'embedded'
+        ? 'Preparing your built-in Tailscale host endpoint…'
+        : 'Opening Tailscale and preparing your private endpoint…',
+      0,
+    );
     await window.zoomtime.setupHost();
-    element('toast').textContent =
-      'Host ready. Add named members below, then copy each person’s private invitation.';
-  });
+    showToast(
+      'Host ready. Add named members below, then copy each person’s private invitation.',
+    );
+  }, 'host');
 });
 element('host-form').addEventListener('submit', (event) => {
   event.preventDefault();
-  void setup(() =>
-    window.zoomtime.createHost(
-      element<HTMLInputElement>('endpoint').value.trim(),
-    ),
+  void setup(
+    () =>
+      window.zoomtime.createHost(
+        element<HTMLInputElement>('endpoint').value.trim(),
+      ),
+    'host',
   );
 });
 element('import').addEventListener('click', () => {
-  void setup(() => window.zoomtime.importInvitation());
+  void setup(() => window.zoomtime.importInvitation(), 'import');
 });
 element('repair-host').addEventListener('click', () => {
   void setup(async () => {
-    setText('toast', 'Checking Tailscale and updating your private endpoint…');
+    showToast('Checking Tailscale and updating your private endpoint…', 0);
     const endpoint = await window.zoomtime.repairHostEndpoint();
-    setText(
-      'toast',
+    showToast(
       `Host address updated to ${endpoint}. Share it with guests or copy fresh invitations; existing keys were kept.`,
     );
   });
@@ -982,8 +1125,7 @@ element('endpoint-form').addEventListener('submit', (event) => {
     const input = element<HTMLInputElement>('update-endpoint');
     const endpoint = await window.zoomtime.updateEndpoint(input.value);
     input.value = '';
-    setText(
-      'toast',
+    showToast(
       calling.role === 'host'
         ? `Host address updated to ${endpoint}. Share it with guests; existing keys were kept.`
         : `Host address updated to ${endpoint}. Reconnecting…`,
@@ -1026,26 +1168,40 @@ element('share-screen').addEventListener('click', () => {
     try {
       const sources = await window.zoomtime.listCallScreenSources(callId);
       if (!sharePicker.open || calling.call?.id !== callId) return;
-      callScreenSource.replaceChildren(
+      const screens = sources.filter((s) => s.id.startsWith('screen:'));
+      const windows = sources.filter((s) => !s.id.startsWith('screen:'));
+      const items: (HTMLOptionElement | HTMLOptGroupElement)[] = [
         new Option('Select a screen or window', ''),
-        ...sources.map((source) => new Option(source.name, source.id)),
-      );
+      ];
+      if (screens.length) {
+        const group = document.createElement('optgroup');
+        group.label = 'Displays';
+        for (const source of screens)
+          group.append(new Option(source.name, source.id));
+        items.push(group);
+      }
+      if (windows.length) {
+        const group = document.createElement('optgroup');
+        group.label = 'Windows';
+        for (const source of windows)
+          group.append(new Option(source.name, source.id));
+        items.push(group);
+      }
+      callScreenSource.replaceChildren(...items);
       setText(
         'share-picker-status',
         sources.length
           ? 'Participants in this call can see what you select. Your Mac’s playback audio stays local.'
           : 'No sources found. Check Screen Recording in System Settings and reopen ZoomTime.',
       );
-    } catch (error) {
+    } catch (cause) {
       if (sharePicker.open)
         setText(
           'share-picker-status',
-          error instanceof Error
-            ? error.message.replace(
-                /^Error invoking remote method '[^']+': Error: /,
-                '',
-              )
-            : 'Could not list screens. Check Screen Recording in System Settings.',
+          cleanError(
+            cause,
+            'Could not list screens. Check Screen Recording in System Settings.',
+          ),
         );
     }
   })().catch(error);
@@ -1095,16 +1251,20 @@ element('retry').addEventListener('click', () => {
   void setup(() => window.zoomtime.retryConnection());
 });
 element('reset').addEventListener('click', () => {
-  if (
-    !confirm(
-      calling.role === 'host'
-        ? 'Reset this group, end its call and revoke every pairing invitation?'
-        : 'Forget this group and leave your call?',
-    )
-  )
-    return;
-  media.stop();
-  void setup(() => window.zoomtime.resetPairing());
+  void (async () => {
+    const confirmed = await confirmAction({
+      title: calling.role === 'host' ? 'Reset private group' : 'Leave group',
+      message:
+        calling.role === 'host'
+          ? 'Reset this group, end its call, and revoke every pairing invitation?'
+          : 'Forget this group and leave your call?',
+      confirmLabel: 'Reset',
+      danger: true,
+    });
+    if (!confirmed) return;
+    media.stop();
+    await setup(() => window.zoomtime.resetPairing());
+  })();
 });
 element('call').addEventListener('click', () => {
   action = { action: 'call', targetIds: selectedMembers() };
@@ -1163,7 +1323,7 @@ element('restore').addEventListener('click', () =>
   run(() => window.zoomtime.restore().then(applyWindow)),
 );
 element('close').addEventListener('click', () => {
-  if (calling.call || media.state.capturing || local.srcObject) media.hangup();
+  if (calling.call || media.state.capturing || media.active) media.hangup();
   else run(() => window.zoomtime.close());
 });
 element('open-settings').addEventListener('click', openSettings);
@@ -1321,18 +1481,23 @@ element('onboarding-device-check').addEventListener('click', () => {
   element('check-title').scrollIntoView({ block: 'start' });
 });
 element('network-settings-logout').addEventListener('click', () => {
-  if (
-    !confirm(
-      'Sign out of built-in Tailscale on this Mac? You will need to sign in again to connect.',
-    )
-  )
-    return;
-  run(async () => {
-    networkBackend = await window.zoomtime.logoutNetworkBackend();
-    render();
-  });
+  void (async () => {
+    const confirmed = await confirmAction({
+      title: 'Sign out of built-in Tailscale',
+      message:
+        'Sign out of built-in Tailscale on this Mac? You will need to sign in again to connect.',
+      confirmLabel: 'Sign out',
+      danger: true,
+    });
+    if (!confirmed) return;
+    run(async () => {
+      networkBackend = await window.zoomtime.logoutNetworkBackend();
+      render();
+    });
+  })();
 });
 window.zoomtime.onNetworkBackendState((next) => {
+  receivedNetworkEvent = true;
   networkBackend = next;
   render();
 });
@@ -1386,12 +1551,24 @@ element('preview-size').addEventListener('change', () => {
     previewSize: Number(element<HTMLInputElement>('preview-size').value),
   });
 });
+const finishPreviewResize = () => {
+  if (!resizingPreview) return;
+  resizingPreview = false;
+  if (!selfPreview.offsetWidth || !selfPreview.parentElement?.clientWidth)
+    return;
+  const percent = Math.round(
+    (selfPreview.offsetWidth / selfPreview.parentElement.clientWidth) * 100,
+  );
+  if (Math.abs(percent - preferences.previewSize) < 2) {
+    selfPreview.style.width = `${preferences.previewSize}%`;
+  }
+};
 selfPreview.addEventListener('pointerdown', () => {
   resizingPreview = true;
 });
-window.addEventListener('pointerup', () => {
-  resizingPreview = false;
-});
+window.addEventListener('pointerup', finishPreviewResize);
+window.addEventListener('pointercancel', finishPreviewResize);
+window.addEventListener('blur', finishPreviewResize);
 // Persist a user resize as a fraction so it scales with either window mode.
 new ResizeObserver(() => {
   if (!resizingPreview || !selfPreview.offsetWidth || settingsBusy) return;
@@ -1411,7 +1588,14 @@ new ResizeObserver(() => {
 }).observe(selfPreview);
 window.zoomtime.onSettings(openSettings);
 document.addEventListener('keydown', (event) => {
-  if (settings.open || renameDialog.open) return;
+  if (
+    settings.open ||
+    renameDialog.open ||
+    notifications.open ||
+    sharePicker.open ||
+    confirmDialog.open
+  )
+    return;
   if (event.key === 'Escape' && element<HTMLDetailsElement>('call-menu').open) {
     event.preventDefault();
     element<HTMLDetailsElement>('call-menu').open = false;
@@ -1426,6 +1610,32 @@ document.addEventListener('keydown', (event) => {
       event.preventDefault();
       run(() => window.zoomtime.setFullScreen(false).then(applyWindow));
     }
+    return;
+  }
+  const activeTag = (document.activeElement as HTMLElement | null)?.tagName;
+  if (
+    activeTag === 'INPUT' ||
+    activeTag === 'TEXTAREA' ||
+    activeTag === 'SELECT'
+  )
+    return;
+  const inCall = media.active && !media.state.capturing;
+  if (!inCall) return;
+  const key = event.key.toLowerCase();
+  if (!event.metaKey && !event.ctrlKey && !event.altKey) {
+    if (key === 'm') {
+      event.preventDefault();
+      media.toggleMute();
+    } else if (key === 'v') {
+      event.preventDefault();
+      run(() => media.toggleCamera());
+    }
+  } else if (event.metaKey && event.shiftKey && !event.altKey && key === 's') {
+    const shareBtn = element<HTMLButtonElement>('share-screen');
+    if (!shareBtn.hidden && !shareBtn.disabled) {
+      event.preventDefault();
+      shareBtn.click();
+    }
   }
 });
 document.addEventListener('pointerdown', (event) => {
@@ -1434,13 +1644,20 @@ document.addEventListener('pointerdown', (event) => {
     menu.open = false;
 });
 window.addEventListener('beforeunload', () => {
+  clearInterval(callDurationTimer);
+  clearTimeout(toastTimer);
   void check.stop();
   media.stop();
 });
-window.zoomtime.onState(applyWindow);
+window.zoomtime.onState((next) => {
+  receivedWindowEvent = true;
+  applyWindow(next);
+});
 window.zoomtime.onCallEvent((event) => {
-  if (event.type === 'state') applyCalling(event.state);
-  else if (event.type === 'stop') {
+  if (event.type === 'state') {
+    receivedCallEvent = true;
+    applyCalling(event.state);
+  } else if (event.type === 'stop') {
     if (check.state.active || check.state.capturing)
       void check.stop(event.reason);
     media.stop(event.reason);
@@ -1493,6 +1710,16 @@ function formatTotalDuration(durationMs: number): string {
   return minutes > 0 ? `${hours}h ${minutes}m` : `${hours}h`;
 }
 
+const timeFormatter = new Intl.DateTimeFormat([], {
+  hour: 'numeric',
+  minute: '2-digit',
+});
+const shortDateFormatter = new Intl.DateTimeFormat([], {
+  month: 'short',
+  day: 'numeric',
+});
+const weekdayFormatter = new Intl.DateTimeFormat([], { weekday: 'narrow' });
+
 function formatCallTimestamp(timestamp: number): string {
   const date = new Date(timestamp);
   const now = new Date();
@@ -1507,24 +1734,13 @@ function formatCallTimestamp(timestamp: number): string {
     date.getDate(),
   ).getTime();
   const dayDiff = Math.round((startOfToday - startOfEntry) / 86_400_000);
-  const time = date.toLocaleTimeString([], {
-    hour: 'numeric',
-    minute: '2-digit',
-  });
+  const time = timeFormatter.format(date);
   if (dayDiff === 0) return `Today · ${time}`;
   if (dayDiff === 1) return `Yesterday · ${time}`;
-  const day = date.toLocaleDateString([], { month: 'short', day: 'numeric' });
-  return `${day} · ${time}`;
+  return `${shortDateFormatter.format(date)} · ${time}`;
 }
 
-function avatarTone(label: string): string {
-  let hash = 0;
-  for (let i = 0; i < label.length; i++)
-    hash = (hash * 31 + label.charCodeAt(i)) | 0;
-  return String(Math.abs(hash) % 5);
-}
-
-function renderHistory(): void {
+function renderHistoryList(): void {
   const missedCount = callHistory.filter((e) => e.outcome === 'missed').length;
   const badge = element('history-missed-badge');
   badge.textContent = `${missedCount} missed`;
@@ -1561,7 +1777,7 @@ function renderHistory(): void {
     const whoText = entry.participants.join(', ');
     const avatar = document.createElement('span');
     avatar.className = 'history-avatar';
-    avatar.dataset.tone = avatarTone(whoText);
+    avatar.dataset.tone = toneFor(whoText);
     avatar.setAttribute('aria-hidden', 'true');
     avatar.textContent = (whoText.trim()[0] ?? '?').toUpperCase();
 
@@ -1603,8 +1819,10 @@ function renderHistory(): void {
     row.append(avatar, main, right);
     list.append(row);
   }
+}
 
-  // Update 90-day insights & 14-day daily talk-time chart
+function renderHistoryInsights(): void {
+  const missedCount = callHistory.filter((e) => e.outcome === 'missed').length;
   const totalDurationMs = callHistory.reduce((sum, e) => sum + e.durationMs, 0);
   setText('insight-total', String(callHistory.length));
   setText('insight-duration', formatTotalDuration(totalDurationMs));
@@ -1613,17 +1831,16 @@ function renderHistory(): void {
   const chart = element('insight-chart');
   chart.replaceChildren();
   const now = new Date();
-  const todayStart = new Date(
-    now.getFullYear(),
-    now.getMonth(),
-    now.getDate(),
-  ).getTime();
+  const year = now.getFullYear(),
+    month = now.getMonth(),
+    day = now.getDate();
   const buckets = Array.from({ length: 14 }, (_, index) => {
-    const dayStart = todayStart - (13 - index) * 86_400_000;
+    const startDate = new Date(year, month, day - (13 - index));
+    const endDate = new Date(year, month, day - (12 - index));
     return {
-      dayStart,
-      dayEnd: dayStart + 86_400_000,
-      date: new Date(dayStart),
+      dayStart: startDate.getTime(),
+      dayEnd: endDate.getTime(),
+      date: startDate,
       minutes: 0,
       calls: 0,
     };
@@ -1648,21 +1865,21 @@ function renderHistory(): void {
     const bucket = buckets[i];
     const col = document.createElement('div');
     col.className = 'chart-col';
+    const track = document.createElement('div');
+    track.className = 'chart-track';
     const bar = document.createElement('div');
     bar.className = 'chart-bar';
     const active = bucket.calls > 0;
     bar.dataset.active = String(active);
     const heightPct = active
       ? Math.max(
-          14,
+          16,
           Math.round((Math.max(bucket.minutes, 1) / maxMinutes) * 100),
         )
       : 8;
     bar.style.height = `${heightPct}%`;
-    const dayLabel = bucket.date.toLocaleDateString([], {
-      month: 'short',
-      day: 'numeric',
-    });
+    track.append(bar);
+    const dayLabel = shortDateFormatter.format(bucket.date);
     const mins = Math.round(bucket.minutes);
     col.title = active
       ? `${dayLabel}: ${bucket.calls} ${bucket.calls === 1 ? 'call' : 'calls'} · ${mins}m`
@@ -1670,31 +1887,60 @@ function renderHistory(): void {
     const label = document.createElement('span');
     label.className = 'chart-day';
     label.textContent =
-      i === 13
-        ? 'Now'
-        : i % 3 === 0
-          ? bucket.date.toLocaleDateString([], { weekday: 'narrow' })
-          : '';
-    col.append(bar, label);
+      i === 13 ? 'Now' : i % 3 === 0 ? weekdayFormatter.format(bucket.date) : '';
+    col.append(track, label);
     chart.append(col);
   }
 }
 
+function renderHistory(): void {
+  renderHistoryList();
+  renderHistoryInsights();
+}
+
+function scheduleMidnightHistoryRefresh(): void {
+  const now = new Date();
+  const nextMidnight = new Date(
+    now.getFullYear(),
+    now.getMonth(),
+    now.getDate() + 1,
+    0,
+    0,
+    1,
+  );
+  const delay = Math.max(1000, nextMidnight.getTime() - now.getTime());
+  setTimeout(() => {
+    renderHistory();
+    scheduleMidnightHistoryRefresh();
+  }, delay);
+}
+scheduleMidnightHistoryRefresh();
+
 element('history-filter-all').addEventListener('click', () => {
   historyFilter = 'all';
-  renderHistory();
+  renderHistoryList();
 });
 element('history-filter-missed').addEventListener('click', () => {
   historyFilter = 'missed';
-  renderHistory();
+  renderHistoryList();
 });
-element('history-clear').addEventListener('click', () =>
-  run(async () => {
-    callHistory = await window.zoomtime.clearCallHistory();
-    renderHistory();
-  }),
-);
+element('history-clear').addEventListener('click', () => {
+  void (async () => {
+    const confirmed = await confirmAction({
+      title: 'Clear call history',
+      message: 'Delete all local call history from the last 90 days on this Mac?',
+      confirmLabel: 'Clear',
+      danger: true,
+    });
+    if (!confirmed) return;
+    run(async () => {
+      callHistory = await window.zoomtime.clearCallHistory();
+      renderHistory();
+    });
+  })();
+});
 window.zoomtime.onCallHistory((entries) => {
+  receivedHistoryEvent = true;
   callHistory = entries;
   renderHistory();
 });
@@ -1708,10 +1954,10 @@ run(async () => {
     window.zoomtime.getCallHistory(),
     window.zoomtime.getNetworkBackendState(),
   ]);
-  callHistory = history;
-  networkBackend = net;
-  applyWindow(win);
-  applyCalling(call);
+  if (!receivedHistoryEvent) callHistory = history;
+  if (!receivedNetworkEvent) networkBackend = net;
+  if (!receivedWindowEvent) applyWindow(win);
+  if (!receivedCallEvent) applyCalling(call);
   if (!updateState) applyUpdate(update);
   renderHistory();
   render();

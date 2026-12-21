@@ -22,7 +22,7 @@ export function setupScreenCapture(): void {
     active: false,
     busy: false,
     canReveal: false,
-    message: '',
+    message: 'Screen capture is off. Protected video capture is unsupported.',
   };
   let discovering = false;
   function renderStats(): void {
@@ -73,13 +73,15 @@ export function setupScreenCapture(): void {
     try {
       await operation();
     } catch (error) {
-      get('screen-status').textContent =
+      const message =
         error instanceof Error
           ? error.message.replace(
               /^Error invoking remote method '[^']+': Error: /,
               '',
             )
           : 'Screen capture failed.';
+      state = { ...state, message };
+      render();
     }
   }
   async function discover(request: boolean): Promise<void> {

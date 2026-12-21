@@ -86,6 +86,7 @@ export class ScreenCapture {
   private stopping: Promise<void> | null = null;
   private discoveryChild: ChildProcess | null = null;
   private permissionRequested = false;
+  private currentQuality: ScreenQuality = '720p';
   constructor(
     binary: string,
     root: string,
@@ -225,11 +226,13 @@ export class ScreenCapture {
     if (this.child) {
       if (this.state.busy)
         throw new Error('Wait for the capture source change.');
+      this.currentQuality = selection.quality ?? this.currentQuality;
       this.publish({ busy: true });
       this.child.stdin.write(JSON.stringify(selection) + '\n');
       return;
     }
     this.pending = true;
+    this.currentQuality = selection.quality ?? '720p';
     const epoch = this.epoch;
     this.publish({
       busy: true,
@@ -274,7 +277,7 @@ export class ScreenCapture {
             this.publish({
               active: true,
               busy: false,
-              message: `Capturing locally · ${selection.quality ?? '720p'} / 30 fps · protected-content capture unsupported.`,
+              message: `Capturing locally · ${this.currentQuality} / 30 fps · protected-content capture unsupported.`,
             });
           else if (event.type === 'statistics')
             this.publish({ statistics: event });
@@ -361,11 +364,12 @@ export class ScreenCapture {
     this.publish({ busy: true });
     this.stopping = new Promise<void>((resolve) => {
       const kill = setTimeout(() => child.kill('SIGKILL'), 5000);
-      child.once('close', () => {
+      const done = () => {
         clearTimeout(kill);
         resolve();
-      });
-      child.stdin.on('error', () => {});
+      };
+      child.once('close', done);
+      child.once('error', done);
       child.stdin.end('stop\n');
     });
     try {

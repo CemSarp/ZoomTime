@@ -129,3 +129,16 @@ test('nextDeadline is null when idle or connected and returns earliest active de
   s.c.end('hangup');
   assert.equal(s.c.nextDeadline(), null);
 });
+test('reattaching during a deferred ICE restart bumps pair generation immediately once both peers are online', () => {
+  const s = setup(2);
+  s.request(1, [2], 0);
+  s.accept(2, 10);
+  const pair = s.call().pairs[0];
+  s.negotiate(pair.id, 20);
+  s.c.detach(id(2), 100);
+  s.send(1, 'recover', { callId: s.call().id, pairId: pair.id, generation: 1 }, 200);
+  assert.equal(s.call().pairs[0].phase, 'reconnecting');
+  assert.equal(s.call().pairs[0].generation, 1, 'Restart waits while guest is offline');
+  s.c.attach(id(2), (m) => s.inbox.get(id(2))!.push(m), 500);
+  assert.equal(s.call().pairs[0].generation, 2, 'Deferred ICE restart completes immediately upon reattach');
+});

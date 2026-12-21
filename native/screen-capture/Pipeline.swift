@@ -21,6 +21,7 @@ protocol Transport: AnyObject {
 final class LocalFileTransport: Transport {
     private let handle: FileHandle
     private var closed = false
+    private var packet = Data()
     init(path: String) throws {
         let fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, S_IRUSR | S_IWUSR)
         guard fd >= 0 else { throw CaptureFailure("Create output: errno \(errno)") }
@@ -37,7 +38,7 @@ final class LocalFileTransport: Transport {
         let attachments = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: false) as? [[CFString: Any]]
         let keyframe = !(attachments?.first?[kCMSampleAttachmentKey_NotSync] as? Bool ?? false)
         let length = CMBlockBufferGetDataLength(block)
-        var packet = Data()
+        packet.removeAll(keepingCapacity: true)
         packet.reserveCapacity(length + (keyframe ? 128 : 32))
         let startCode: [UInt8] = [0, 0, 0, 1]
         if keyframe {
@@ -77,6 +78,8 @@ final class LocalFileTransport: Transport {
     }
 }
 
+struct PoolExhaustedError: Error {}
+
 final class CompositeFrameRenderer {
     let context: CIContext
     let bounds: CGRect
@@ -85,7 +88,7 @@ final class CompositeFrameRenderer {
     private var pool: CVPixelBufferPool?
     init(width: Int, height: Int) throws {
         guard let device = MTLCreateSystemDefaultDevice() else { throw CaptureFailure("Metal unavailable") }
-        context = CIContext(mtlDevice: device, options: [.cacheIntermediates: false, .workingColorSpace: CGColorSpace(name: CGColorSpace.sRGB)!])
+        context = CIContext(mtlDevice: device, options: [.cacheIntermediates: false, .workingColorSpace: colorSpace])
         bounds = CGRect(x: 0, y: 0, width: width, height: height)
         background = CIImage(color: .black).cropped(to: bounds)
         try check(CVPixelBufferPoolCreate(nil, [kCVPixelBufferPoolMinimumBufferCountKey: 3] as CFDictionary,
@@ -95,7 +98,9 @@ final class CompositeFrameRenderer {
     func render(_ layers: [CIImage?]) throws -> CVPixelBuffer {
         guard (1...4).contains(layers.count) else { throw CaptureFailure("Select one to four layers") }
         var buffer: CVPixelBuffer?
-        try check(CVPixelBufferPoolCreatePixelBufferWithAuxAttributes(nil, pool!, [kCVPixelBufferPoolAllocationThresholdKey: 6] as CFDictionary, &buffer), "Pixel buffer")
+        let status = CVPixelBufferPoolCreatePixelBufferWithAuxAttributes(nil, pool!, [kCVPixelBufferPoolAllocationThresholdKey: 6] as CFDictionary, &buffer)
+        if status == kCVReturnWouldExceedAllocationThreshold { throw PoolExhaustedError() }
+        try check(status, "Pixel buffer")
         var image = background
         let columns = layers.count == 1 ? 1 : 2, rows = layers.count > 2 ? 2 : 1
         let w = bounds.width / CGFloat(columns), h = bounds.height / CGFloat(rows)
@@ -109,6 +114,7 @@ final class CompositeFrameRenderer {
         }
         CVBufferSetAttachment(buffer!, kCVImageBufferColorPrimariesKey, kCVImageBufferColorPrimaries_ITU_R_709_2, .shouldPropagate)
         CVBufferSetAttachment(buffer!, kCVImageBufferTransferFunctionKey, kCVImageBufferTransferFunction_sRGB, .shouldPropagate)
+        CVBufferSetAttachment(buffer!, kCVImageBufferYCbCrMatrixKey, kCVImageBufferYCbCrMatrix_ITU_R_709_2, .shouldPropagate)
         context.render(image, to: buffer!, bounds: bounds, colorSpace: colorSpace)
         return buffer!
     }
@@ -189,7 +195,8 @@ final class VideoEncoder {
         VTCompressionSessionInvalidate(session); self.session = nil
         try outputQueue.sync { try transport.close() }
         try check(status, "H.264 drain")
-        if let failure { throw failure }
+        lock.lock(); let finalFailure = failure; lock.unlock()
+        if let finalFailure { throw finalFailure }
     }
     deinit { if let session { VTCompressionSessionInvalidate(session) } }
 }

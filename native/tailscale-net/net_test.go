@@ -122,6 +122,40 @@ func TestBoundedRelayGeneratorCapsAllocations(t *testing.T) {
 	_ = c3.Close()
 }
 
+func TestCountedPacketConnConcurrentCloseIsSafe(t *testing.T) {
+	gen := &boundedRelayGenerator{
+		inner: &tailnetRelayGenerator{
+			ip4: netip.MustParseAddr("100.64.0.10"),
+			listenPacket: func(_, _ string) (net.PacketConn, error) {
+				return net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 0})
+			},
+		},
+		max: 1,
+	}
+	if err := gen.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	c, _, err := gen.AllocatePacketConn("udp4", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_ = c.Close()
+		}()
+	}
+	wg.Wait()
+	// Slot must have been released exactly once so a new allocation succeeds.
+	c2, _, err := gen.AllocatePacketConn("udp4", 0)
+	if err != nil {
+		t.Fatalf("expected slot released cleanly: %v", err)
+	}
+	_ = c2.Close()
+}
+
 func TestDialTunnelAuthAndSplice(t *testing.T) {
 	echoLn, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

@@ -1,10 +1,12 @@
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { existsSync, readdirSync } from 'node:fs';
 import {
   chmod,
   copyFile,
   mkdir,
   readdir,
+  rename,
   stat,
   unlink,
 } from 'node:fs/promises';
@@ -61,6 +63,11 @@ export async function validateAudioFile(file: string): Promise<void> {
   }
 }
 
+const RINGTONE_PATTERN = new RegExp(
+  `^ringtone\\.(${RINGTONE_EXTENSIONS.join('|')})$`,
+  'i',
+);
+
 export function resolveRingtoneFile(
   defaultFile: string,
   storageDir: string,
@@ -68,11 +75,7 @@ export function resolveRingtoneFile(
   try {
     if (existsSync(storageDir)) {
       for (const entry of readdirSync(storageDir)) {
-        const ext = extname(entry).slice(1).toLowerCase();
-        if (
-          entry.startsWith('ringtone.') &&
-          (RINGTONE_EXTENSIONS as readonly string[]).includes(ext)
-        ) {
+        if (RINGTONE_PATTERN.test(entry)) {
           return { file: join(storageDir, entry), custom: true };
         }
       }
@@ -106,19 +109,23 @@ export async function installCustomRingtone(
   }
   await validate(sourceFile);
   await mkdir(storageDir, { recursive: true, mode: 0o700 });
-  const destination = join(storageDir, `ringtone.${ext}`);
-  const temp = join(storageDir, `ringtone.tmp.${ext}`);
-  await copyFile(sourceFile, temp);
-  await chmod(temp, 0o600);
-  for (const entry of await readdir(storageDir)) {
-    if (entry.startsWith('ringtone.') && entry !== `ringtone.tmp.${ext}`) {
-      await unlink(join(storageDir, entry)).catch(() => {});
+  const destinationName = `ringtone.${ext}`;
+  const destination = join(storageDir, destinationName);
+  const staged = join(storageDir, `ringtone.staging.${randomUUID()}.${ext}`);
+  try {
+    await copyFile(sourceFile, staged);
+    await chmod(staged, 0o600);
+    await rename(staged, destination);
+    for (const entry of await readdir(storageDir)) {
+      if (entry.startsWith('ringtone.') && entry !== destinationName) {
+        await unlink(join(storageDir, entry)).catch(() => {});
+      }
     }
+    return { file: destination, name: sanitizeRingtoneName(sourceFile) };
+  } catch (error) {
+    await unlink(staged).catch(() => {});
+    throw error;
   }
-  await copyFile(temp, destination);
-  await chmod(destination, 0o600);
-  await unlink(temp).catch(() => {});
-  return { file: destination, name: sanitizeRingtoneName(sourceFile) };
 }
 
 export async function clearCustomRingtone(storageDir: string): Promise<void> {
@@ -136,6 +143,7 @@ export class RingtonePlayer {
   private loop = true;
   private muted = false;
   private volume = 1;
+  private rapidExits = 0;
   private file: string;
   private spawnPlayer: SpawnPlayer;
 
@@ -172,6 +180,7 @@ export class RingtonePlayer {
     this.stop();
     this.active = true;
     this.muted = false;
+    this.rapidExits = 0;
     this.loop = options.loop ?? true;
     this.volume = options.volume ?? 0.8;
     this.playOnce();
@@ -181,12 +190,16 @@ export class RingtonePlayer {
     if (this.muted === muted) return;
     this.muted = muted;
     if (muted) this.killChild();
-    else if (this.active) this.playOnce();
+    else if (this.active) {
+      this.rapidExits = 0;
+      this.playOnce();
+    }
   }
 
   stop(): void {
     this.active = false;
     this.muted = false;
+    this.rapidExits = 0;
     this.killChild();
   }
 
@@ -194,18 +207,36 @@ export class RingtonePlayer {
     if (!this.active || this.muted || this.child) return;
     if (!existsSync(this.file)) return;
     try {
+      const startedAt = Date.now();
       const child = this.spawnPlayer(this.file, this.volume);
       this.child = child;
       child.once('error', () => {
-        if (this.child === child) this.child = null;
+        if (this.child === child) {
+          this.child = null;
+          this.active = false;
+        }
       });
-      child.once('exit', () => {
+      child.once('exit', (code) => {
         if (this.child !== child) return;
         this.child = null;
+        if (code !== null && code !== 0) {
+          this.active = false;
+          return;
+        }
+        if (Date.now() - startedAt < 200) {
+          this.rapidExits += 1;
+          if (this.rapidExits >= 2) {
+            this.active = false;
+            return;
+          }
+        } else {
+          this.rapidExits = 0;
+        }
         if (this.active && !this.muted && this.loop) this.playOnce();
       });
     } catch {
       this.child = null;
+      this.active = false;
     }
   }
 

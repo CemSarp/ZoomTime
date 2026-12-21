@@ -17,7 +17,6 @@ func main() {
 	// - ipnbus: instant push state/auth-URL notifications (zero polling)
 	// - nattraversal (+ udptransport): direct P2P WireGuard UDP hole punching
 	// - portmapper: NAT-PMP/PCP/UPnP direct P2P traversal behind home routers
-	// - useproxy: respect macOS system HTTP proxies when present
 	// Everything else (including logtail telemetry, ssh, taildrop, drive, kube, etc.) is omitted.
 	tags := featuretags.MinTags(
 		"netstack",
@@ -29,7 +28,6 @@ func main() {
 		"ipnbus",
 		"nattraversal",
 		"portmapper",
-		"useproxy",
 	)
 	fmt.Print(strings.Join(tags, ","))
 }

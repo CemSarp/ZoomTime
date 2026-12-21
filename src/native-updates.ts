@@ -6,10 +6,22 @@ import {
 import { selectNativeRelease } from './native-feed.ts';
 export interface NativeDriver {
   on(event: string, listener: (...args: unknown[]) => void): unknown;
+  removeListener?(
+    event: string,
+    listener: (...args: unknown[]) => void,
+  ): unknown;
   setFeedURL(options: { url: string; serverType: 'json' }): void;
   checkForUpdates(): void;
   quitAndInstall(): void;
 }
+const SAFE_USER_MESSAGES = new Set([
+  'GitHub is limiting update requests. Try again later.',
+  'The Applications folder is not writable. Your installed app was not changed.',
+  'Update from the packaged app in Applications.',
+  'Use ZoomTime or ZoomTime Experimental in Applications before updating.',
+  'The newer release has no valid, checksum-protected download for this Mac. Please ask the publisher to finish uploading it.',
+  'The publisher has not completed the native update feed.',
+]);
 export interface NativeSession {
   feedUrl: string;
   close(): Promise<void>;
@@ -39,6 +51,9 @@ export class NativeUpdates {
   private load: typeof fetchReleases;
   private notes?: string;
   private checkedAt: number | null = null;
+  private readonly onDriverError: (error: unknown) => void;
+  private readonly onDriverDownloaded: () => void;
+  private readonly onDriverNotAvailable: () => void;
   constructor(
     current: string,
     arch: string,
@@ -62,17 +77,24 @@ export class NativeUpdates {
       message:
         'ZoomTime checks for releases when you open it. Download and restart are up to you.',
     };
-    driver.on('error', (error) => {
+    this.onDriverError = (error) => {
       const phase = this.state.status;
       if (!this.disposed && (phase === 'downloading' || phase === 'installing')) {
         this.recordNativeError(phase, error);
         void this.fail();
       }
-    });
-    driver.on('update-downloaded', () => {
+    };
+    this.onDriverDownloaded = () => {
       if (!this.disposed && this.state.status === 'downloading')
         void this.ready();
-    });
+    };
+    this.onDriverNotAvailable = () => {
+      if (!this.disposed && this.state.status === 'downloading')
+        void this.fail();
+    };
+    driver.on('error', this.onDriverError);
+    driver.on('update-downloaded', this.onDriverDownloaded);
+    driver.on('update-not-available', this.onDriverNotAvailable);
   }
   private recordNativeError(
     phase: 'downloading' | 'installing',
@@ -89,13 +111,16 @@ export class NativeUpdates {
     };
     this.changed(this.state);
   }
-  private async fail() {
+  private async fail(error?: unknown) {
     this.epoch++;
     this.busy = false;
+    const message =
+      error instanceof Error && SAFE_USER_MESSAGES.has(error.message)
+        ? error.message
+        : 'The update could not finish. Your app or its recovery backup is preserved. Check the connection and retry.';
     this.publish({
       status: 'error',
-      message:
-        'The update could not finish. Your app or its recovery backup is preserved. Check the connection and retry.',
+      message,
       ...(this.session ? { canReveal: true } : {}),
     });
     await this.session?.close();
@@ -145,8 +170,8 @@ export class NativeUpdates {
               message: `No newer published build. You have version ${this.current}.`,
             },
       );
-    } catch {
-      if (!this.disposed && epoch === this.epoch) await this.fail();
+    } catch (error) {
+      if (!this.disposed && epoch === this.epoch) await this.fail(error);
     } finally {
       if (epoch === this.epoch) this.busy = false;
     }
@@ -203,8 +228,8 @@ export class NativeUpdates {
         this.recordNativeError('downloading', error);
         throw error;
       }
-    } catch {
-      if (!this.disposed && epoch === this.epoch) await this.fail();
+    } catch (error) {
+      if (!this.disposed && epoch === this.epoch) await this.fail(error);
     }
   }
   async install(ensureIdle: () => void) {
@@ -266,6 +291,12 @@ export class NativeUpdates {
     this.disposed = true;
     this.epoch++;
     this.busy = false;
+    this.driver.removeListener?.('error', this.onDriverError);
+    this.driver.removeListener?.('update-downloaded', this.onDriverDownloaded);
+    this.driver.removeListener?.(
+      'update-not-available',
+      this.onDriverNotAvailable,
+    );
     await this.session?.close();
   }
 }

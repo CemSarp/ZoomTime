@@ -24,8 +24,7 @@ import CoreGraphics
                     catch { emit(["type": "selection-error", "message": error.localizedDescription]) }
                 }
                 try await pipeline!.stop(); pipeline = nil
-            case "probe": try capabilityProbe()
-            default: throw CaptureFailure("Use permission, request, discover, capture or probe")
+            default: throw CaptureFailure("Use permission, request, discover or capture")
             }
         } catch {
             if let pipeline { try? await pipeline.stop() }

@@ -157,9 +157,7 @@ export function updatePairingEndpoint(
     throw new Error(
       'Use your private wss://hostname.ts.net:8443/zoomtime endpoint.',
     );
-  return pairing.role === 'host'
-    ? { ...pairing, endpoint: approved }
-    : { ...pairing, endpoint: approved };
+  return { ...pairing, endpoint: approved };
 }
 export function readPairing(file: string, codec: SecretCodec): Pairing | null {
   try {

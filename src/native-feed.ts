@@ -282,7 +282,7 @@ export async function startNativeBroker(
         response.on('close', () => stream.destroy());
         stream.pipe(response);
       } catch {
-        if (!response.destroyed)
+        if (!response.destroyed && !response.headersSent)
           response.writeHead(500).end('Verified update transfer unavailable.');
       }
     },

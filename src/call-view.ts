@@ -1,6 +1,12 @@
 import type { CallSnapshot, Member } from './protocol.ts';
 import type { MediaState } from './media-call.ts';
 import type { MediaPeerState } from './media-peer.ts';
+function setText(node: Element, text: string): void {
+  if (node.textContent !== text) node.textContent = text;
+}
+function setAttr(node: Element, name: string, value: string): void {
+  if (node.getAttribute?.(name) !== value) node.setAttribute(name, value);
+}
 export class ActiveSpeaker {
   private active: string | null = null;
   private candidate: string | null = null;
@@ -11,7 +17,7 @@ export class ActiveSpeaker {
     const eligible = (p: MediaPeerState | undefined) =>
       p?.connection === 'connected' && !p.stale && p.audioLevel !== null;
     if (this.active && !eligible(peers[this.active])) this.active = null;
-    if (now - this.sampledAt < 500) return this.active;
+    if (now - this.sampledAt < 400) return this.active;
     this.sampledAt = now;
     let winner: string | null = null,
       level = 0.02;
@@ -41,6 +47,7 @@ interface Tile {
   name: HTMLElement;
   status: HTMLElement;
   pin: HTMLButtonElement;
+  labelName: string;
   level: number;
   volumeRow: HTMLElement;
   volumeInput: HTMLInputElement;
@@ -119,6 +126,7 @@ export class GroupVideoView {
       name,
       status,
       pin,
+      labelName: 'Participant',
       level: 100,
       volumeRow,
       volumeInput,
@@ -145,8 +153,19 @@ export class GroupVideoView {
     return screen;
   }
   remove(id: string): void {
-    this.tiles.get(id)?.volumeRow.remove();
-    this.tiles.get(id)?.root.remove();
+    const tile = this.tiles.get(id);
+    if (tile) {
+      tile.video.removeEventListener('loadeddata', this.changed);
+      tile.video.pause?.();
+      tile.video.srcObject = null;
+      if (tile.screen) {
+        tile.screen.removeEventListener('loadeddata', this.changed);
+        tile.screen.pause?.();
+        tile.screen.srcObject = null;
+      }
+      tile.volumeRow.remove();
+      tile.root.remove();
+    }
     this.tiles.delete(id);
     if (this.pinned === id) this.pinned = null;
     this.layout();
@@ -185,6 +204,11 @@ export class GroupVideoView {
       tile.root.inert = hidden;
       tile.root.setAttribute('aria-hidden', String(hidden));
       tile.pin.setAttribute('aria-pressed', String(focused));
+      setAttr(
+        tile.pin,
+        'aria-label',
+        focused ? 'Return to the grid' : `Pin ${tile.labelName}`,
+      );
       tile.pin.textContent = focused ? 'Grid' : 'Pin';
       tile.pin.hidden = this.tiles.size < 2;
     }
@@ -194,12 +218,6 @@ export class GroupVideoView {
     call: CallSnapshot | null,
     state: MediaState,
   ): void {
-    const setText = (node: Element, text: string) => {
-      if (node.textContent !== text) node.textContent = text;
-    };
-    const setAttr = (node: Element, name: string, value: string) => {
-      if (node.getAttribute?.(name) !== value) node.setAttribute(name, value);
-    };
     const levels: Record<string, MediaPeerState> = {};
     const names = new Map<string, string>();
     for (const member of members) names.set(member.id, member.name);
@@ -207,17 +225,21 @@ export class GroupVideoView {
       const membership = call?.members.find((m) => m.id === id),
         peer = state.peers[id];
       const name = names.get(id) ?? 'Participant';
+      tile.labelName = name;
       const sharing = !!(
         membership?.media.screen && peer?.connection === 'connected'
       );
       const screenReady = !!(
         sharing &&
+        !peer?.stale &&
         tile.screen &&
         tile.screen.readyState >= 2
       );
       if (tile.screen) {
         if (tile.screen.hidden === screenReady)
           tile.screen.hidden = !screenReady;
+        if (!sharing) tile.screen.pause?.();
+        else if (tile.screen.paused) void tile.screen.play?.().catch(() => {});
         setAttr(tile.screen, 'aria-label', `${name}’s shared screen`);
       }
       const sharingState = String(screenReady);
@@ -227,9 +249,7 @@ export class GroupVideoView {
       setAttr(tile.volumeInput, 'aria-label', `${name} volume`);
       setText(
         tile.name,
-        sharing
-          ? `${name} · Screen`
-          : `${name}${membership?.media.audio ? '' : ' · muted'}`,
+        `${name}${sharing ? ' · Screen' : ''}${membership?.media.audio ? '' : ' · muted'}`,
       );
       setAttr(tile.video, 'aria-label', `${name} video`);
       setAttr(

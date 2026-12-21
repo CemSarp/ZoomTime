@@ -7,7 +7,9 @@ import {
   writeFile,
   rename,
   readFile,
+  unlink,
 } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -19,7 +21,7 @@ import {
   verifyPinnedData,
   type SigningPolicy,
 } from './release-signing.ts';
-import { fetchUpdateBytes, saveUpdate } from './updates.ts';
+import { compareVersions, fetchUpdateBytes, saveUpdate } from './updates.ts';
 import {
   parseNativeFeed,
   startNativeBroker,
@@ -48,7 +50,12 @@ async function owned(path: string, privateMode = false) {
     throw Error('The update location is not a safe user-owned directory.');
   return info;
 }
-async function validate(path: string, version: string, policy: SigningPolicy) {
+async function validate(
+  path: string,
+  version: string,
+  policy: SigningPolicy,
+  requireNetHelper = false,
+) {
   await validateApplication(path, version, 'arm64', { verifySignature: false });
   await verifyPinnedCode(path, policy, policy.appId);
   await verifyPinnedCode(
@@ -59,7 +66,8 @@ async function validate(path: string, version: string, policy: SigningPolicy) {
   const netHelper = join(path, 'Contents/Resources/ZoomTimeNet');
   try {
     await lstat(netHelper);
-  } catch {
+  } catch (error) {
+    if (requireNetHelper) throw error;
     return;
   }
   await verifyPinnedCode(netHelper, policy, NET_HELPER_ID);
@@ -155,21 +163,31 @@ export async function prepareNativeSession(options: {
             .replace(/\b(?:https?|wss?):\/\/[^\s"'<>]+/gi, '[URL redacted]')
             .slice(0, 8192)
         : undefined;
-    await writeFile(
-      join(directory, file),
-      JSON.stringify({
-        from: current,
-        to: selected.release.version,
-        at: new Date().toISOString(),
-        phase,
-        name: redact(native?.name),
-        message: redact(native?.message ?? error) ?? 'No updater error message',
-        domain: redact(native?.domain),
-        code:
-          typeof native?.code === 'number' ? native.code : redact(native?.code),
-      }),
-      { flag: 'wx', mode: 0o600 },
-    );
+    const stagedError = join(directory, `${file}.${randomUUID()}.tmp`);
+    try {
+      await writeFile(
+        stagedError,
+        JSON.stringify({
+          from: current,
+          to: selected.release.version,
+          at: new Date().toISOString(),
+          phase,
+          name: redact(native?.name),
+          message:
+            redact(native?.message ?? error) ?? 'No updater error message',
+          domain: redact(native?.domain),
+          code:
+            typeof native?.code === 'number'
+              ? native.code
+              : redact(native?.code),
+        }),
+        { flag: 'wx', mode: 0o600 },
+      );
+      await rename(stagedError, join(directory, file));
+    } catch (writeErr) {
+      await unlink(stagedError).catch(() => {});
+      throw writeErr;
+    }
   };
   const broker = await startNativeBroker(
     plan,
@@ -187,7 +205,12 @@ export async function prepareNativeSession(options: {
             join(cache, 'verified-full'),
           );
           phase = 'validate';
-          await validate(incoming, selected.release.version, policy);
+          await validate(
+            incoming,
+            selected.release.version,
+            policy,
+            compareVersions(selected.release.version, '0.10.0') >= 0,
+          );
         }
         return file;
       } catch (error) {
@@ -236,11 +259,15 @@ export async function nativeUpdateOutcome(
     )
       return null;
     const value = JSON.parse(await readFile(file, 'utf8'));
-    return value.schema === 1 &&
+    if (
+      value.schema === 1 &&
       value.to === current &&
       typeof value.from === 'string'
-      ? `Updated to version ${current}. Your previous app is retained as a recovery backup.`
-      : null;
+    ) {
+      await unlink(file).catch(() => {});
+      return `Updated to version ${current}. Your previous app is retained as a recovery backup.`;
+    }
+    return null;
   } catch {
     return null;
   }

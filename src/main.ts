@@ -20,6 +20,7 @@ import {
 import { readFileSync, existsSync, statSync } from 'node:fs';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { parseClientMessage, parseInvitation } from './protocol.ts';
 import {
   connectTailscale,
   repairTailscaleHost,
@@ -30,7 +31,6 @@ import type { NetworkBackendStatus } from './calling-state.ts';
 import { decodePreferences } from './preferences.ts';
 import { join } from 'node:path';
 import { release, homedir } from 'node:os';
-import { runUpdateHelper, updateOutcome } from './update-installer.ts';
 import {
   clampBounds,
   defaultBounds,
@@ -85,27 +85,8 @@ protocol.registerSchemesAsPrivileged([
   },
 ]);
 
-const updateRoot = join(app.getPath('appData'), 'ZoomTime-update-jobs');
-const helperArgument = process.argv.indexOf('--zoomtime-update-helper');
 let restoreWindow: (() => void) | null = null;
-if (helperArgument !== -1) {
-  app
-    .whenReady()
-    .then(async () => {
-      app.setActivationPolicy('prohibited');
-      await runUpdateHelper(
-        process.argv[helperArgument + 1] ?? '',
-        process.execPath,
-        process.arch,
-        updateRoot,
-        homedir(),
-      );
-    })
-    .then(
-      () => app.exit(0),
-      () => app.exit(1),
-    );
-} else if (!app.requestSingleInstanceLock()) app.quit();
+if (!app.requestSingleInstanceLock()) app.quit();
 else {
   app.on('second-instance', () => restoreWindow?.());
   app
@@ -142,34 +123,34 @@ async function createWindow(): Promise<void> {
     return;
   }
   if (app.isPackaged) {
+    const assetCache = new Map<string, Uint8Array>();
+    const rendererRoot = join(app.getAppPath(), '.webpack', 'renderer');
     protocol.handle('zoomtime', (request) => {
       const relative = assetPath(request.url);
       if (!relative) return new Response('Not found', { status: 404 });
       try {
+        let bytes = assetCache.get(relative);
+        if (!bytes) {
+          bytes = new Uint8Array(readFileSync(join(rendererRoot, relative)));
+          assetCache.set(relative, bytes);
+        }
         const mime = relative.endsWith('.html')
           ? 'text/html'
           : relative.endsWith('.css')
             ? 'text/css'
             : 'text/javascript';
         const isWidget = relative.startsWith('incoming_widget/');
-        return new Response(
-          new Uint8Array(
-            readFileSync(
-              join(app.getAppPath(), '.webpack', 'renderer', relative),
-            ),
-          ),
-          {
-            headers: {
-              'Content-Type': `${mime}; charset=utf-8`,
-              'Content-Security-Policy': isWidget
-                ? WIDGET_CONTENT_SECURITY_POLICY
-                : CONTENT_SECURITY_POLICY,
-              'Permissions-Policy': isWidget
-                ? PROBE_PERMISSIONS_POLICY
-                : CALL_PERMISSIONS_POLICY,
-            },
+        return new Response(new Uint8Array(bytes), {
+          headers: {
+            'Content-Type': `${mime}; charset=utf-8`,
+            'Content-Security-Policy': isWidget
+              ? WIDGET_CONTENT_SECURITY_POLICY
+              : CONTENT_SECURITY_POLICY,
+            'Permissions-Policy': isWidget
+              ? PROBE_PERMISSIONS_POLICY
+              : CALL_PERMISSIONS_POLICY,
           },
-        );
+        });
       } catch {
         return new Response('Not found', { status: 404 });
       }
@@ -213,7 +194,7 @@ async function createWindow(): Promise<void> {
     // over full-screen apps when always-on-top is disabled.
     title: 'ZoomTime',
     titleBarStyle: 'hiddenInset',
-    trafficLightPosition: { x: 16, y: 16 },
+    trafficLightPosition: { x: 16, y: 18 },
     backgroundColor: windowBg(),
     fullscreenable: true,
     autoHideMenuBar: true,
@@ -257,10 +238,11 @@ async function createWindow(): Promise<void> {
     minimized: window.isMinimized(),
     alwaysOnTop: window.isAlwaysOnTop(),
   });
-  const publish = () => {
+  const send = (channel: string, ...args: unknown[]) => {
     if (!window.isDestroyed() && !window.webContents.isDestroyed())
-      window.webContents.send('window:state', state());
+      window.webContents.send(channel, ...args);
   };
+  const publish = () => send('window:state', state());
   const save = () => {
     clearTimeout(saveTimer);
     const failed = !writeSettings(settingsFile, remembered, preferences);
@@ -269,7 +251,8 @@ async function createWindow(): Promise<void> {
       publish();
     }
   };
-  const captureBounds = () => {
+  let resizePublishTimer: ReturnType<typeof setTimeout> | undefined;
+  const captureBounds = (broadcast: boolean) => {
     if (
       switching ||
       window.isDestroyed() ||
@@ -281,7 +264,12 @@ async function createWindow(): Promise<void> {
     remembered[mode] = window.getBounds();
     clearTimeout(saveTimer);
     saveTimer = setTimeout(save, 250);
-    publish();
+    if (broadcast && !resizePublishTimer) {
+      resizePublishTimer = setTimeout(() => {
+        resizePublishTimer = undefined;
+        publish();
+      }, 100);
+    }
   };
   const setMode = async (next: WindowMode): Promise<WindowState> => {
     if (next === mode) return state();
@@ -367,6 +355,7 @@ async function createWindow(): Promise<void> {
   const resolvedRingtone = resolveRingtoneFile(defaultRingtone, ringtoneDir);
   if (!resolvedRingtone.custom && preferences.ringtoneName) {
     preferences = { ...preferences, ringtoneName: null };
+    save();
   }
   const ringtone = new RingtonePlayer(resolvedRingtone.file);
   const widgetEntry = app.isPackaged
@@ -439,7 +428,14 @@ async function createWindow(): Promise<void> {
     w.webContents.on('will-navigate', (e) => e.preventDefault());
     w.webContents.on('will-attach-webview', (e) => e.preventDefault());
     widgetWindow = w;
-    widgetReady = w.loadURL(widgetEntry);
+    widgetReady = w.loadURL(widgetEntry).catch((error) => {
+      if (widgetWindow === w) {
+        widgetWindow = null;
+        widgetReady = null;
+      }
+      if (!w.isDestroyed()) w.destroy();
+      throw error;
+    });
     await widgetReady;
     return w;
   };
@@ -537,13 +533,11 @@ async function createWindow(): Promise<void> {
     } else if (!window.isDestroyed()) {
       window.show();
     }
-    if (!window.isDestroyed() && !window.webContents.isDestroyed()) {
-      window.webContents.send('incoming:action', {
-        type: audioOnly === true ? 'accept-audio' : 'accept',
-        callId: current.callId,
-        invitationId: current.invitationId,
-      });
-    }
+    send('incoming:action', {
+      type: audioOnly === true ? 'accept-audio' : 'accept',
+      callId: current.callId,
+      invitationId: current.invitationId,
+    });
   });
   ipcMain.handle('incoming:decline', (event) => {
     authorizeWidget(event);
@@ -551,16 +545,15 @@ async function createWindow(): Promise<void> {
     dismissIncoming();
     if (!current || current.preview) return;
     historyTracker.markDeclined(current.callId);
-    if (!window.isDestroyed() && !window.webContents.isDestroyed()) {
-      window.webContents.send('incoming:action', {
-        type: 'decline',
-        callId: current.callId,
-        invitationId: current.invitationId,
-      });
-    }
+    send('incoming:action', {
+      type: 'decline',
+      callId: current.callId,
+      invitationId: current.invitationId,
+    });
   });
   ipcMain.handle('incoming:mute', (event) => {
     authorizeWidget(event);
+    if (!preferences.ringtone) return;
     ringtone.setMuted(!ringtone.isMuted);
     sendWidgetData();
   });
@@ -615,9 +608,7 @@ async function createWindow(): Promise<void> {
     if (!entry) return;
     callHistory = pruneCallHistory([entry, ...callHistory]);
     writeCallHistory(historyFile, callHistory);
-    if (!window.isDestroyed() && !window.webContents.isDestroyed()) {
-      window.webContents.send('history:update', callHistory);
-    }
+    send('history:update', callHistory);
   };
   ipcMain.handle('history:list', (event) => {
     authorize(event);
@@ -632,13 +623,26 @@ async function createWindow(): Promise<void> {
     authorize(event);
     callHistory = [];
     writeCallHistory(historyFile, callHistory);
-    if (!window.isDestroyed() && !window.webContents.isDestroyed()) {
-      window.webContents.send('history:update', callHistory);
-    }
+    send('history:update', callHistory);
     return callHistory;
   });
   let prevEmbeddedStatus: NetworkBackendStatus = 'disabled';
   let calling: CallingService;
+  const syncHostListener = () => {
+    if (preferences.networkMode !== 'embedded' || !calling) return;
+    const netState = embeddedTailscale.state;
+    if (calling.state.role === 'host' && calling.localPort) {
+      if (
+        netState.status === 'running' &&
+        netState.certAvailable &&
+        !netState.hostListening
+      ) {
+        embeddedTailscale.enableHostListener(calling.localPort);
+      }
+    } else if (netState.hostListening) {
+      embeddedTailscale.disableHostListener();
+    }
+  };
   const embeddedTailscale = new EmbeddedTailscale(
     app.isPackaged
       ? join(process.resourcesPath, 'ZoomTimeNet')
@@ -654,30 +658,20 @@ async function createWindow(): Promise<void> {
       const becameRunning =
         prevEmbeddedStatus !== 'running' && netState.status === 'running';
       prevEmbeddedStatus = netState.status;
-      if (
-        netState.mode === 'embedded' &&
-        netState.status === 'running' &&
-        calling &&
-        calling.state.role === 'host' &&
-        calling.localPort &&
-        !netState.hostListening &&
-        netState.certAvailable
-      ) {
-        embeddedTailscale.enableHostListener(calling.localPort);
+      syncHostListener();
+      if (calling && preferences.networkMode === 'embedded') {
+        const paused =
+          netState.status === 'needs-login' || netState.status === 'stopped';
+        calling.setPaused(paused);
+        if (
+          becameRunning &&
+          calling.state.role === 'guest' &&
+          calling.state.network.state !== 'online'
+        ) {
+          calling.reconnectNow();
+        }
       }
-      if (
-        becameRunning &&
-        netState.mode === 'embedded' &&
-        calling &&
-        calling.state.role === 'guest' &&
-        calling.state.network.state === 'offline' &&
-        !calling.inUse
-      ) {
-        void calling.retry().catch(() => {});
-      }
-      if (!window.isDestroyed() && !window.webContents.isDestroyed()) {
-        window.webContents.send('network:state', netState);
-      }
+      send('network:state', netState);
     },
   );
   calling = new CallingService(
@@ -686,22 +680,7 @@ async function createWindow(): Promise<void> {
     (event) => {
       syncBackgroundThrottling();
       if (event.type === 'state') {
-        if (preferences.networkMode === 'embedded') {
-          if (event.state.role === 'host' && calling.localPort) {
-            if (
-              embeddedTailscale.state.status === 'running' &&
-              embeddedTailscale.state.certAvailable &&
-              !embeddedTailscale.state.hostListening
-            ) {
-              embeddedTailscale.enableHostListener(calling.localPort);
-            }
-          } else if (
-            event.state.role !== 'host' &&
-            embeddedTailscale.state.hostListening
-          ) {
-            embeddedTailscale.disableHostListener();
-          }
-        }
+        syncHostListener();
         recordHistory(historyTracker.observe(event.state));
         const call = event.state.call;
         const own = call?.members.find((m) => m.id === event.state.selfId);
@@ -730,8 +709,7 @@ async function createWindow(): Promise<void> {
       } else if (event.type === 'stop') {
         if (activeIncoming && !activeIncoming.preview) dismissIncoming();
       }
-      if (!window.isDestroyed() && !window.webContents.isDestroyed())
-        window.webContents.send('call:event', event);
+      send('call:event', event);
     },
     47831,
     () =>
@@ -770,19 +748,14 @@ async function createWindow(): Promise<void> {
         progress,
       });
     },
-    (state) => {
-      if (!window.isDestroyed() && !window.webContents.isDestroyed())
-        window.webContents.send('updates:state', state);
-    },
+    (state) => send('updates:state', state),
     undefined,
     bundledNotes(),
   );
-  const nativeOutcome = await nativeUpdateOutcome(
+  const nativeOutcomePromise = nativeUpdateOutcome(
     nativeUpdateRoot,
     app.getVersion(),
   );
-  if (nativeOutcome)
-    updates.state = { ...updates.state, message: nativeOutcome };
   app.once('will-quit', () => {
     void updates.dispose();
   });
@@ -797,10 +770,7 @@ async function createWindow(): Promise<void> {
           'ZoomTimeCapture',
         ),
     join(app.getPath('userData'), 'captures'),
-    (state) => {
-      if (!window.isDestroyed() && !window.webContents.isDestroyed())
-        window.webContents.send('screen:state', state);
-    },
+    (state) => send('screen:state', state),
   );
   let callSources: {
     callId: string;
@@ -844,7 +814,9 @@ async function createWindow(): Promise<void> {
         types: ['screen', 'window'],
         thumbnailSize: { width: 0, height: 0 },
       })
-    ).slice(0, 250);
+    )
+      .filter((entry) => !entry.name.toLowerCase().includes('facetime'))
+      .slice(0, 250);
     authorize(event);
     requireScreenCall(callId);
     callSources = { callId, entries };
@@ -916,14 +888,6 @@ async function createWindow(): Promise<void> {
     authorize(event);
     shell.showItemInFolder(screenCapture.outputPath());
   });
-  const resultArgument = process.argv.indexOf('--zoomtime-update-result');
-  if (resultArgument !== -1) {
-    const message = await updateOutcome(
-      process.argv[resultArgument + 1] ?? '',
-      updateRoot,
-    );
-    if (message) updates.state = { ...updates.state, message };
-  }
   ipcMain.handle('updates:state', (event) => {
     authorize(event);
     return updates.state;
@@ -999,6 +963,41 @@ async function createWindow(): Promise<void> {
       );
     await connectTailscale(tailscaleCommand, requireCli);
   };
+  const requireEmbeddedReady = async (options: {
+    hostPort?: number;
+    requireCert?: boolean;
+    openLogin?: boolean;
+    loginMessage: string;
+    certMessage?: string;
+  }): Promise<string | null> => {
+    await embeddedTailscale.start(options.hostPort ?? 0);
+    const netState = await embeddedTailscale.waitUntilSettled(25_000);
+    if (netState.status === 'needs-login') {
+      if (options.openLogin && netState.hasAuthUrl) {
+        await embeddedTailscale
+          .openAuthUrl((url) => shell.openExternal(url))
+          .catch(() => {});
+      }
+      throw new Error(options.loginMessage);
+    }
+    if (netState.status !== 'running') throw new Error(netState.message);
+    if (options.requireCert) {
+      if (!netState.certAvailable) {
+        throw new Error(
+          options.certMessage ??
+            'Enable HTTPS certificates in your Tailscale admin DNS settings, then retry.',
+        );
+      }
+      const ready = embeddedTailscale.readyEndpoint;
+      if (!ready) {
+        throw new Error(
+          'Built-in Tailscale has no valid private hostname. Enable MagicDNS in your tailnet and retry.',
+        );
+      }
+      return ready;
+    }
+    return embeddedTailscale.readyEndpoint;
+  };
   ipcMain.handle('network:state', (event) => {
     authorize(event);
     return embeddedTailscale.state;
@@ -1019,26 +1018,38 @@ async function createWindow(): Promise<void> {
   });
   ipcMain.handle('network:connect', async (event) => {
     authorize(event);
-    if (preferences.networkMode === 'embedded') {
-      await embeddedTailscale.start(
-        calling.state.role === 'host' ? (calling.localPort ?? 47831) : 0,
-      );
+    if (setupPending) throw new Error('Wait for network setup to finish.');
+    setupPending = true;
+    try {
+      if (preferences.networkMode === 'embedded') {
+        await embeddedTailscale.start(
+          calling.state.role === 'host' ? (calling.localPort ?? 47831) : 0,
+        );
+        return embeddedTailscale.state;
+      }
+      await openAndConnectTailscale(calling.state.role === 'host');
+      if (calling.state.role && !calling.inUse) {
+        await calling.retry();
+      }
       return embeddedTailscale.state;
+    } finally {
+      setupPending = false;
     }
-    await openAndConnectTailscale(calling.state.role === 'host');
-    if (calling.state.role && !calling.inUse) {
-      await calling.retry();
-    }
-    return embeddedTailscale.state;
   });
   ipcMain.handle('network:logout', async (event) => {
     authorize(event);
+    if (setupPending) throw new Error('Wait for network setup to finish.');
     if (calling.inUse)
       throw new Error(
         'End all calls, hosted calls and device checks before signing out of built-in Tailscale.',
       );
-    await embeddedTailscale.logout();
-    return embeddedTailscale.state;
+    setupPending = true;
+    try {
+      await embeddedTailscale.logout();
+      return embeddedTailscale.state;
+    } finally {
+      setupPending = false;
+    }
   });
   ipcMain.handle('network:ice-config', (event) => {
     authorize(event);
@@ -1053,42 +1064,22 @@ async function createWindow(): Promise<void> {
     try {
       let endpoint: string;
       if (preferences.networkMode === 'embedded') {
-        await embeddedTailscale.start(47831);
-        const netState = await embeddedTailscale.waitUntilSettled(25_000);
-        if (netState.status === 'needs-login') {
-          if (netState.hasAuthUrl) {
-            await embeddedTailscale
-              .openAuthUrl((url) => shell.openExternal(url))
-              .catch(() => {});
-          }
-          throw new Error(
+        endpoint = (await requireEmbeddedReady({
+          hostPort: 47831,
+          requireCert: true,
+          openLogin: true,
+          loginMessage:
             'Finish signing in to Tailscale in your browser, then press Host on this Mac again.',
-          );
-        }
-        if (netState.status !== 'running') {
-          throw new Error(netState.message);
-        }
-        if (!netState.certAvailable) {
-          throw new Error(
+          certMessage:
             'Enable HTTPS certificates in your Tailscale admin DNS settings, then press Host again.',
-          );
-        }
-        const ready = embeddedTailscale.readyEndpoint;
-        if (!ready) {
-          throw new Error(
-            'Built-in Tailscale has no valid private hostname. Enable MagicDNS in your tailnet and retry.',
-          );
-        }
-        endpoint = ready;
+        }))!;
       } else {
         await openAndConnectTailscale();
         endpoint = await setupTailscaleHost(tailscaleCommand);
       }
       if (window.isDestroyed()) return;
       await calling.createHost(endpoint);
-      if (preferences.networkMode === 'embedded' && calling.localPort) {
-        embeddedTailscale.enableHostListener(calling.localPort);
-      }
+      syncHostListener();
     } finally {
       setupPending = false;
     }
@@ -1096,16 +1087,28 @@ async function createWindow(): Promise<void> {
   ipcMain.handle('preferences:set', async (event, value: unknown) => {
     authorize(event);
     const decoded = decodePreferences(value);
+    const record =
+      value && typeof value === 'object'
+        ? (value as Record<string, unknown>)
+        : null;
+    const providedKeys = record
+      ? Object.keys(record).filter((k) => record[k] !== undefined)
+      : [];
+    const decodedKeys = Object.keys(decoded).filter(
+      (k) => (decoded as unknown as Record<string, unknown>)[k] !== undefined,
+    );
     if (
-      !value ||
-      typeof value !== 'object' ||
-      Object.keys(value).length !== Object.keys(decoded).length ||
-      Object.entries(decoded).some(
-        ([key, item]) => (value as Record<string, unknown>)[key] !== item,
+      !record ||
+      providedKeys.length !== decodedKeys.length ||
+      decodedKeys.some(
+        (key) =>
+          record[key] !== (decoded as unknown as Record<string, unknown>)[key],
       )
     )
       throw new Error('Invalid preferences.');
     const networkModeChanged = decoded.networkMode !== preferences.networkMode;
+    if (networkModeChanged && setupPending)
+      throw new Error('Wait for network setup to finish.');
     if (networkModeChanged && calling.inUse)
       throw new Error(
         'End all calls, hosted calls and device checks before switching network mode.',
@@ -1119,16 +1122,22 @@ async function createWindow(): Promise<void> {
     save();
     publish();
     if (networkModeChanged) {
-      if (preferences.networkMode === 'embedded') {
-        await embeddedTailscale.start(
-          calling.state.role === 'host' ? (calling.localPort ?? 47831) : 0,
-        );
-      } else {
-        await embeddedTailscale.stop();
-        embeddedTailscale.setSystemMode();
-      }
-      if (calling.state.role && !calling.inUse) {
-        await calling.retry();
+      setupPending = true;
+      try {
+        if (preferences.networkMode === 'embedded') {
+          await embeddedTailscale.start(
+            calling.state.role === 'host' ? (calling.localPort ?? 47831) : 0,
+          );
+        } else {
+          calling.setPaused(false);
+          await embeddedTailscale.stop();
+          embeddedTailscale.setSystemMode();
+        }
+        if (calling.state.role && !calling.inUse) {
+          await calling.retry();
+        }
+      } finally {
+        setupPending = false;
       }
     }
     return state();
@@ -1164,25 +1173,25 @@ async function createWindow(): Promise<void> {
   ipcMain.handle('pairing:import', async (event) => {
     authorize(event);
     if (setupPending) throw new Error('Wait for host setup to finish.');
+    const invitation = await clipboard.readText();
+    let valid = false;
+    try {
+      valid = invitation.length <= 8192 && !!parseInvitation(JSON.parse(invitation));
+    } catch {
+      /* Never echo clipboard text. */
+    }
+    if (!valid)
+      throw new Error(
+        'Invalid ZoomTime invitation. Copy a fresh invitation from the host.',
+      );
     setupPending = true;
     try {
-      const invitation = await clipboard.readText();
       if (preferences.networkMode === 'embedded') {
-        await embeddedTailscale.start(0);
-        const netState = await embeddedTailscale.waitUntilSettled(25_000);
-        if (netState.status === 'needs-login') {
-          if (netState.hasAuthUrl) {
-            await embeddedTailscale
-              .openAuthUrl((url) => shell.openExternal(url))
-              .catch(() => {});
-          }
-          throw new Error(
+        await requireEmbeddedReady({
+          openLogin: true,
+          loginMessage:
             'Finish signing in to Tailscale in your browser, then paste your invitation again.',
-          );
-        }
-        if (netState.status !== 'running') {
-          throw new Error(netState.message);
-        }
+        });
       } else {
         await openAndConnectTailscale(false);
       }
@@ -1218,31 +1227,21 @@ async function createWindow(): Promise<void> {
     try {
       let next: string;
       if (preferences.networkMode === 'embedded') {
-        await embeddedTailscale.start(calling.localPort ?? 47831);
-        const netState = await embeddedTailscale.waitUntilSettled(25_000);
-        if (netState.status === 'needs-login') {
-          throw new Error(
+        next = (await requireEmbeddedReady({
+          hostPort: calling.localPort ?? 47831,
+          requireCert: true,
+          loginMessage:
             'Sign in to built-in Tailscale first, then retry detecting your address.',
-          );
-        }
-        if (netState.status !== 'running') {
-          throw new Error(netState.message);
-        }
-        if (!netState.certAvailable || !embeddedTailscale.readyEndpoint) {
-          throw new Error(
+          certMessage:
             'Enable MagicDNS and HTTPS certificates in your Tailscale DNS settings, then retry.',
-          );
-        }
-        next = embeddedTailscale.readyEndpoint;
+        }))!;
       } else {
         await openAndConnectTailscale();
         next = await repairTailscaleHost(tailscaleCommand, current.endpoint);
       }
       if (window.isDestroyed()) return next;
       const updated = await calling.updateEndpoint(next);
-      if (preferences.networkMode === 'embedded' && calling.localPort) {
-        embeddedTailscale.enableHostListener(calling.localPort);
-      }
+      syncHostListener();
       return updated;
     } finally {
       setupPending = false;
@@ -1296,10 +1295,12 @@ async function createWindow(): Promise<void> {
   });
   ipcMain.handle('call:send', (event, value: unknown) => {
     authorize(event);
-    if (value && typeof value === 'object') {
-      const kind = (value as { type?: unknown }).type;
-      if (kind === 'reject') historyTracker.markDeclined();
-      else if (kind === 'cancel') historyTracker.markCancelled();
+    const parsed = parseClientMessage(value);
+    const activeCallId = calling.state.call?.id;
+    if (parsed && activeCallId && 'callId' in parsed && parsed.callId === activeCallId) {
+      if (parsed.type === 'reject') historyTracker.markDeclined(parsed.callId);
+      else if (parsed.type === 'cancel')
+        historyTracker.markCancelled(parsed.callId);
     }
     calling.send(value);
   });
@@ -1413,6 +1414,7 @@ async function createWindow(): Promise<void> {
       calling.interrupt('App view reloaded. Start a new call explicitly.');
   });
   window.webContents.on('render-process-gone', () => {
+    recordHistory(historyTracker.flush());
     dismissIncoming();
     void screenCapture.stop();
     void embeddedTailscale.stop();
@@ -1438,8 +1440,8 @@ async function createWindow(): Promise<void> {
     applyAlwaysOnTop();
     publish();
   });
-  window.on('move', captureBounds);
-  window.on('resize', captureBounds);
+  window.on('move', () => captureBounds(false));
+  window.on('resize', () => captureBounds(true));
   window.on('close', () => {
     recordHistory(historyTracker.flush());
     dismissIncoming();
@@ -1454,17 +1456,19 @@ async function createWindow(): Promise<void> {
   let captureQuitPending = false;
   app.on('before-quit', (event) => {
     dismissIncoming();
-    void calling.shutdown();
     if (
-      (screenCapture.inUse || embeddedTailscale.running) &&
+      (screenCapture.inUse || embeddedTailscale.busy || calling.inUse) &&
       !captureQuitPending
     ) {
       event.preventDefault();
       captureQuitPending = true;
       void Promise.allSettled([
+        calling.shutdown(),
         screenCapture.stop(),
         embeddedTailscale.stop(),
       ]).finally(() => app.quit());
+    } else {
+      void calling.shutdown();
     }
   });
   const onSuspend = () => {
@@ -1475,13 +1479,18 @@ async function createWindow(): Promise<void> {
       true,
     );
   };
-  const onResume = () =>
+  const onResume = () => {
     calling.interrupt('Mac woke up. Start a new call when ready.', true);
+    if (preferences.networkMode === 'embedded') embeddedTailscale.wake();
+    calling.reconnectNow();
+  };
   powerMonitor.on('suspend', onSuspend);
   powerMonitor.on('resume', onResume);
   const recoverDisplay = () => {
-    if (window.isDestroyed()) return;
-    window.setBounds(clampBounds(window.getBounds(), areas(), mode));
+    if (!window.isDestroyed())
+      window.setBounds(clampBounds(window.getBounds(), areas(), mode));
+    if (widgetWindow && !widgetWindow.isDestroyed() && widgetWindow.isVisible())
+      positionWidget(widgetWindow, isNotchedDisplay());
   };
   screen.on('display-removed', recoverDisplay);
   screen.on('display-metrics-changed', recoverDisplay);
@@ -1491,6 +1500,7 @@ async function createWindow(): Promise<void> {
   nativeTheme.on('updated', onThemeUpdated);
   window.on('closed', () => {
     clearTimeout(saveTimer);
+    clearTimeout(resizePublishTimer);
     dismissIncoming();
     if (widgetWindow && !widgetWindow.isDestroyed()) widgetWindow.destroy();
     widgetWindow = null;
@@ -1567,7 +1577,7 @@ async function createWindow(): Promise<void> {
             },
           },
           {
-            label: 'Enter / Exit Full Screen',
+            label: 'Enter / Exit full screen',
             accelerator: 'Control+Command+F',
             click: () => {
               if (mode === 'normal')
@@ -1582,11 +1592,18 @@ async function createWindow(): Promise<void> {
     ]),
   );
   window.once('ready-to-show', () => window.show());
-  await window.loadURL(entry);
   if (preferences.networkMode === 'embedded') {
     void embeddedTailscale.start(0);
   } else {
     embeddedTailscale.setSystemMode();
+  }
+  const [, nativeOutcome] = await Promise.all([
+    window.loadURL(entry),
+    nativeOutcomePromise,
+  ]);
+  if (nativeOutcome) {
+    updates.state = { ...updates.state, message: nativeOutcome };
+    send('updates:state', updates.state);
   }
   if (app.isPackaged) {
     const discoverUpdate = () => {
@@ -1596,11 +1613,5 @@ async function createWindow(): Promise<void> {
     discoverUpdate();
   }
   await calling.initialize();
-  if (
-    preferences.networkMode === 'embedded' &&
-    calling.state.role === 'host' &&
-    calling.localPort
-  ) {
-    embeddedTailscale.enableHostListener(calling.localPort);
-  }
+  syncHostListener();
 }

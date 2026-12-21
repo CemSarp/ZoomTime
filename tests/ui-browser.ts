@@ -84,18 +84,29 @@ window.confirm = () => true;
 const click = (id: string) => { assert(!$(id).hidden && !$(id).disabled, `${id} must be actionable`); $(id).click(); };
 const change = (id: string, value: string) => { $<HTMLInputElement>(id).value = value; $(id).dispatchEvent(new Event('change', { bubbles: true })); };
 const frame = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+const settleTheme = async (theme: 'light' | 'dark') => {
+  await window.uiHarness.theme(theme);
+  await new Promise(resolve => setTimeout(resolve, 220));
+  await frame();
+};
 async function run(): Promise<void> {
   await import('../src/renderer.ts'); await wait(() => document.body.dataset.mode === 'normal', 'Renderer initialized');
   assert($('mini-people').hidden, 'Unpaired People action hidden'); assert($('mini-mute').disabled && $('mini-camera').disabled, 'No capture controls before a call');
-  assert(document.querySelectorAll('button').length === 64, `Audit every static button (got ${document.querySelectorAll('button').length})`);
+  assert(document.querySelectorAll('button').length === 66, `Audit every static button (got ${document.querySelectorAll('button').length})`);
+  assert(
+    [...document.querySelectorAll('button')].every((b) => !/(\.\.\.|…)$/.test(b.textContent?.trim() ?? '')),
+    'Action button labels must not end with trailing ellipses',
+  );
   await frame();
-  await window.uiHarness.theme('light'); await frame(); await window.uiHarness.snapshot('onboarding-light');
-  await window.uiHarness.theme('dark'); await frame(); await window.uiHarness.snapshot('onboarding-dark');
-  await window.uiHarness.theme('light'); await frame();
-  pass('64 static button handlers inventoried; unpaired disabled actions');
+  await settleTheme('light'); await window.uiHarness.snapshot('onboarding-light');
+  await settleTheme('dark'); await window.uiHarness.snapshot('onboarding-dark');
+  await settleTheme('light');
+  pass('66 static button handlers inventoried with clean labels; unpaired disabled actions');
   click('host'); await wait(() => !document.querySelector('#contacts button:disabled'), 'Host setup completes');
   assert($('retry').hidden, 'Online retry is redundant'); assert($('add-member').disabled, 'Capacity disables add');
-  await frame();
+  await settleTheme('light'); await window.uiHarness.snapshot('paired-light');
+  await settleTheme('dark'); await window.uiHarness.snapshot('paired-dark');
+  await settleTheme('light');
   assert($('contacts').scrollHeight > $('contacts').clientHeight, 'Five names scroll inside People');
   const contact = document.querySelector<HTMLInputElement>('#contacts input[aria-label="Select Alex"]')!;
   contact.click();
@@ -132,7 +143,12 @@ async function run(): Promise<void> {
   rename.click(); await frame(); $<HTMLInputElement>('rename-name').value = 'Alexandra'; $('rename-form').dispatchEvent(new Event('submit', { cancelable: true }));
   await wait(() => !$<HTMLDialogElement>('rename-member').open, 'Rename saves');
   document.querySelector<HTMLButtonElement>('#contacts button[aria-label="Copy invitation · Alexandra"]')!.click(); await wait(() => operations.includes('copy'), 'Copy invitation handler'); await frame();
-  document.querySelector<HTMLButtonElement>('#contacts button[aria-label="Revoke · Alexandra"]')!.click(); await wait(() => calling.members.length === 4, 'Revoke handler'); await frame();
+  document.querySelector<HTMLButtonElement>('#contacts button[aria-label="Revoke · Alexandra"]')!.click();
+  await wait(() => $<HTMLDialogElement>('confirm-dialog').open, 'Revoke opens themed confirm dialog');
+  click('confirm-cancel'); await frame(); assert(calling.members.length === 5, 'Cancelling confirm preserves member');
+  document.querySelector<HTMLButtonElement>('#contacts button[aria-label="Revoke · Alexandra"]')!.click();
+  await wait(() => $<HTMLDialogElement>('confirm-dialog').open, 'Revoke reopens themed confirm dialog');
+  click('confirm-ok'); await wait(() => calling.members.length === 4, 'Revoke handler'); await frame();
   $<HTMLInputElement>('member-name').value = 'Morgan'; $('member-form').dispatchEvent(new Event('submit', { cancelable: true })); await wait(() => calling.members.length === 5, 'Add member handler'); await frame(); pair();
   pass('Member capacity, named actions, add/copy/rename/revoke, modal focus/Escape/Mini cleanup');
   (() => { const input = document.querySelector<HTMLInputElement>('#contacts input:not(:disabled)')!; input.checked = true; input.dispatchEvent(new Event('change')); })(); click('call');
@@ -223,7 +239,7 @@ async function run(): Promise<void> {
   incoming(); click('reject'); await wait(() => !calling.call, 'Decline ends local invitation');
   incoming(); click('accept'); await wait(() => !!video.srcObject && !$('mute').hidden, 'Accept joins with explicit capture');
   const lostMic = (video.srcObject as MediaStream).getAudioTracks()[0]; lostMic.stop(); lostMic.dispatchEvent(new Event('ended')); assert(!$('devices').hidden, 'Device failure offers recovery');
-  click('devices'); await wait(() => (video.srcObject as MediaStream).getAudioTracks()[0].readyState === 'live' && !!$('devices').hidden, 'Device recovery acquires current input');
+  click('devices'); await wait(() => (video.srcObject as MediaStream).getAudioTracks()[0]?.readyState === 'live' && !!$('devices').hidden, 'Device recovery acquires current input');
   calling.call!.pairs = []; emit(); click('cancel'); await wait(() => !video.srcObject, 'Cancel releases capture');
   const getUserMedia = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices); let failCapture = true;
   navigator.mediaDevices.getUserMedia = constraints => failCapture ? (failCapture = false, Promise.reject(new DOMException('Synthetic permission denial', 'NotAllowedError'))) : getUserMedia(constraints);
@@ -246,18 +262,27 @@ async function run(): Promise<void> {
   click('screen-request'); await frame(); click('screen-refresh'); await frame(); click('screen-settings'); click('screen-reset'); click('test-ring'); click('choose-ringtone'); await wait(() => $('ringtone-name').textContent === 'custom.mp3', 'Custom ringtone updates label'); click('reset-ringtone'); await wait(() => $('ringtone-name').textContent === 'Default', 'Reset ringtone restores default'); click('screen-start'); await frame(); click('screen-reveal'); click('screen-stop');
   await frame(); assert(!capture.active, 'Screen stop handler');
   assert(!$<HTMLSelectElement>('theme').disabled && !$<HTMLInputElement>('ringtone').disabled, 'Theme and ringtone controls stay enabled after preference updates');
-  for (const theme of ['light', 'dark'] as const) { await window.uiHarness.theme(theme); await new Promise(resolve => setTimeout(resolve, 180)); assert(getComputedStyle($('settings-close')).backgroundColor === (theme === 'light' ? 'rgb(255, 255, 255)' : 'rgb(30, 28, 37)'), `Theme keeps button surface legible (${theme}: ${getComputedStyle($('settings-close')).backgroundColor})`); $('settings').scrollTop = 0; await frame(); await window.uiHarness.snapshot(`settings-${theme}`); }
+  for (const theme of ['light', 'dark'] as const) {
+    await window.uiHarness.theme(theme);
+    await new Promise(resolve => setTimeout(resolve, 180));
+    assert(getComputedStyle($('settings-close')).backgroundColor === (theme === 'light' ? 'rgb(255, 255, 255)' : 'rgb(30, 28, 37)'), `Theme keeps button surface legible (${theme}: ${getComputedStyle($('settings-close')).backgroundColor})`);
+    const logoutBtn = $('network-settings-logout'), netGroup = logoutBtn.closest('.settings-group')!;
+    assert(netGroup.getBoundingClientRect().bottom - logoutBtn.getBoundingClientRect().bottom >= 10, 'Sign out button must have breathing room from Private network card bottom border');
+    $('settings').scrollTop = 0; await frame(); await window.uiHarness.snapshot(`settings-${theme}`);
+  }
   click('settings-close'); click('mini'); await wait(() => state.mode === 'mini', 'Mini button');
   assert($('mini-status').textContent === 'Synthetic recovery error', 'Mini retains actionable error feedback'); click('mini-self'); await wait(() => !$('mini-self').disabled, 'Mini self-preview preference'); click('restore'); await wait(() => state.mode === 'normal', 'Restore button');
   click('history-filter-missed'); assert(document.querySelectorAll('#history-list .history-item').length === 1, 'Missed filter shows missed call');
   click('history-filter-all'); assert(document.querySelectorAll('#history-list .history-item').length === 2, 'All filter restores call history');
-  click('history-clear'); await wait(() => document.querySelectorAll('#history-list .history-item').length === 0, 'Clear history empties list');
+  click('history-clear'); await wait(() => $<HTMLDialogElement>('confirm-dialog').open, 'Clear history opens themed confirm dialog');
+  click('confirm-ok'); await wait(() => document.querySelectorAll('#history-list .history-item').length === 0, 'Clear history empties list');
   await bridge.setMode('mini'); click('close'); assert(operations.includes('close'), 'Idle Mini close dispatch'); await bridge.restore();
   pass('Settings toggles/selects, updater staging/guard/errors, mocked diagnostic actions, compact errors, native action dispatch');
   calling.network.state = 'offline'; emit(); click('retry'); await wait(() => !!$('retry').hidden, 'Retry disappears on reconnect');
   $<HTMLDetailsElement>('endpoint-recovery').open = true; click('repair-host'); await wait(() => calling.endpoint === 'wss://synthetic-9.tail.ts.net:8443/zoomtime' && !$('save-endpoint').disabled, 'Repair host endpoint');
   $<HTMLInputElement>('update-endpoint').value = 'synthetic-10.tail.ts.net'; $('endpoint-form').dispatchEvent(new Event('submit', { cancelable: true })); await wait(() => calling.endpoint === 'wss://synthetic-10.tail.ts.net:8443/zoomtime' && !$('save-endpoint').disabled, 'Manual endpoint update');
-  click('reset'); await wait(() => !calling.role, 'Reset handler'); await frame(); click('import'); await wait(() => !!calling.role, 'Import handler'); await frame();
+  click('reset'); await wait(() => $<HTMLDialogElement>('confirm-dialog').open, 'Reset opens themed confirm dialog');
+  click('confirm-ok'); await wait(() => !calling.role, 'Reset handler'); await frame(); click('import'); await wait(() => !!calling.role, 'Import handler'); await frame();
   calling = emptyCallingState(); emit(); $<HTMLInputElement>('endpoint').value = 'wss://synthetic.tail.ts.net:8443/zoomtime'; $('host-form').dispatchEvent(new Event('submit', { cancelable: true })); await wait(() => operations.includes('manual-host'), 'Manual setup handler');
   pass('Retry/reset/import/manual setup route to existing bridge');
   window.uiHarness.result({ ok: true, results, operations, scope: 'Product renderer with synthetic bridge/call snapshots and generated devices; no real pairing, capture diagnostics, updater installation or network acceptance.' });

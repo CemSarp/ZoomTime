@@ -4,9 +4,12 @@ import (
 	"crypto/subtle"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/netip"
+	"sync"
 
+	"github.com/pion/logging"
 	"github.com/pion/turn/v4"
 )
 
@@ -14,11 +17,13 @@ const (
 	turnRealm          = "zoomtime.local"
 	turnMaxAllocations = 16
 	turnSocketBufBytes = 4 << 20 // 4 MiB loopback buffer prevents HD keyframe burst drops
+	turnInboundMTU     = 2048    // Accommodates DTLS 1.3 / post-quantum handshakes over lo0
 )
 
 var (
-	tailscaleCGNAT = netip.MustParsePrefix("100.64.0.0/10")
-	tailscaleIPv6  = netip.MustParsePrefix("fd7a:115c:a1e0::/48")
+	tailscaleCGNAT           = netip.MustParsePrefix("100.64.0.0/10")
+	tailscaleIPv6            = netip.MustParsePrefix("fd7a:115c:a1e0::/48")
+	errNonTailnetDestination = errors.New("destination is outside the private Tailscale network")
 )
 
 func isTailscaleIP(ip net.IP) bool {
@@ -61,7 +66,7 @@ type tailscaleOnlyPacketConn struct {
 
 func (c *tailscaleOnlyPacketConn) WriteTo(p []byte, addr net.Addr) (int, error) {
 	if !isTailscaleAddr(addr) {
-		return 0, errors.New("destination is outside the private Tailscale network")
+		return 0, errNonTailnetDestination
 	}
 	return c.PacketConn.WriteTo(p, addr)
 }
@@ -103,13 +108,14 @@ func (g *tailnetRelayGenerator) AllocatePacketConn(network string, _ int) (net.P
 	if err != nil {
 		return nil, nil, err
 	}
-	relayPort := 0
-	if ua, ok := pc.LocalAddr().(*net.UDPAddr); ok {
-		relayPort = ua.Port
+	ua, ok := pc.LocalAddr().(*net.UDPAddr)
+	if !ok || ua.Port <= 0 {
+		_ = pc.Close()
+		return nil, nil, errors.New("allocated relay socket has invalid UDP port")
 	}
 	relayAddr := &net.UDPAddr{
 		IP:   net.IP(g.ip4.AsSlice()),
-		Port: relayPort,
+		Port: ua.Port,
 	}
 	return &tailscaleOnlyPacketConn{PacketConn: pc}, relayAddr, nil
 }
@@ -123,6 +129,7 @@ func (g *tailnetRelayGenerator) AllocateConn(_ string, _ int) (net.Conn, net.Add
 type localTurnServer struct {
 	server *turn.Server
 	conn   *net.UDPConn
+	ip4    netip.Addr
 	port   int
 }
 
@@ -137,21 +144,28 @@ func newLocalTurnServer(username, password string, ip4 netip.Addr, listenPacket 
 	authKey := turn.GenerateAuthKey(username, turnRealm, password)
 	expectedUser := []byte(username)
 
+	// Disable pion/turn logging completely: prevents synchronous os.Stderr writes
+	// on packet forwarding goroutines and eliminates pipe-buffer deadlock risk.
+	silentLogger := logging.NewDefaultLoggerFactory()
+	silentLogger.DefaultLogLevel = logging.LogLevelDisabled
+	silentLogger.Writer = io.Discard
+
 	srv, err := turn.NewServer(turn.ServerConfig{
-		Realm:      turnRealm,
-		InboundMTU: 1500,
+		Realm:         turnRealm,
+		InboundMTU:    turnInboundMTU,
+		LoggerFactory: silentLogger,
 		AuthHandler: func(user, realm string, _ net.Addr) ([]byte, bool) {
 			if realm != turnRealm || subtle.ConstantTimeCompare([]byte(user), expectedUser) != 1 {
 				return nil, false
 			}
 			return authKey, true
 		},
-		QuotaHandler: func(_ string, _ string, _ net.Addr) bool {
-			return true
-		},
 		PacketConnConfigs: []turn.PacketConnConfig{
 			{
 				PacketConn: udpConn,
+				PermissionHandler: func(_ net.Addr, peerIP net.IP) bool {
+					return isTailscaleIP(peerIP)
+				},
 				RelayAddressGenerator: &boundedRelayGenerator{
 					inner: &tailnetRelayGenerator{
 						ip4:          ip4,
@@ -167,19 +181,25 @@ func newLocalTurnServer(username, password string, ip4 netip.Addr, listenPacket 
 		return nil, err
 	}
 
-	port := 0
-	if ua, ok := udpConn.LocalAddr().(*net.UDPAddr); ok {
-		port = ua.Port
+	ua, ok := udpConn.LocalAddr().(*net.UDPAddr)
+	if !ok || ua.Port <= 0 {
+		_ = srv.Close()
+		return nil, errors.New("loopback TURN socket has invalid port")
 	}
 	return &localTurnServer{
 		server: srv,
 		conn:   udpConn,
-		port:   port,
+		ip4:    ip4,
+		port:   ua.Port,
 	}, nil
 }
 
 func (s *localTurnServer) Port() int {
 	return s.port
+}
+
+func (s *localTurnServer) IP4() netip.Addr {
+	return s.ip4
 }
 
 func (s *localTurnServer) Close() error {
@@ -225,13 +245,10 @@ func (b *boundedRelayGenerator) AllocateConn(network string, requestedPort int) 
 type countedPacketConn struct {
 	net.PacketConn
 	release func()
-	closed  bool
+	once    sync.Once
 }
 
 func (c *countedPacketConn) Close() error {
-	if !c.closed {
-		c.closed = true
-		c.release()
-	}
+	c.once.Do(c.release)
 	return c.PacketConn.Close()
 }

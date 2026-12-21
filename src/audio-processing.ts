@@ -32,16 +32,29 @@ export function appliedAudioProcessing(
 }
 export async function requestMicrophone(
   enabled: boolean,
-  current: Pick<MediaStreamTrack, 'getCapabilities'>,
+  current?: Pick<MediaStreamTrack, 'getCapabilities'>,
 ): Promise<MediaStream> {
   let expired = false,
     timer: ReturnType<typeof setTimeout> | undefined;
   const audio = microphoneConstraints(enabled),
     mode = enabled ? 'all' : 'remote-only';
-  if (current.getCapabilities().echoCancellation?.includes(mode))
-    audio.echoCancellation = { exact: mode };
+  const exact = !!current?.getCapabilities?.().echoCancellation?.includes(mode);
+  if (exact) audio.echoCancellation = { exact: mode };
   const capture = navigator.mediaDevices
     .getUserMedia({ audio, video: false })
+    .catch((error) => {
+      if (
+        !expired &&
+        exact &&
+        error instanceof Error &&
+        error.name === 'OverconstrainedError'
+      )
+        return navigator.mediaDevices.getUserMedia({
+          audio: microphoneConstraints(enabled),
+          video: false,
+        });
+      throw error;
+    })
     .then((stream) => {
       if (
         expired ||

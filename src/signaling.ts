@@ -37,6 +37,8 @@ export async function startSignaling(pairing: HostPairing, port = 47831) {
   );
   const traffic = new Map<string, Map<string, number[]>>();
   const authenticated = new Map<WebSocket, string>();
+  const socketByMember = new Map<string, WebSocket>();
+  const probing = new Set<string>();
   const server = createServer(
     { maxHeaderSize: 4096, requestTimeout: 5000, headersTimeout: 5000 },
     (_request, response) => {
@@ -51,10 +53,13 @@ export async function startSignaling(pairing: HostPairing, port = 47831) {
     perMessageDeflate: false,
   });
   server.on('upgrade', (request, socket, head) => {
+    socket.on('error', () => {});
     const reject = (status: number) => {
-      socket.end(
-        `HTTP/1.1 ${status} Rejected\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`,
-      );
+      if (!socket.destroyed) {
+        socket.end(
+          `HTTP/1.1 ${status} Rejected\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`,
+        );
+      }
     };
     if (request.url !== '/zoomtime') {
       reject(404);
@@ -86,93 +91,145 @@ export async function startSignaling(pairing: HostPairing, port = 47831) {
       reject(401);
       return;
     }
-    if (coordinator.isOnline(id)) {
-      reject(409);
-      return;
-    }
     const participantId = id;
-    sockets.handleUpgrade(request, socket, head, (ws) => {
-      let missed = 0;
-      const attached = coordinator.attach(
-        participantId,
-        (message) => {
-          if (ws.readyState !== WebSocket.OPEN) return;
-          if (ws.bufferedAmount > MAX_MESSAGE_BYTES * 4) {
-            ws.terminate();
-            return;
-          }
-          ws.send(JSON.stringify(message));
-        },
-        Date.now(),
-      );
-      if (!attached) {
-        ws.close(1008);
+    const finishUpgrade = () => {
+      if (closed || socket.destroyed) return;
+      if (coordinator.isOnline(participantId)) {
+        reject(409);
         return;
       }
-      authenticated.set(ws, participantId);
-      ws.on('error', () => {});
-      ws.on('pong', () => {
-        missed = 0;
-      });
-      ws.on('message', (data, binary) => {
-        if (ws.readyState !== WebSocket.OPEN) return;
-        if (binary) {
-          ws.close(1003);
-          return;
-        }
-        let message;
-        try {
-          message = parseClientMessage(JSON.parse(data.toString()));
-        } catch {
-          /* Never log raw signaling. */
-        }
-        if (!message) {
+      sockets.handleUpgrade(request, socket, head, (ws) => {
+        ws.on('error', () => {});
+        let missed = 0;
+        const attached = coordinator.attach(
+          participantId,
+          (message) => {
+            if (ws.readyState !== WebSocket.OPEN) return;
+            if (ws.bufferedAmount > MAX_MESSAGE_BYTES * 4) {
+              ws.terminate();
+              return;
+            }
+            ws.send(JSON.stringify(message));
+          },
+          Date.now(),
+        );
+        if (!attached) {
           ws.close(1008);
           return;
         }
-        const now = Date.now();
-        const buckets =
-          traffic.get(participantId) ?? new Map<string, number[]>();
-        traffic.set(participantId, buckets);
-        const cutoff = now - 10_000;
-        let total = 0;
-        for (const [key, times] of buckets) {
-          let keep = 0;
-          while (keep < times.length && times[keep] <= cutoff) keep++;
-          if (keep >= times.length) buckets.delete(key);
-          else {
-            if (keep > 0) times.splice(0, keep);
-            total += times.length;
+        authenticated.set(ws, participantId);
+        socketByMember.set(participantId, ws);
+        ws.on('pong', () => {
+          missed = 0;
+        });
+        ws.on('message', (data, binary) => {
+          if (ws.readyState !== WebSocket.OPEN) return;
+          if (binary) {
+            ws.close(1003);
+            return;
           }
-        }
-        // Unknown pair IDs consume control budget; they cannot allocate unbounded buckets.
-        const key =
-          'pairId' in message &&
-          coordinator.isPairMember(participantId, message.pairId)
-            ? message.pairId
-            : 'control';
-        const times = buckets.get(key) ?? [];
-        if (times.length >= 100 || total >= 500) {
-          ws.close(1008);
+          let message;
+          try {
+            message = parseClientMessage(JSON.parse(data.toString()));
+          } catch {
+            /* Never log raw signaling. */
+          }
+          if (!message) {
+            ws.close(1008);
+            return;
+          }
+          const now = Date.now();
+          const buckets =
+            traffic.get(participantId) ?? new Map<string, number[]>();
+          traffic.set(participantId, buckets);
+          const cutoff = now - 10_000;
+          let total = 0;
+          for (const [key, times] of buckets) {
+            let keep = 0;
+            while (keep < times.length && times[keep] <= cutoff) keep++;
+            if (keep >= times.length) buckets.delete(key);
+            else {
+              if (keep > 0) times.splice(0, keep);
+              total += times.length;
+            }
+          }
+          // Unknown pair IDs consume control budget; they cannot allocate unbounded buckets.
+          const key =
+            'pairId' in message &&
+            coordinator.isPairMember(participantId, message.pairId)
+              ? message.pairId
+              : 'control';
+          const times = buckets.get(key) ?? [];
+          if (times.length >= 100 || total >= 500) {
+            ws.close(1008);
+            return;
+          }
+          times.push(now);
+          buckets.set(key, times);
+          coordinator.receive(participantId, message, now);
+        });
+        const heartbeat = setInterval(() => {
+          if (missed >= 2) ws.terminate();
+          else {
+            missed++;
+            ws.ping();
+          }
+        }, 20_000);
+        ws.once('close', () => {
+          clearInterval(heartbeat);
+          authenticated.delete(ws);
+          if (socketByMember.get(participantId) === ws) {
+            socketByMember.delete(participantId);
+            coordinator.detach(participantId, Date.now());
+          }
+        });
+      });
+    };
+    if (coordinator.isOnline(participantId)) {
+      const existing = socketByMember.get(participantId);
+      if (
+        !existing ||
+        existing.readyState !== WebSocket.OPEN ||
+        probing.has(participantId)
+      ) {
+        reject(409);
+        return;
+      }
+      // Probe existing socket so a guest reconnecting after sleep/Wi-Fi roam evicts
+      // only a dead zombie socket while live duplicate clients still receive 409.
+      probing.add(participantId);
+      let settled = false;
+      const done = (alive: boolean) => {
+        if (settled) return;
+        settled = true;
+        probing.delete(participantId);
+        clearTimeout(timer);
+        existing.removeListener('pong', onPong);
+        existing.removeListener('close', onClose);
+        if (alive) {
+          reject(409);
           return;
         }
-        times.push(now);
-        buckets.set(key, times);
-        coordinator.receive(participantId, message, now);
-      });
-      const heartbeat = setInterval(() => {
-        if (missed >= 2) ws.terminate();
-        else {
-          missed++;
-          ws.ping();
-        }
-      }, 20_000);
-      ws.once('close', () => {
-        clearInterval(heartbeat);
-        authenticated.delete(ws);
+        if (existing.readyState === WebSocket.OPEN) existing.terminate();
         coordinator.detach(participantId, Date.now());
-      });
-    });
+        if (socketByMember.get(participantId) === existing) {
+          socketByMember.delete(participantId);
+        }
+        finishUpgrade();
+      };
+      const onPong = () => done(true);
+      const onClose = () => done(false);
+      const timer = setTimeout(() => done(false), 1500);
+      existing.once('pong', onPong);
+      existing.once('close', onClose);
+      try {
+        existing.ping();
+      } catch {
+        done(false);
+      }
+      return;
+    }
+    finishUpgrade();
   });
   await new Promise<void>((resolve, reject) => {
     server.once('error', reject);

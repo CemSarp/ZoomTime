@@ -184,3 +184,12 @@ test('connected acknowledgement is sent once per generation while waiting on the
   for (let i = 0; i < 6; i++) { context.mock.timers.tick(500); await drain(); }
   assert.equal(s.signals.filter(m => m.type === 'connected').length, 1);
 });
+test('explicit stop reason is preserved when handleState subsequently observes call=null', async context => {
+  const s = await setup(context, 2);
+  s.media.stop('Signaling recovery exceeded 30 seconds. Call ended.');
+  const ended = structuredClone(s.state);
+  ended.call = null;
+  ended.busy = false;
+  s.media.handleState(ended);
+  assert.equal(s.media.state.error, 'Signaling recovery exceeded 30 seconds. Call ended.');
+});

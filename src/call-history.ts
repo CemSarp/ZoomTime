@@ -1,8 +1,11 @@
+import { randomUUID } from 'node:crypto';
 import {
   chmodSync,
   mkdirSync,
   readFileSync,
   renameSync,
+  statSync,
+  unlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { dirname } from 'node:path';
@@ -22,6 +25,7 @@ export interface CallHistoryEntry {
 
 export const CALL_HISTORY_RETENTION_MS = 90 * 24 * 60 * 60 * 1000;
 export const MAX_CALL_HISTORY_ENTRIES = 500;
+const MAX_CALL_HISTORY_BYTES = 512 * 1024;
 
 function sanitizeLabel(value: unknown): string {
   if (typeof value !== 'string') return '';
@@ -97,6 +101,7 @@ export function readCallHistory(
   now = Date.now(),
 ): CallHistoryEntry[] {
   try {
+    if (statSync(file).size > MAX_CALL_HISTORY_BYTES) return [];
     const parsed = JSON.parse(readFileSync(file, 'utf8'));
     if (!Array.isArray(parsed)) return [];
     const decoded = parsed
@@ -114,16 +119,22 @@ export function writeCallHistory(
   now = Date.now(),
 ): boolean {
   const pruned = pruneCallHistory(entries, now);
-  const temp = `${file}.${process.pid}.${Date.now()}.tmp`;
+  const temp = `${file}.${process.pid}.${randomUUID()}.tmp`;
   try {
     mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
-    writeFileSync(temp, `${JSON.stringify(pruned, null, 2)}\n`, {
+    writeFileSync(temp, `${JSON.stringify(pruned)}\n`, {
+      flag: 'wx',
       mode: 0o600,
     });
     chmodSync(temp, 0o600);
     renameSync(temp, file);
     return true;
   } catch {
+    try {
+      unlinkSync(temp);
+    } catch {
+      /* Ignore cleanup error. */
+    }
     return false;
   }
 }

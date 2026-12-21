@@ -84,3 +84,23 @@ test('foreground discovery is throttled, surfaces installed notes and never stag
   assert.equal(loads, 2, 'Explicit check remains available');
   await updates.dispose();
 });
+test('rate-limit message is preserved, update-not-available clears busy, and dispose unregisters listeners', async () => {
+  const { NativeUpdates } = await import('../src/native-updates.ts');
+  const driver = new Driver();
+  const updates = new NativeUpdates('0.10.0', 'arm64', driver, async () => ({
+    feedUrl: 'http://127.0.0.1/test',
+    close: async () => {},
+    verifyRestart: async () => {},
+    recoveryPath: async () => '/backup',
+  }), () => {}, async () => {
+    throw new Error('GitHub is limiting update requests. Try again later.');
+  });
+  await updates.check();
+  assert.equal(updates.state.status, 'error');
+  assert.equal(updates.state.message, 'GitHub is limiting update requests. Try again later.');
+  assert.ok(driver.listenerCount('error') === 1);
+  await updates.dispose();
+  assert.equal(driver.listenerCount('error'), 0);
+  assert.equal(driver.listenerCount('update-downloaded'), 0);
+  assert.equal(driver.listenerCount('update-not-available'), 0);
+});

@@ -67,3 +67,26 @@ test('four authorized pair budgets allow mesh ICE bursts without lending one pai
     assert.ok(owned.slice(1).every(ws=>ws.readyState===WebSocket.OPEN));
   } finally {for(const ws of owned)ws.terminate();await server.close();}
 });
+test('stale unresponsive zombie socket is probed and evicted on reconnect while live duplicate gets 409', async () => {
+  const host = hostFixture(2), server = await startSignaling(host, 0), owned: WebSocket[] = [];
+  const connect = (autoPong: boolean) => {
+    const ws = new WebSocket(`ws://127.0.0.1:${server.port}/zoomtime`, {
+      headers: { Authorization: `Bearer ${host.members[1].token}`, 'X-ZoomTime-Protocol': String(CALL_PROTOCOL_VERSION) },
+      autoPong,
+    });
+    owned.push(ws);
+    ws.on('error', () => {});
+    return ws;
+  };
+  try {
+    const zombie = connect(false);
+    await once(zombie, 'open');
+    await waitFor(() => server.coordinator.isOnline(id(2)));
+    const fresh = connect(true);
+    await once(fresh, 'open');
+    await waitFor(() => server.coordinator.isOnline(id(2)));
+    assert.equal(fresh.readyState, WebSocket.OPEN, 'Reconnecting guest replaces dead zombie after ping probe');
+    const duplicate = connect(true);
+    assert.match(String((await once(duplicate, 'error'))[0]), /409/, 'Live active client still rejects duplicate with 409');
+  } finally { for (const ws of owned) ws.terminate(); await server.close(); }
+});

@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"context"
 	"crypto/subtle"
+	"crypto/tls"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -18,6 +20,8 @@ const (
 	maxDialConnections  = 16
 	dialHandshakeLimit  = 512
 	spliceBufferSize    = 32 * 1024
+	halfCloseTimeout    = 5 * time.Second
+	tlsHandshakeTimeout = 20 * time.Second
 )
 
 var (
@@ -53,15 +57,55 @@ func spliceConns(a, b net.Conn) {
 		_, _ = io.CopyBuffer(dst, src, *bufPtr)
 		if tc, ok := dst.(interface{ CloseWrite() error }); ok {
 			_ = tc.CloseWrite()
-		} else {
-			_ = dst.SetDeadline(time.Now())
 		}
+		// Bound half-open peer hang after one direction reaches EOF.
+		_ = dst.SetReadDeadline(time.Now().Add(halfCloseTimeout))
 	}
 	go pipe(a, b)
 	go pipe(b, a)
 	wg.Wait()
 	_ = a.Close()
 	_ = b.Close()
+}
+
+type connTracker struct {
+	mu     sync.Mutex
+	closed bool
+	conns  map[net.Conn]struct{}
+}
+
+func newConnTracker() *connTracker {
+	return &connTracker{conns: make(map[net.Conn]struct{})}
+}
+
+func (t *connTracker) add(c net.Conn) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.closed {
+		return false
+	}
+	t.conns[c] = struct{}{}
+	return true
+}
+
+func (t *connTracker) remove(c net.Conn) {
+	t.mu.Lock()
+	delete(t.conns, c)
+	t.mu.Unlock()
+}
+
+func (t *connTracker) closeAll() {
+	t.mu.Lock()
+	t.closed = true
+	conns := make([]net.Conn, 0, len(t.conns))
+	for c := range t.conns {
+		conns = append(conns, c)
+	}
+	clear(t.conns)
+	t.mu.Unlock()
+	for _, c := range conns {
+		_ = c.Close()
+	}
 }
 
 type dialFunc func(ctx context.Context, network, address string) (net.Conn, error)
@@ -73,7 +117,9 @@ type dialTunnel struct {
 	dial     dialFunc
 	listener net.Listener
 	sem      chan struct{}
-	closed   chan struct{}
+	ctx      context.Context
+	cancel   context.CancelFunc
+	tracker  *connTracker
 	once     sync.Once
 }
 
@@ -82,12 +128,15 @@ func newDialTunnel(nonce string, dial dialFunc) (*dialTunnel, error) {
 	if err != nil {
 		return nil, err
 	}
+	ctx, cancel := context.WithCancel(context.Background())
 	dt := &dialTunnel{
 		nonce:    []byte(nonce),
 		dial:     dial,
 		listener: ln,
 		sem:      make(chan struct{}, maxDialConnections),
-		closed:   make(chan struct{}),
+		ctx:      ctx,
+		cancel:   cancel,
+		tracker:  newConnTracker(),
 	}
 	go dt.serve()
 	return dt, nil
@@ -104,10 +153,13 @@ func (dt *dialTunnel) serve() {
 	for {
 		conn, err := dt.listener.Accept()
 		if err != nil {
-			select {
-			case <-dt.closed:
+			if dt.ctx.Err() != nil || errors.Is(err, net.ErrClosed) {
 				return
-			default:
+			}
+			select {
+			case <-dt.ctx.Done():
+				return
+			case <-time.After(50 * time.Millisecond):
 				continue
 			}
 		}
@@ -124,38 +176,57 @@ func (dt *dialTunnel) serve() {
 }
 
 func (dt *dialTunnel) handleConn(local net.Conn) {
-	_ = local.SetDeadline(time.Now().Add(4 * time.Second))
-	br := bufio.NewReaderSize(local, dialHandshakeLimit)
+	if !dt.tracker.add(local) {
+		_ = local.Close()
+		return
+	}
+	defer dt.tracker.remove(local)
+
+	_ = local.SetReadDeadline(time.Now().Add(4 * time.Second))
+	// Bound memory read on the handshake line to dialHandshakeLimit bytes.
+	br := bufio.NewReaderSize(io.LimitReader(local, dialHandshakeLimit), dialHandshakeLimit)
 	line, err := br.ReadString('\n')
 	if err != nil || len(line) > dialHandshakeLimit {
 		_ = local.Close()
 		return
 	}
+	// Clear handshake read deadline BEFORE dialing tsnet (which can take up to 10s).
+	_ = local.SetReadDeadline(time.Time{})
+
 	fields := strings.Fields(strings.TrimRight(line, "\r\n"))
 	if len(fields) != 3 ||
 		fields[0] != "ZOOMTIME-DIAL" ||
 		subtle.ConstantTimeCompare([]byte(fields[1]), dt.nonce) != 1 ||
 		!validateDialTarget(fields[2]) {
+		_ = local.SetWriteDeadline(time.Now().Add(2 * time.Second))
 		_, _ = local.Write([]byte("ERR\n"))
 		_ = local.Close()
 		return
 	}
 
-	dialCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	dialCtx, cancel := context.WithTimeout(dt.ctx, 10*time.Second)
 	remote, err := dt.dial(dialCtx, "tcp", fields[2])
 	cancel()
 	if err != nil {
+		_ = local.SetWriteDeadline(time.Now().Add(2 * time.Second))
 		_, _ = local.Write([]byte("ERR\n"))
 		_ = local.Close()
 		return
 	}
+	if !dt.tracker.add(remote) {
+		_ = remote.Close()
+		_ = local.Close()
+		return
+	}
+	defer dt.tracker.remove(remote)
 
+	_ = local.SetWriteDeadline(time.Now().Add(2 * time.Second))
 	if _, err := local.Write([]byte("OK\n")); err != nil {
 		_ = remote.Close()
 		_ = local.Close()
 		return
 	}
-	_ = local.SetDeadline(time.Time{})
+	_ = local.SetWriteDeadline(time.Time{})
 
 	// If any buffered bytes arrived immediately after the handshake line, flush them first.
 	if br.Buffered() > 0 {
@@ -177,36 +248,37 @@ func (dt *dialTunnel) handleConn(local net.Conn) {
 
 func (dt *dialTunnel) Close() {
 	dt.once.Do(func() {
-		close(dt.closed)
+		dt.cancel()
 		_ = dt.listener.Close()
+		dt.tracker.closeAll()
 	})
 }
 
-// hostProxy terminates TLS on :8443 inside the tailnet via tsnet.ListenTLS
-// and splices raw TCP straight to ZoomTime's loopback WebSocket server.
+// hostProxy terminates TLS on :8443 inside the tailnet and completes the TLS handshake
+// BEFORE dialing ZoomTime's loopback WebSocket server, preventing ACME provisioning
+// from racing with Node's 5s headersTimeout and preventing unauthenticated slot exhaustion.
 type hostProxy struct {
 	backendPort int
 	listener    net.Listener
 	sem         chan struct{}
-	closed      chan struct{}
+	ctx         context.Context
+	cancel      context.CancelFunc
+	tracker     *connTracker
 	once        sync.Once
 }
 
-type listenTLSFunc func(network, addr string) (net.Listener, error)
-
-func newHostProxy(listenTLS listenTLSFunc, backendPort int) (*hostProxy, error) {
-	ln, err := listenTLS("tcp", ":8443")
-	if err != nil {
-		return nil, err
-	}
+func newHostProxy(ln net.Listener, backendPort int) *hostProxy {
+	ctx, cancel := context.WithCancel(context.Background())
 	hp := &hostProxy{
 		backendPort: backendPort,
 		listener:    ln,
 		sem:         make(chan struct{}, maxHostConnections),
-		closed:      make(chan struct{}),
+		ctx:         ctx,
+		cancel:      cancel,
+		tracker:     newConnTracker(),
 	}
 	go hp.serve()
-	return hp, nil
+	return hp
 }
 
 func (hp *hostProxy) serve() {
@@ -214,10 +286,13 @@ func (hp *hostProxy) serve() {
 	for {
 		remote, err := hp.listener.Accept()
 		if err != nil {
-			select {
-			case <-hp.closed:
+			if hp.ctx.Err() != nil || errors.Is(err, net.ErrClosed) {
 				return
-			default:
+			}
+			select {
+			case <-hp.ctx.Done():
+				return
+			case <-time.After(50 * time.Millisecond):
 				continue
 			}
 		}
@@ -225,12 +300,7 @@ func (hp *hostProxy) serve() {
 		case hp.sem <- struct{}{}:
 			go func(r net.Conn) {
 				defer func() { <-hp.sem }()
-				local, err := net.DialTimeout("tcp", target, 5*time.Second)
-				if err != nil {
-					_ = r.Close()
-					return
-				}
-				spliceConns(r, local)
+				hp.handleRemote(r, target)
 			}(remote)
 		default:
 			_ = remote.Close()
@@ -238,9 +308,44 @@ func (hp *hostProxy) serve() {
 	}
 }
 
+func (hp *hostProxy) handleRemote(remote net.Conn, target string) {
+	if !hp.tracker.add(remote) {
+		_ = remote.Close()
+		return
+	}
+	defer hp.tracker.remove(remote)
+
+	if tc, ok := remote.(*tls.Conn); ok {
+		hsCtx, cancel := context.WithTimeout(hp.ctx, tlsHandshakeTimeout)
+		err := tc.HandshakeContext(hsCtx)
+		cancel()
+		if err != nil {
+			_ = remote.Close()
+			return
+		}
+	}
+
+	dialCtx, cancel := context.WithTimeout(hp.ctx, 5*time.Second)
+	local, err := (&net.Dialer{}).DialContext(dialCtx, "tcp", target)
+	cancel()
+	if err != nil {
+		_ = remote.Close()
+		return
+	}
+	if !hp.tracker.add(local) {
+		_ = local.Close()
+		_ = remote.Close()
+		return
+	}
+	defer hp.tracker.remove(local)
+
+	spliceConns(remote, local)
+}
+
 func (hp *hostProxy) Close() {
 	hp.once.Do(func() {
-		close(hp.closed)
+		hp.cancel()
 		_ = hp.listener.Close()
+		hp.tracker.closeAll()
 	})
 }

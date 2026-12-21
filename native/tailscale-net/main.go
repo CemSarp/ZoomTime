@@ -27,14 +27,8 @@ type startCommand struct {
 }
 
 type controlCommand struct {
-	Type            string `json:"type"`
-	Port            int    `json:"port,omitempty"`
-	StateDir        string `json:"stateDir,omitempty"`
-	Hostname        string `json:"hostname,omitempty"`
-	TurnUser        string `json:"turnUser,omitempty"`
-	TurnPass        string `json:"turnPass,omitempty"`
-	DialNonce       string `json:"dialNonce,omitempty"`
-	HostBackendPort int    `json:"hostBackendPort,omitempty"`
+	Type string `json:"type"`
+	Port int    `json:"port,omitempty"`
 }
 
 type statusEvent struct {
@@ -67,9 +61,9 @@ func (e *emitter) emit(ev statusEvent) {
 }
 
 func main() {
-	// Keep embedded sidecar memory lean alongside Electron while idle.
-	debug.SetMemoryLimit(64 << 20)
-	debug.SetGCPercent(50)
+	// Balance low idle memory with zero GC thrashing during 12 Mb/s group screen sharing.
+	debug.SetMemoryLimit(128 << 20)
+	debug.SetGCPercent(100)
 
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
@@ -103,9 +97,7 @@ func main() {
 		os.Exit(1)
 	}
 	defer func() {
-		shutCtx, shutCancel := context.WithTimeout(context.Background(), 3*time.Second)
-		defer shutCancel()
-		_ = node.Close(shutCtx)
+		_ = node.Close()
 	}()
 
 	cmdCh := make(chan controlCommand, 16)
@@ -140,20 +132,22 @@ func main() {
 				if port <= 0 || port > 65535 {
 					port = 47831
 				}
-				if err := node.EnableHostListener(port); err != nil && !errors.Is(err, context.Canceled) {
-					out.emit(statusEvent{
-						State:   "error",
-						Message: fmt.Sprintf("Could not start built-in host HTTPS listener: %s", sanitizeUserError(err)),
-					})
+				if err := node.EnableHostListener(ctx, port); err != nil && !errors.Is(err, context.Canceled) {
+					// Preserve active node state/ports while reporting actionable guidance.
+					node.emitCurrentWithMessage(
+						fmt.Sprintf("Could not start built-in host HTTPS listener: %s", sanitizeUserError(err)),
+					)
 				}
 			case "disable-host-listener":
 				node.DisableHostListener()
+			case "wake":
+				node.Wake()
 			case "logout":
 				logoutCtx, logoutCancel := context.WithTimeout(ctx, 10*time.Second)
 				err := node.Logout(logoutCtx)
 				logoutCancel()
 				if err != nil {
-					out.emit(statusEvent{State: "error", Message: "Could not sign out of built-in Tailscale."})
+					node.emitCurrentWithMessage("Could not sign out of built-in Tailscale.")
 				}
 			case "stop":
 				cancel()
@@ -167,8 +161,8 @@ func sanitizeUserError(err error) string {
 	if err == nil {
 		return ""
 	}
-	msg := err.Error()
-	if strings.Contains(strings.ToLower(msg), "https") || strings.Contains(strings.ToLower(msg), "cert") {
+	msg := strings.ToLower(err.Error())
+	if strings.Contains(msg, "https") || strings.Contains(msg, "cert") {
 		return "enable HTTPS certificates in your Tailscale DNS settings, then retry."
 	}
 	return "check your Tailscale connection and retry."

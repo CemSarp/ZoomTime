@@ -48,6 +48,7 @@ export class MediaPeer {
     audioLevel: null,
     stats: {},
   };
+  private readonly embeddedMode: boolean;
   private closed = false;
   private queue = Promise.resolve();
   private offered = 0;
@@ -70,6 +71,7 @@ export class MediaPeer {
     sent: 0,
     received: 0,
     frames: 0,
+    screenFrames: 0,
     frameAt: Date.now(),
   };
   constructor(options: PeerOptions) {
@@ -84,6 +86,7 @@ export class MediaPeer {
       options.iceConfig?.mode === 'embedded' &&
       options.iceConfig.turn !== undefined &&
       validLoopbackTurnUrl(options.iceConfig.turn.url);
+    this.embeddedMode = useEmbeddedTurn;
     const peer = new RTCPeerConnection(
       useEmbeddedTurn
         ? {
@@ -97,8 +100,14 @@ export class MediaPeer {
             // Embedded tsnet has no kernel utun interface: skip unreachable LAN/mDNS probing
             // and allocate the Tailscale-CGNAT-only loopback relay in 1 RTT.
             iceTransportPolicy: 'relay',
+            bundlePolicy: 'max-bundle',
+            rtcpMuxPolicy: 'require',
           }
-        : { iceServers: [] },
+        : {
+            iceServers: [],
+            bundlePolicy: 'max-bundle',
+            rtcpMuxPolicy: 'require',
+          },
     );
     this.connection = peer;
     peer.ontrack = (event) => {
@@ -141,17 +150,16 @@ export class MediaPeer {
           this.clearOutage();
         }
         this.confirmConnected();
-      } else if (
-        peer.connectionState === 'disconnected' ||
-        peer.connectionState === 'failed'
-      )
-        this.outage();
+      } else if (peer.connectionState === 'failed') this.outage(true);
+      else if (peer.connectionState === 'disconnected') this.outage(false);
       this.changed();
     };
     this.initialTimer = setTimeout(
       () =>
         this.fail(
-          'Media did not connect within 30 seconds. No STUN/TURN fallback is configured.',
+          this.embeddedMode
+            ? 'Media did not connect within 30 seconds over built-in Tailscale. Check that both Macs are signed in to the same tailnet.'
+            : 'Media did not connect within 30 seconds. No STUN/TURN fallback is configured.',
         ),
       30_000,
     );
@@ -202,11 +210,14 @@ export class MediaPeer {
   apply(snapshot: PeerSnapshot, remoteMedia: MediaStatus): void {
     if (this.closed) return;
     const wasVideo = this.remoteMedia.video,
+      wasScreen = !!this.remoteMedia.screen,
       wasPhase = this.snapshot.phase;
     if (snapshot.generation !== this.snapshot.generation) {
       this.earlyIce = [];
       this.localIce = [];
       this.confirmedGeneration = 0;
+      clearTimeout(this.outageTimer);
+      this.outageTimer = undefined;
       if (!this.value.stale) this.last.frameAt = Date.now();
     } else if (
       wasPhase !== 'reconnecting' &&
@@ -214,7 +225,8 @@ export class MediaPeer {
     ) {
       this.confirmedGeneration = 0;
     }
-    if (!wasVideo && remoteMedia.video) this.last.frameAt = Date.now();
+    if ((!wasVideo && remoteMedia.video) || (!wasScreen && remoteMedia.screen))
+      this.last.frameAt = Date.now();
     this.snapshot = snapshot;
     this.remoteMedia = remoteMedia;
     if (snapshot.phase === 'failed') {
@@ -233,18 +245,45 @@ export class MediaPeer {
     }
     this.confirmConnected();
   }
+  private preferHardwareH264(transceiver: RTCRtpTransceiver): void {
+    if (
+      typeof transceiver.setCodecPreferences !== 'function' ||
+      typeof RTCRtpReceiver === 'undefined' ||
+      typeof RTCRtpReceiver.getCapabilities !== 'function'
+    )
+      return;
+    const codecs = RTCRtpReceiver.getCapabilities('video')?.codecs;
+    if (!codecs?.length) return;
+    const h264 = codecs.filter((c) => c.mimeType.toLowerCase() === 'video/h264');
+    if (!h264.length) return;
+    const support = codecs.filter((c) => {
+      const mime = c.mimeType.toLowerCase();
+      return mime === 'video/rtx' || mime === 'video/red' || mime === 'video/ulpfec';
+    });
+    const other = codecs.filter(
+      (c) => !h264.includes(c) && !support.includes(c),
+    );
+    try {
+      transceiver.setCodecPreferences([...h264, ...support, ...other]);
+    } catch {
+      /* Keep default codec order when the browser rejects preferences. */
+    }
+  }
   private async attachTracks(): Promise<void> {
     const screen = this.screenTransceiver();
     for (const transceiver of this.connection.getTransceivers()) {
       if (this.closed) return;
       transceiver.direction = 'sendrecv';
+      if (transceiver.receiver.track.kind === 'video')
+        this.preferHardwareH264(transceiver);
       if (transceiver === screen) continue;
       transceiver.sender.setStreams(this.stream);
-      await transceiver.sender.replaceTrack(
+      const next =
         this.stream
           .getTracks()
-          .find((t) => t.kind === transceiver.receiver.track.kind) ?? null,
-      );
+          .find((t) => t.kind === transceiver.receiver.track.kind) ?? null;
+      if (transceiver.sender.track !== next)
+        await transceiver.sender.replaceTrack(next);
     }
   }
   private screenTransceiver(): RTCRtpTransceiver | undefined {
@@ -284,33 +323,42 @@ export class MediaPeer {
         camera,
         sharing?.camera || undefined,
         sharing ? 15 : undefined,
+        sharing ? 2 : undefined,
       );
     if (sharing && sharing.track.readyState === 'live') {
-      await this.limitVideo(screen, sharing.screen, 30);
       if (
         !this.closed &&
         this.sharing === sharing &&
         screen.track !== sharing.track
       )
         await screen.replaceTrack(sharing.track);
+      if (!this.closed && this.sharing === sharing)
+        await this.limitVideo(screen, sharing.screen, 30);
     }
   }
   private async limitVideo(
     sender: RTCRtpSender,
     bitrate?: number,
     fps?: number,
+    scaleDown?: number,
   ): Promise<void> {
-    const parameters = sender.getParameters();
-    const encoding = parameters.encodings[0];
+    const parameters = sender.getParameters?.();
+    const encoding = parameters?.encodings?.[0];
+    if (!encoding) return;
+    const nextScale =
+      scaleDown ?? (encoding.scaleResolutionDownBy !== undefined ? 1 : undefined);
     if (
-      !encoding ||
-      (encoding.maxBitrate === bitrate && encoding.maxFramerate === fps)
+      encoding.maxBitrate === bitrate &&
+      encoding.maxFramerate === fps &&
+      encoding.scaleResolutionDownBy === nextScale
     )
       return;
     if (bitrate === undefined) delete encoding.maxBitrate;
     else encoding.maxBitrate = bitrate;
     if (fps === undefined) delete encoding.maxFramerate;
     else encoding.maxFramerate = fps;
+    if (nextScale === undefined) delete encoding.scaleResolutionDownBy;
+    else encoding.scaleResolutionDownBy = nextScale;
     await sender.setParameters(parameters);
   }
   async replaceTracks(stream: MediaStream): Promise<void> {
@@ -396,7 +444,11 @@ export class MediaPeer {
           this.earlyIce.push({ generation, candidate: message.candidate });
           return;
         }
-        await peer.addIceCandidate(message.candidate);
+        try {
+          await peer.addIceCandidate(message.candidate);
+        } catch {
+          /* Ignore incompatible or late ICE candidates without dropping the peer. */
+        }
         return;
       }
       if (
@@ -415,7 +467,11 @@ export class MediaPeer {
       this.earlyIce = [];
       for (const item of candidates)
         if (item.generation === generation) {
-          await peer.addIceCandidate(item.candidate);
+          try {
+            await peer.addIceCandidate(item.candidate);
+          } catch {
+            /* Ignore incompatible or late ICE candidates without dropping the peer. */
+          }
           if (!this.valid(generation)) return;
         }
       if (message.description.type === 'offer') {
@@ -431,27 +487,33 @@ export class MediaPeer {
         if (!this.valid(generation)) return;
         this.rememberLocal(generation);
       }
-      if (this.sharing) {
-        try {
-          await this.applyScreen();
-        } catch {
-          if (!this.closed) {
-            this.value.screenError =
-              'Screen sharing failed for this participant.';
-            this.changed();
-          }
+      try {
+        await this.applyScreen();
+        if (!this.closed && this.value.screenError) {
+          this.value.screenError = undefined;
+          this.changed();
+        }
+      } catch {
+        if (!this.closed && this.sharing) {
+          this.value.screenError =
+            'Screen sharing failed for this participant.';
+          this.changed();
         }
       }
       this.confirmConnected();
     });
   }
   private confirmConnected(): void {
+    const ice = this.connection.iceConnectionState;
     if (
       !this.closed &&
       !this.value.stale &&
       this.snapshot.phase !== 'connected' &&
       this.confirmedGeneration !== this.snapshot.generation &&
       this.connection.connectionState === 'connected' &&
+      ice !== 'checking' &&
+      ice !== 'disconnected' &&
+      ice !== 'failed' &&
       this.localGeneration === this.snapshot.generation &&
       this.remoteGeneration === this.snapshot.generation
     ) {
@@ -464,22 +526,37 @@ export class MediaPeer {
         });
     }
   }
-  private outage(): void {
-    if (this.closed || this.recoveryTimer) return;
-    this.recoveryTimer = setTimeout(
-      () =>
-        this.fail(
-          'Media recovery exceeded 30 seconds. No STUN/TURN fallback is configured.',
-        ),
-      30_000,
-    );
+  private requestRecover(): void {
+    if (this.closed || this.recoveryRequested) return;
+    const generation = this.snapshot.generation;
+    this.recoveryRequested = true;
+    void this.options.send({ ...this.base(), type: 'recover' }).catch(() => {
+      if (this.valid(generation)) this.recoveryRequested = false;
+    });
+  }
+  private outage(immediate = false): void {
+    if (this.closed) return;
+    if (!this.recoveryTimer) {
+      this.recoveryTimer = setTimeout(
+        () =>
+          this.fail(
+            this.embeddedMode
+              ? 'Media recovery exceeded 30 seconds over built-in Tailscale.'
+              : 'Media recovery exceeded 30 seconds. No STUN/TURN fallback is configured.',
+          ),
+        30_000,
+      );
+    }
+    if (immediate) {
+      clearTimeout(this.outageTimer);
+      this.outageTimer = undefined;
+      this.requestRecover();
+      return;
+    }
+    if (this.outageTimer || this.recoveryRequested) return;
     this.outageTimer = setTimeout(() => {
-      if (!this.closed && !this.recoveryRequested) {
-        this.recoveryRequested = true;
-        void this.options
-          .send({ ...this.base(), type: 'recover' })
-          .catch(() => {});
-      }
+      this.outageTimer = undefined;
+      this.requestRecover();
     }, 5000);
   }
   private clearOutage(): void {
@@ -489,15 +566,19 @@ export class MediaPeer {
     this.recoveryTimer = undefined;
     this.recoveryRequested = false;
   }
-  async pollStatistics(): Promise<boolean> {
+  async pollStatistics(detailed = true): Promise<boolean> {
     if (this.closed || this.statsBusy) return false;
     this.statsBusy = true;
     try {
       const reports = await this.connection.getStats();
       if (this.closed) return false;
+      const previousStale = this.value.stale,
+        previousAudioLevel = this.value.audioLevel,
+        previousConnection = this.value.connection;
       let sent = 0,
         received = 0,
         frames = 0,
+        screenFrames = 0,
         decoded = 0,
         audioPackets = 0,
         lost = 0,
@@ -509,19 +590,23 @@ export class MediaPeer {
         pair: RTCStats | undefined;
       const screenMid = this.screenTransceiver()?.mid;
       reports.forEach((report) => {
-        if (report.type === 'outbound-rtp') sent += report.bytesSent ?? 0;
+        if (detailed && report.type === 'outbound-rtp')
+          sent += report.bytesSent ?? 0;
         if (report.type === 'inbound-rtp') {
-          received += report.bytesReceived ?? 0;
-          lost += report.packetsLost ?? 0;
-          if (
-            report.kind === 'video' &&
-            (!screenMid || report.mid !== screenMid)
-          ) {
-            frames += report.framesReceived ?? report.framesDecoded ?? 0;
-            decoded += report.framesDecoded ?? 0;
+          if (detailed) {
+            received += report.bytesReceived ?? 0;
+            lost += report.packetsLost ?? 0;
+          }
+          if (report.kind === 'video') {
+            if (screenMid && report.mid === screenMid) {
+              screenFrames += report.framesReceived ?? report.framesDecoded ?? 0;
+            } else {
+              frames += report.framesReceived ?? report.framesDecoded ?? 0;
+              if (detailed) decoded += report.framesDecoded ?? 0;
+            }
           }
           if (report.kind === 'audio') {
-            audioPackets += report.packetsReceived ?? 0;
+            if (detailed) audioPackets += report.packetsReceived ?? 0;
             if (
               typeof report.audioLevel === 'number' &&
               Number.isFinite(report.audioLevel) &&
@@ -531,20 +616,27 @@ export class MediaPeer {
               audioLevel = report.audioLevel;
           }
         }
-        if (report.type === 'transport' && report.selectedCandidatePairId)
-          pair = reports.get(report.selectedCandidatePairId);
-        if (report.type === 'local-candidate') localCandidates++;
-        if (report.type === 'remote-candidate') remoteCandidates++;
-        if (report.type === 'candidate-pair') {
-          checksSent += report.requestsSent ?? 0;
-          repliesReceived += report.responsesReceived ?? 0;
+        if (detailed) {
+          if (report.type === 'transport' && report.selectedCandidatePairId)
+            pair = reports.get(report.selectedCandidatePairId);
+          if (report.type === 'local-candidate') localCandidates++;
+          if (report.type === 'remote-candidate') remoteCandidates++;
+          if (report.type === 'candidate-pair') {
+            checksSent += report.requestsSent ?? 0;
+            repliesReceived += report.responsesReceived ?? 0;
+          }
         }
       });
       const now = Date.now(),
         seconds = (now - this.last.at) / 1000;
-      if (frames > this.last.frames) this.last.frameAt = now;
+      const progressed =
+        frames > this.last.frames ||
+        (!!this.remoteMedia.screen && screenFrames > this.last.screenFrames);
+      if (progressed) this.last.frameAt = now;
+      const expectingVideo =
+        this.remoteMedia.video || !!this.remoteMedia.screen;
       this.value.stale =
-        this.remoteMedia.video &&
+        expectingVideo &&
         (this.connection.connectionState === 'connected' || this.value.stale) &&
         now - this.last.frameAt >= 5000;
       this.value.audioLevel =
@@ -558,59 +650,79 @@ export class MediaPeer {
         this.clearOutage();
         this.confirmConnected();
       }
-      const selected = pair as Record<string, unknown> | undefined;
-      const local = selected
-          ? reports.get(String(selected.localCandidateId))
-          : null,
-        remote = selected
-          ? reports.get(String(selected.remoteCandidateId))
-          : null;
-      const address = local?.address;
-      const tailscale =
-        typeof address === 'string' &&
-        (/^100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(address) ||
-          address.startsWith('fd7a:115c:a1e0:'));
-      this.value.stats = {
-        connection: this.connection.connectionState,
-        ice: this.connection.iceConnectionState,
-        route: tailscale
-          ? local?.candidateType === 'relay'
-            ? 'Built-in Tailscale relay observed'
-            : 'Tailscale candidate observed'
-          : address
-            ? 'Other direct candidate observed'
-            : 'Candidate address unavailable',
-        localCandidate: local?.candidateType ?? 'unknown',
-        remoteCandidate: remote?.candidateType ?? 'unknown',
-        transport: local?.protocol ?? 'unknown',
-        rttMs: Math.round(Number(selected?.currentRoundTripTime ?? 0) * 1000),
-        localCandidates,
-        remoteCandidates,
-        checksSent,
-        repliesReceived,
-        receivedVideoFrames: frames,
-        decodedVideoFrames: decoded,
-        receivedAudioPackets: audioPackets,
-        packetsLost: lost,
-        sendKbps:
-          this.last.at && seconds > 0
-            ? Math.max(
-                0,
-                Math.round(((sent - this.last.sent) * 8) / seconds / 1000),
-              )
-            : 0,
-        receiveKbps:
-          this.last.at && seconds > 0
-            ? Math.max(
-                0,
-                Math.round(
-                  ((received - this.last.received) * 8) / seconds / 1000,
-                ),
-              )
-            : 0,
-      };
-      this.last = { ...this.last, at: now, sent, received, frames };
-      return true;
+      if (detailed) {
+        const selected = pair as Record<string, unknown> | undefined;
+        const local = selected
+            ? reports.get(String(selected.localCandidateId))
+            : null,
+          remote = selected
+            ? reports.get(String(selected.remoteCandidateId))
+            : null;
+        const address = local?.address;
+        const tailscale =
+          typeof address === 'string' &&
+          (/^100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(address) ||
+            address.startsWith('fd7a:115c:a1e0:'));
+        this.value.stats = {
+          connection: this.connection.connectionState,
+          ice: this.connection.iceConnectionState,
+          route: tailscale
+            ? local?.candidateType === 'relay'
+              ? 'Built-in Tailscale relay observed'
+              : 'Tailscale candidate observed'
+            : address
+              ? 'Other direct candidate observed'
+              : 'Candidate address unavailable',
+          localCandidate: local?.candidateType ?? 'unknown',
+          remoteCandidate: remote?.candidateType ?? 'unknown',
+          transport: local?.protocol ?? 'unknown',
+          rttMs: Math.round(Number(selected?.currentRoundTripTime ?? 0) * 1000),
+          localCandidates,
+          remoteCandidates,
+          checksSent,
+          repliesReceived,
+          receivedVideoFrames: frames,
+          decodedVideoFrames: decoded,
+          receivedAudioPackets: audioPackets,
+          packetsLost: lost,
+          sendKbps:
+            this.last.at && seconds > 0
+              ? Math.max(
+                  0,
+                  Math.round(((sent - this.last.sent) * 8) / seconds / 1000),
+                )
+              : 0,
+          receiveKbps:
+            this.last.at && seconds > 0
+              ? Math.max(
+                  0,
+                  Math.round(
+                    ((received - this.last.received) * 8) / seconds / 1000,
+                  ),
+                )
+              : 0,
+        };
+        this.last = {
+          ...this.last,
+          at: now,
+          sent,
+          received,
+          frames,
+          screenFrames,
+        };
+        return true;
+      }
+      this.last = { ...this.last, frames, screenFrames };
+      const audioChanged =
+        (previousAudioLevel === null) !== (this.value.audioLevel === null) ||
+        (previousAudioLevel !== null &&
+          this.value.audioLevel !== null &&
+          (previousAudioLevel > 0.02 || this.value.audioLevel > 0.02));
+      return (
+        previousStale !== this.value.stale ||
+        previousConnection !== this.value.connection ||
+        audioChanged
+      );
     } catch {
       /* A pending stats request can finish after close. */ return false;
     } finally {

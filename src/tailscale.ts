@@ -84,7 +84,9 @@ async function resolveHostEndpoint(
       'Connect Tailscale and sign in in its window, then press Host again.',
     );
   const hostname =
-    typeof self.DNSName === 'string' ? self.DNSName.replace(/\.$/, '') : '';
+    typeof self.DNSName === 'string'
+      ? self.DNSName.replace(/\.$/, '').toLowerCase()
+      : '';
   const endpoint = approvedEndpoint(`wss://${hostname}:8443/zoomtime`);
   if (!endpoint)
     throw new Error(
@@ -92,7 +94,11 @@ async function resolveHostEndpoint(
     );
   if (
     !Array.isArray(status.CertDomains) ||
-    !status.CertDomains.includes(hostname)
+    !status.CertDomains.some(
+      (domain) =>
+        typeof domain === 'string' &&
+        domain.replace(/\.$/, '').toLowerCase() === hostname,
+    )
   )
     throw new Error(
       'Enable HTTPS certificates in your Tailscale admin DNS settings, then press Host again.',

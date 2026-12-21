@@ -192,6 +192,9 @@ function serializeBounded(value: unknown): string | null {
   try {
     if (!object(value)) return null;
     const wire = JSON.stringify(value);
+    if (wire.length > MAX_MESSAGE_BYTES) return null;
+    // Fast path: max UTF-8 expansion is 3 bytes/UTF-16 code unit (surrogate pairs are 4 bytes / 2 units).
+    if (wire.length * 3 <= MAX_MESSAGE_BYTES) return wire;
     return textEncoder.encode(wire).length <= MAX_MESSAGE_BYTES ? wire : null;
   } catch {
     return null;
@@ -331,16 +334,13 @@ function validateClientMessage(
   return null;
 }
 export function parseClientMessage(value: unknown): ClientMessage | null {
-  return serializeBounded(value) !== null
-    ? validateClientMessage(value as Record<string, unknown>)
-    : null;
+  if (!object(value)) return null;
+  const valid = validateClientMessage(value);
+  return valid && serializeBounded(value) !== null ? valid : null;
 }
 export function encodeClientMessage(value: unknown): string | null {
-  const wire = serializeBounded(value);
-  return wire !== null &&
-    validateClientMessage(value as Record<string, unknown>)
-    ? wire
-    : null;
+  if (!object(value) || !validateClientMessage(value)) return null;
+  return serializeBounded(value);
 }
 function validMedia(value: Record<string, unknown>): boolean {
   return (

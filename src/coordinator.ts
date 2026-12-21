@@ -70,12 +70,36 @@ export class Coordinator {
     this.tick(now);
     this.peers.set(id, send);
     this.disconnected.delete(id);
+    // Complete deferred ICE restarts that arrived while this peer was temporarily offline.
+    for (const pair of this.call?.pairs ?? []) {
+      if (pair.a !== id && pair.b !== id) continue;
+      const state = this.negotiations.get(pair.id);
+      if (
+        state &&
+        pair.phase === 'reconnecting' &&
+        !state.restarted &&
+        state.deadline !== null &&
+        this.isOnline(pair.a) &&
+        this.isOnline(pair.b)
+      ) {
+        state.restarted = true;
+        pair.generation++;
+        state.connected.clear();
+        state.offered = false;
+        state.answered = false;
+      }
+    }
     this.publish();
     return true;
   }
   detach(id: string, now: number): void {
     if (!this.peers.delete(id)) return;
-    if (this.call) this.disconnected.set(id, now + 30_000);
+    const involved =
+      id === this.hostId ||
+      !!this.call?.members.some(
+        (m) => m.id === id && (m.status === 'joined' || m.status === 'invited'),
+      );
+    if (this.call && involved) this.disconnected.set(id, now + 30_000);
     for (const p of this.call?.pairs ?? [])
       if (p.a === id || p.b === id) {
         if (p.phase !== 'failed') p.phase = 'reconnecting';

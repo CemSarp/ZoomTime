@@ -75,18 +75,37 @@ export class MediaCall {
     null;
   private screenRequest = 0;
   private qualityBusy = false;
+  private detailedStats = true;
   private epoch = 0;
   private operationId: string | null = null;
   private captureTimer: ReturnType<typeof setTimeout> | undefined;
   private requestTimer: ReturnType<typeof setTimeout> | undefined;
   private statsTimer: ReturnType<typeof setInterval> | undefined;
+  private deviceTimer: ReturnType<typeof setTimeout> | undefined;
   private value = initial();
   constructor(bridge: MediaBridge, view: MediaView) {
     this.bridge = bridge;
     this.view = view;
-    navigator.mediaDevices.addEventListener('devicechange', () =>
-      this.checkDevices(),
-    );
+    navigator.mediaDevices.addEventListener('devicechange', () => {
+      clearTimeout(this.deviceTimer);
+      this.deviceTimer = setTimeout(() => {
+        this.deviceTimer = undefined;
+        this.checkDevices();
+      }, 250);
+    });
+  }
+  get active(): boolean {
+    return this.stream !== null;
+  }
+  setDetailedStats(enabled: boolean): void {
+    if (this.detailedStats === enabled) return;
+    this.detailedStats = enabled;
+    if (enabled && this.peers.size > 0) void this.pollStatistics();
+  }
+  setScreenQuality(quality: ScreenQuality): void {
+    if (!this.screen || this.screen.quality === quality) return;
+    this.screen = { ...this.screen, quality };
+    this.syncScreen();
   }
   async setSpeakerEchoReduction(enabled: boolean): Promise<void> {
     if (enabled === this.speakerEchoReduction) return;
@@ -95,7 +114,7 @@ export class MediaCall {
       return;
     }
     const callId = this.latest?.call?.id;
-    if (this.value.capturing || !callId)
+    if (this.value.capturing || this.qualityBusy || !callId)
       throw new Error(
         'Wait for the microphone operation to finish, then retry speaker echo reduction.',
       );
@@ -206,6 +225,8 @@ export class MediaCall {
               ? 'failed'
               : 'connecting';
       this.value.stale = states.some((p) => p.stale);
+    } else {
+      this.value.stale = false;
     }
     const capture = this.stream?.getVideoTracks()[0]?.getSettings();
     const audioProcessing = appliedAudioProcessing(
@@ -261,7 +282,12 @@ export class MediaCall {
   handleState(state: CallingState): void {
     const previous = this.latest?.call;
     this.latest = state;
-    if (previous && previous.id !== state.call?.id) this.stop('Call ended');
+    if (
+      previous &&
+      previous.id !== state.call?.id &&
+      (this.stream || this.value.capturing || this.peers.size > 0)
+    )
+      this.stop('Call ended');
     const call = state.call,
       own = call?.members.find((m) => m.id === state.selfId);
     if (!call || !this.stream || own?.status !== 'joined') {
@@ -294,6 +320,7 @@ export class MediaCall {
       const remoteId = snapshot.a === state.selfId ? snapshot.b : snapshot.a;
       let peer = this.peers.get(remoteId);
       if (!peer) {
+        let lastFailed = false;
         peer = new MediaPeer({
           selfId: state.selfId!,
           callId: call.id,
@@ -304,7 +331,14 @@ export class MediaCall {
           remoteScreen:
             this.view.remoteScreen && (() => this.view.remoteScreen!(remoteId)),
           send: (m) => this.bridge.sendSignal(m),
-          changed: () => this.changed(),
+          changed: () => {
+            const failed = peer?.state.connection === 'failed';
+            if (failed && !lastFailed) {
+              lastFailed = true;
+              this.syncScreen();
+            }
+            this.changed();
+          },
         });
         this.peers.set(remoteId, peer);
       }
@@ -329,8 +363,9 @@ export class MediaCall {
     const epoch = this.epoch,
       peers = [...this.peers.values()];
     if (!peers.length) return;
+    const detailed = this.detailedStats;
     const updated = await Promise.all(
-      peers.map((peer) => peer.pollStatistics()),
+      peers.map((peer) => peer.pollStatistics(detailed)),
     );
     if (this.valid(epoch) && this.peers.size > 0 && updated.some(Boolean))
       this.changed();
@@ -462,8 +497,12 @@ export class MediaCall {
       this.requestTimer = undefined;
       this.stream?.getTracks().forEach((t) => t.stop());
       this.stream = null;
+      this.iceConfig = undefined;
+      this.wantedCamera = false;
+      this.operationId = null;
       this.view.local.srcObject = null;
       this.value.capturing = false;
+      this.value.speakerEcho = 'standard';
       this.value.cameraOn = false;
       this.value.connection = 'error';
       this.value.audioOnlyOffered = stage === 'capture' && !audioOnly;
@@ -486,18 +525,21 @@ export class MediaCall {
   }
   private attachPreview(): void {
     this.view.local.muted = true;
-    if (this.view.local.srcObject !== this.stream) {
+    if (this.view.local.srcObject !== this.stream)
       this.view.local.srcObject = this.stream;
-      void this.view.local.play().catch(() => {});
-    }
+    if (this.stream) void this.view.local.play().catch(() => {});
     for (const track of this.stream?.getTracks() ?? [])
       track.onended = () => this.checkDevices();
   }
   private checkDevices(): void {
-    if (this.stream?.getTracks().some((t) => t.readyState === 'ended')) {
+    const ended =
+      this.stream?.getTracks().filter((t) => t.readyState === 'ended') ?? [];
+    if (ended.length > 0 && this.stream) {
+      for (const track of ended) this.stream.removeTrack(track);
       this.value.cameraOn = this.stream
         .getVideoTracks()
         .some((t) => t.readyState === 'live');
+      this.syncScreen();
       this.mediaStatus();
       this.value.error =
         'A camera or microphone disconnected. Use Recover devices to acquire the current macOS defaults.';
@@ -618,7 +660,7 @@ export class MediaCall {
     this.changed();
   }
   async toggleCamera(): Promise<void> {
-    if (!this.stream || this.value.capturing) return;
+    if (!this.stream || this.value.capturing || this.qualityBusy) return;
     const epoch = this.epoch,
       callId = this.latest?.call?.id;
     if (!callId) return;
@@ -678,7 +720,7 @@ export class MediaCall {
     }
   }
   async retryDevices(): Promise<void> {
-    if (!this.stream || this.value.capturing) return;
+    if (!this.stream || this.value.capturing || this.qualityBusy) return;
     const epoch = this.epoch,
       callId = this.latest?.call?.id,
       speakerEchoReduction = this.speakerEchoReduction;
@@ -710,6 +752,7 @@ export class MediaCall {
       this.value.speakerEcho = speakerEchoStatus(mic, speakerEchoReduction);
       this.value.cameraOn = this.stream.getVideoTracks().length > 0;
       this.value.error = null;
+      this.syncScreen();
       this.attachPreview();
       this.mediaStatus();
     } catch {
@@ -766,9 +809,12 @@ export class MediaCall {
     clearTimeout(this.captureTimer);
     clearTimeout(this.requestTimer);
     clearInterval(this.statsTimer);
+    clearTimeout(this.deviceTimer);
     this.captureTimer = undefined;
     this.requestTimer = undefined;
     this.statsTimer = undefined;
+    this.deviceTimer = undefined;
+    if (this.latest?.call) this.latest = { ...this.latest, call: null };
     for (const [id, peer] of this.peers) {
       peer.close();
       this.view.removeRemote(id);

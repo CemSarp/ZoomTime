@@ -26,7 +26,7 @@ export class DeviceCheck {
   private speakerEchoReduction = false;
   private epoch = 0;
   private listenRequest = 0;
-  private frame = 0;
+  private meterTimer: ReturnType<typeof setInterval> | undefined;
   private timer: ReturnType<typeof setTimeout> | undefined;
   private value: DeviceCheckState = {
     active: false,
@@ -40,6 +40,7 @@ export class DeviceCheck {
     private bridge: CheckBridge,
     private video: HTMLVideoElement,
     private changed: (state: DeviceCheckState) => void,
+    private onLevel?: (level: number) => void,
   ) {}
   get state(): DeviceCheckState {
     return { ...this.value };
@@ -162,30 +163,27 @@ export class DeviceCheck {
       this.value.active = true;
       this.value.capturing = false;
       const samples = new Uint8Array(analyser.fftSize);
-      let lastEmit = -Infinity;
-      const meter = (now = performance.now()) => {
+      const sampleLevel = () => {
         if (epoch !== this.epoch) return;
-        if (now - lastEmit >= 60) {
-          lastEmit = now;
-          analyser.getByteTimeDomainData(samples);
-          let sum = 0;
-          for (let i = 0; i < samples.length; i++) {
-            const d = (samples[i] - 128) / 128;
-            sum += d * d;
-          }
-          const level = Math.min(
-            100,
-            Math.round(Math.sqrt(sum / samples.length) * 140),
-          );
-          if (level !== this.value.level) {
-            this.value.level = level;
-            this.changed(this.state);
-          }
+        analyser.getByteTimeDomainData(samples);
+        let sum = 0;
+        for (let i = 0; i < samples.length; i++) {
+          const d = (samples[i] - 128) / 128;
+          sum += d * d;
         }
-        this.frame = requestAnimationFrame(meter);
+        const level = Math.min(
+          100,
+          Math.round(Math.sqrt(sum / samples.length) * 140),
+        );
+        if (level !== this.value.level) {
+          this.value.level = level;
+          if (this.onLevel) this.onLevel(level);
+          else this.changed(this.state);
+        }
       };
       this.changed(this.state);
-      meter();
+      sampleLevel();
+      this.meterTimer = setInterval(sampleLevel, 80);
     } catch {
       if (epoch === this.epoch)
         await this.stop(
@@ -221,16 +219,16 @@ export class DeviceCheck {
       !this.stream &&
       !this.context &&
       !this.timer &&
-      !this.frame &&
+      !this.meterTimer &&
       !reason &&
       !this.value.error
     )
       return;
     this.epoch++;
     clearTimeout(this.timer);
-    cancelAnimationFrame(this.frame);
+    clearInterval(this.meterTimer);
     this.timer = undefined;
-    this.frame = 0;
+    this.meterTimer = undefined;
     this.monitor?.disconnect();
     this.monitor = null;
     this.source?.disconnect();
@@ -252,7 +250,7 @@ export class DeviceCheck {
     };
     this.changed(this.state);
     if (context && context.state !== 'closed')
-      void context.close().catch(() => {});
+      await context.close().catch(() => {});
     await this.bridge.releaseDeviceCheck().catch(() => {});
   }
 }

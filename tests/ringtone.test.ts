@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { mkdtempSync, statSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { ChildProcess } from 'node:child_process';
@@ -116,6 +116,43 @@ test('custom ringtone installation validates, stores privately, replaces prior e
 
   await clearCustomRingtone(storage);
   assert.deepEqual(resolveRingtoneFile(defaultFile, storage), {
+    file: defaultFile,
+    custom: false,
+  });
+});
+
+test('RingtonePlayer halts on non-zero exit or repeated rapid exits, and resolveRingtoneFile ignores staging files', () => {
+  const root = mkdtempSync(join(tmpdir(), 'zoomtime-ring-guard-'));
+  const defaultFile = join(root, 'default.mp3');
+  writeFileSync(defaultFile, 'default');
+  const file = join(root, 'broken.mp3');
+  writeFileSync(file, 'bad');
+
+  const spawned: FakeChild[] = [];
+  const player = new RingtonePlayer(file, () => {
+    const child = new FakeChild();
+    spawned.push(child);
+    return child as unknown as ChildProcess;
+  });
+
+  player.start({ loop: true });
+  spawned[0].emit('exit', 1);
+  assert.equal(spawned.length, 1, 'Non-zero exit stops looping immediately');
+  assert.equal(player.isRinging, false);
+
+  player.start({ loop: true });
+  spawned[1].emit('exit', 0);
+  spawned[2].emit('exit', 0);
+  assert.equal(spawned.length, 3, 'Two consecutive rapid exits halt loop instead of fork-bombing');
+  assert.equal(player.isRinging, false);
+
+  const stagingDir = join(root, 'staging-only');
+  writeFileSync(defaultFile, 'default');
+  assert.equal(resolveRingtoneFile(defaultFile, stagingDir).custom, false);
+  mkdirSync(stagingDir, { recursive: true });
+  writeFileSync(join(stagingDir, 'ringtone.staging.abc.mp3'), 'tmp');
+  writeFileSync(join(stagingDir, 'ringtone.tmp.mp3'), 'tmp');
+  assert.deepEqual(resolveRingtoneFile(defaultFile, stagingDir), {
     file: defaultFile,
     custom: false,
   });
