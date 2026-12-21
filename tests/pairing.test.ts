@@ -27,3 +27,12 @@ test('pairing persistence uses only codec output and preserves the previous file
   assert.throws(() => writePairing(file, null, { ...codec, encryptString: () => { throw new Error('locked'); } }), /Keychain/);
   assert.equal(readFileSync(file, 'utf8'), 'opaque-test-ciphertext');
 });
+test('readPairing returns null on missing file without querying Keychain', () => {
+  const file = join(mkdtempSync(join(tmpdir(), 'zoomtime-pairing-missing-')), 'pairing.bin');
+  const codec: SecretCodec = {
+    isEncryptionAvailable: () => assert.fail('must not touch Keychain when pairing.bin does not exist'),
+    encryptString: () => assert.fail(),
+    decryptString: () => assert.fail(),
+  };
+  assert.equal(readPairing(file, codec), null);
+});

@@ -154,9 +154,9 @@ export function updatePairingEndpoint(
 }
 export function readPairing(file: string, codec: SecretCodec): Pairing | null {
   try {
+    const ciphertext = readBoundedFile(file, 8192);
     if (!codec.isEncryptionAvailable()) throw storageError();
-    const ciphertext = readBoundedFile(file, 8192),
-      raw: unknown = JSON.parse(codec.decryptString(ciphertext));
+    const raw: unknown = JSON.parse(codec.decryptString(ciphertext));
     if (
       object(raw) &&
       keys(raw, ['v', 'role', 'endpoint', 'hostToken', 'guestToken']) &&

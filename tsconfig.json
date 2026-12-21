@@ -3,6 +3,8 @@
     "target": "ESNext",
     "module": "preserve",
     "moduleResolution": "bundler",
+    "jsx": "react-jsx",
+    "jsxImportSource": "preact",
     "strict": true,
     "noEmit": true,
     "allowImportingTsExtensions": true,

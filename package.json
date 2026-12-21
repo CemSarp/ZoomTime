@@ -53,6 +53,8 @@
     "node": ">=24.12.0"
   },
   "dependencies": {
+    "@preact/signals": "^2.12.0",
+    "preact": "^11.3.0",
     "ws": "8.22.0",
     "yauzl": "3.4.0"
   }
