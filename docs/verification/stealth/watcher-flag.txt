@@ -1,0 +1,4 @@
+baseline:            false
+one-shot (M2) live:  false
+SCStream live:       true
+after stream stop:   false

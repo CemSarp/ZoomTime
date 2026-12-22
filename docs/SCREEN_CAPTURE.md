@@ -33,7 +33,7 @@ All three feed the same pipeline: the native helper encodes H.264 and relays fra
 
 ### Watcher-flag evidence (this Mac, macOS 27.2.1 / build 26B131, arm64)
 
-A probe read `SLSIsScreenWatcherPresent` at four points (`out/verification/stealth/watcher-flag.txt`):
+A probe read `SLSIsScreenWatcherPresent` at four points (`docs/verification/stealth/watcher-flag.txt`):
 
 ```
 baseline:            false
@@ -66,7 +66,7 @@ The one-shot path leaves the flag clear while polling; holding an SCStream sets 
 DRM-tagged video frames (FairPlay and Widevine alike) with a blank fill *before any capture API
 sees them*: the protected pixels live in a GPU-protected pool that only feeds the physical display.
 A three-path probe on this Mac (`native/screen-capture/DRMCaptureTest.swift`, evidence in
-`out/verification/stealth/drm-*.png`) confirmed all capture paths see the identical blanked region
+`docs/verification/stealth/drm-*.png`) confirmed all capture paths see the identical blanked region
 while Netflix plays — `CGDisplayCreateImage`, SCStream sample buffers and `SCScreenshotManager`
 all report the same dark video rectangle, and a non-DRM control (YouTube) captures in full color
 with real motion. The undocumented protected-content attachment key is absent from sample buffers
