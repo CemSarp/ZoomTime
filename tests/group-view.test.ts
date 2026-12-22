@@ -66,3 +66,17 @@ test('volume controls render literal member names and rename without replacing t
  assert.equal(row.children[0].textContent,'Alice <b>');assert.equal(slider.attributes['aria-label'],'Alice <b> volume');
  view.render([{id:'alice',name:'Alicia',online:true}],null,state);assert.equal(levels.children[0],row);assert.equal(row.children[1],slider);assert.equal(slider.value,'0');assert.equal(slider.attributes['aria-label'],'Alicia volume');
 });
+
+test('hiding sharer camera updates grid dataset without muting or pausing remote audio playback',context=>{
+ const previous=Object.getOwnPropertyDescriptor(globalThis,'document');Object.defineProperty(globalThis,'document',{value:{createElement:()=>new Element()},configurable:true});
+ context.after(()=>{if(previous)Object.defineProperty(globalThis,'document',previous);else Reflect.deleteProperty(globalThis,'document');});
+ const root=new Element(),view=new GroupVideoView(root as unknown as HTMLElement,new Element() as unknown as HTMLSelectElement,()=>{});
+ const alice=view.remote('alice');view.remoteScreen('alice');
+ assert.equal(root.dataset.hideShareCamera,'false');
+ view.setHideSharerCamera(true);
+ assert.equal(root.dataset.hideShareCamera,'true');
+ assert.equal(alice.muted,false,'Hiding sharer camera must never mute remote audio');
+ assert.equal(alice.volume,1);
+ view.setHideSharerCamera(false);
+ assert.equal(root.dataset.hideShareCamera,'false');
+});

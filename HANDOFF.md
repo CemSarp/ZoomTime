@@ -1,5 +1,16 @@
 # ZoomTime handoff
 
+## Screen-share PiP controls, Cinema Fullscreen, bitrates/bandwidth & notch widget fix (`v0.12.0`) — 2026-12-22
+
+Implemented all 6 user-requested UX, media, and macOS window improvements while keeping `CALL_PROTOCOL_VERSION = 3`, all 58 `window.zoomtime` preload keys, and zero security regressions:
+
+- **Movable & hideable sharer camera PiP (`src/call-view.ts`, `src/ui/Stage.tsx`, `src/index.css`):** Added pointer-capture dragging with GPU `translate3d` (zero reflow), edge snapping, normalized `(rx, ry)` persistence across Normal/Mini/Fullscreen via `ResizeObserver`, and Arrow-key + `aria-live` accessibility. Added **Hide sharer camera / Show sharer camera** in `•••` using non-pausing visual hiding (`opacity: 0; width: 1px; height: 1px; clip-path: inset(50%)`) so remote audio and decoding never stall. Repositioned default sharer PiP to top-left and layered `.mini-controls` at `z-index: 5` above `.participant-camera` (`z-index: 3`).
+- **Cinema Call Fullscreen (`src/ui/Stage.tsx`, `src/ui/store.ts`, `src/main.ts`, `src/index.css`):** Added **Full screen / Exit full screen** in Normal controls & `•••` menu, `F` shortcut during calls, double-click stage toggle, Mini→Normal→Fullscreen transition in `window:fullScreen`, and edge-to-edge `100vw × 100vh` call fullscreen CSS with floating hover controls.
+- **Wider Mini mode hover zone (`src/ui/Stage.tsx`, `src/index.css`):** Fixed macOS `-webkit-app-region: drag` hover suppression by adding a generous `-webkit-app-region: no-drag` `.mini-hover-apron` (`z-index: 1`, bottom `clamp(46px, 42%, 124px)`) beneath PiPs and controls, plus an expanded top-right `.call-menu` hover halo.
+- **Live Camera/Screen bitrates & upload bandwidth limit (`src/preferences.ts`, `src/screen-share-quality.ts`, `src/media-peer.ts`, `src/media-call.ts`, `src/ui/{Stage,SettingsDialog,store}.tsx`):** Added validated `bandwidthLimitKbps`, `cameraBitrateKbps`, and `screenBitrateKbps` preferences (`0` = Adaptive/Auto 12 Mbps), live `sender.setParameters()` enforcement for both camera-only and screen-sharing calls, and per-stream `cameraSendKbps`/`screenSendKbps`/`cameraReceiveKbps`/`screenReceiveKbps` live readouts when `•••`, Settings, or Diagnostics is open.
+- **Incoming-call notch widget fix (`src/main.ts`, `src/incoming-preload.ts`, `src/incoming-widget.{ts,css}`):** Fixed menu-bar push-down and macOS ghost window border by enabling `enableLargerThanScreen: true`, `setAlwaysOnTop(true, 'screen-saver')`, `hasShadow: false`, and `roundedCorners: false`, passing exact `notchHeight` so the black top band sits flush at `y = 0` aligned with the camera bump.
+- **Verification:** `tsc --noEmit` (0 errors), `oxlint` (0 warnings/errors), `npm test` (160/160), `test:net` (`go test -race .`), `test:capture` (120 frames, hardware: true, 152 fps), `test:ui` (10/10, 69 static buttons), and `test:media` (`SCREEN_SHARE_TEST_PASS` & `MEDIA_TEST_PASS`).
+
 ## Streamline refactor & `v0.11.0` prerelease (`refactor/streamline` → `main`) — 2026-12-22
 
 Completed the full architectural streamlining and deep compaction pass (`src/` reduced from **15,464 → 8,850 lines**, **−42.8% / −6,614 net lines** across 41 files) with zero feature loss, zero protocol breakage (`CALL_PROTOCOL_VERSION = 3`), and zero security weakening:

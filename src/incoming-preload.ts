@@ -6,6 +6,7 @@ export interface IncomingWidgetData {
   tone: number;
   muted: boolean;
   notched: boolean;
+  notchHeight?: number;
   preview?: boolean;
 }
 

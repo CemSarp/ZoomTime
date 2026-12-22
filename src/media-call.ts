@@ -1,7 +1,7 @@
 import { CALL_PROTOCOL_VERSION, type ClientMessage, type ServerMessage } from './protocol.ts';
 import { appliedAudioProcessing, microphoneConstraints, speakerEchoStatus, type SpeakerEchoStatus } from './audio-processing.ts';
 import { videoConstraints, type ScreenQuality, type VideoQuality } from './preferences.ts';
-import { shareBitrates } from './screen-share-quality.ts';
+import { cameraBitrate, shareBitrates, type BitrateLimits } from './screen-share-quality.ts';
 import type { CallingState, CaptureAction, LoopbackIceConfig, StartCall } from './calling-state.ts';
 import { MediaPeer, type MediaPeerState } from './media-peer.ts';
 import { stopStream, swapStreamMicrophone } from './media-devices.ts';
@@ -50,6 +50,7 @@ export class MediaCall {
   private wantedCamera = false;
   private speakerEchoReduction = false;
   private quality: VideoQuality = '720p';
+  private bitrateLimits: BitrateLimits = {};
   private screen: { track: MediaStreamTrack; quality: ScreenQuality } | null = null;
   private screenRequest = 0;
   private qualityBusy = false;
@@ -91,6 +92,14 @@ export class MediaCall {
   setScreenQuality(quality: ScreenQuality): void {
     if (!this.screen || this.screen.quality === quality) return;
     this.screen = { ...this.screen, quality };
+    this.syncScreen();
+  }
+
+  setBitrateLimits(limits: BitrateLimits): void {
+    if (this.bitrateLimits.bandwidthLimitKbps === limits.bandwidthLimitKbps &&
+      this.bitrateLimits.cameraBitrateKbps === limits.cameraBitrateKbps &&
+      this.bitrateLimits.screenBitrateKbps === limits.screenBitrateKbps) return;
+    this.bitrateLimits = { ...limits };
     this.syncScreen();
   }
 
@@ -155,6 +164,8 @@ export class MediaCall {
       ...appliedAudioProcessing(this.stream?.getAudioTracks()[0]), peers: states.length,
       receivedVideoFrames: sum('receivedVideoFrames'), receivedAudioPackets: sum('receivedAudioPackets'),
       sendKbps: sum('sendKbps'), receiveKbps: sum('receiveKbps'),
+      cameraSendKbps: sum('cameraSendKbps'), screenSendKbps: sum('screenSendKbps'),
+      cameraReceiveKbps: sum('cameraReceiveKbps'), screenReceiveKbps: sum('screenReceiveKbps'),
       screenWidth: this.screen?.track.getSettings().width ?? 0, screenHeight: this.screen?.track.getSettings().height ?? 0,
     };
     this.view.changed(this.state);
@@ -330,12 +341,14 @@ export class MediaCall {
 
   private syncScreen(): void {
     const peers = [...this.peers.values()].filter((p) => p.state.connection !== 'failed');
+    const camQuality = this.value.cameraOn ? this.quality : null;
     const sharing = this.screen && {
       track: this.screen.track,
-      ...shareBitrates(this.screen.quality, this.value.cameraOn ? this.quality : null, peers.length),
+      ...shareBitrates(this.screen.quality, camQuality, peers.length, this.bitrateLimits),
     };
+    const camLimit = cameraBitrate(camQuality, peers.length, this.bitrateLimits);
     for (const peer of peers) {
-      void peer.setScreen(sharing).catch(() => {
+      void peer.setScreen(sharing, camLimit).catch(() => {
         if (this.screen?.track === sharing?.track && sharing)
           this.stopScreenShare('Screen sharing could not start on every connection. Try a lower screen quality.');
       });

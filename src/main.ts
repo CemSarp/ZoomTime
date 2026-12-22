@@ -204,20 +204,22 @@ async function createWindow(): Promise<void> {
   let widgetWindow: BrowserWindow | null = null, widgetReady: Promise<void> | null = null;
   let activeIncoming: ActiveIncoming | null = null, bounceId = -1;
   let previewTimer: ReturnType<typeof setTimeout> | undefined;
-  const isNotchedDisplay = () => { const d = screen.getPrimaryDisplay(); return d.workArea.y - d.bounds.y >= 32; };
-  const positionWidget = (w: BrowserWindow, notched: boolean) => {
-    const d = screen.getPrimaryDisplay(), width = 424, height = notched ? 148 : 132;
-    w.setBounds({ x: Math.round(d.bounds.x + (d.bounds.width - width) / 2), y: notched ? d.bounds.y : d.workArea.y + 4, width, height });
+  const notchHeight = () => { const d = screen.getPrimaryDisplay(); const h = d.workArea.y - d.bounds.y; return h >= 32 ? h : 0; };
+  const positionWidget = (w: BrowserWindow) => {
+    const d = screen.getPrimaryDisplay(), nh = notchHeight(), notched = nh > 0;
+    const width = 432, height = notched ? nh + 132 : 144;
+    w.setBounds({ x: Math.round(d.bounds.x + (d.bounds.width - width) / 2), y: notched ? d.bounds.y : d.workArea.y + 6, width, height });
   };
   const ensureWidget = async (): Promise<BrowserWindow> => {
     if (widgetWindow && !widgetWindow.isDestroyed()) { await widgetReady; return widgetWindow; }
     const w = new BrowserWindow({
-      width: 424, height: 148, show: false, frame: false, transparent: true, hasShadow: true,
+      width: 432, height: 170, show: false, frame: false, transparent: true,
+      hasShadow: false, roundedCorners: false, enableLargerThanScreen: true,
       resizable: false, movable: false, minimizable: false, maximizable: false, fullscreenable: false,
       skipTaskbar: true, type: 'panel', backgroundColor: '#00000000',
       webPreferences: { preload: INCOMING_WIDGET_PRELOAD_WEBPACK_ENTRY, nodeIntegration: false, contextIsolation: true, sandbox: true, webSecurity: true, webviewTag: false, devTools: false },
     });
-    w.setAlwaysOnTop(true, 'pop-up-menu');
+    w.setAlwaysOnTop(true, 'screen-saver');
     w.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
     w.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
     w.webContents.on('will-navigate', (e) => e.preventDefault());
@@ -233,9 +235,10 @@ async function createWindow(): Promise<void> {
   };
   const sendWidgetData = () => {
     if (!activeIncoming || !widgetWindow || widgetWindow.isDestroyed() || widgetWindow.webContents.isDestroyed()) return;
+    const nh = notchHeight();
     const payload: IncomingWidgetData = {
       callerName: activeIncoming.callerName, subtitle: activeIncoming.subtitle, tone: activeIncoming.tone,
-      muted: ringtone.isMuted || !preferences.ringtone, notched: isNotchedDisplay(), preview: activeIncoming.preview,
+      muted: ringtone.isMuted || !preferences.ringtone, notched: nh > 0, notchHeight: nh, preview: activeIncoming.preview,
     };
     widgetWindow.webContents.send('incoming:data', payload);
   };
@@ -255,7 +258,7 @@ async function createWindow(): Promise<void> {
     if (info.preview) previewTimer = setTimeout(() => { if (activeIncoming?.preview) dismissIncoming(); }, 6000);
     void ensureWidget().then((w) => {
       if (!activeIncoming || activeIncoming.invitationId !== info.invitationId || w.isDestroyed()) return;
-      positionWidget(w, isNotchedDisplay()); sendWidgetData(); w.showInactive();
+      positionWidget(w); sendWidgetData(); w.showInactive();
     }).catch(() => {});
   };
 
@@ -611,7 +614,10 @@ async function createWindow(): Promise<void> {
     if (typeof enabled !== 'boolean') throw new Error('Invalid full-screen request.');
     return queueWindow(async () => {
       if (!enabled) await leaveFullScreen(window);
-      else if (mode === 'normal') await changeFullScreen(window, true);
+      else {
+        if (mode !== 'normal') await setMode('normal');
+        await changeFullScreen(window, true);
+      }
       return state();
     });
   });
@@ -684,7 +690,7 @@ async function createWindow(): Promise<void> {
   const onResume = () => { calling.interrupt('Mac woke up. Start a new call when ready.', true); if (preferences.networkMode === 'embedded') embeddedTailscale.wake(); calling.reconnectNow(); };
   const recoverDisplay = () => {
     if (!window.isDestroyed()) window.setBounds(clampBounds(window.getBounds(), areas(), mode));
-    if (widgetWindow && !widgetWindow.isDestroyed() && widgetWindow.isVisible()) positionWidget(widgetWindow, isNotchedDisplay());
+    if (widgetWindow && !widgetWindow.isDestroyed() && widgetWindow.isVisible()) positionWidget(widgetWindow);
   };
   const onThemeUpdated = () => { if (!window.isDestroyed()) window.setBackgroundColor(windowBg()); };
   powerMonitor.on('suspend', onSuspend); powerMonitor.on('resume', onResume);

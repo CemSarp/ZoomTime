@@ -46,6 +46,9 @@ export const outputVolumeDraft = signal<number | null>(null);
 export const speakerEchoDraft = signal<boolean | null>(null);
 export const previewSizeDraft = signal<number | null>(null);
 export const diagnosticsOpen = signal(false);
+export const callMenuOpen = signal(false);
+export const settingsOpen = signal(false);
+export const hideSharerCamera = signal(false);
 export const connectedAt = signal<number | null>(null);
 export const nowTick = signal(Date.now());
 
@@ -92,6 +95,11 @@ export const toneFor = (key: string) => {
   for (let i = 0; i < key.length; i++) h = (h * 31 + key.charCodeAt(i)) | 0;
   return String(Math.abs(h) % 5);
 };
+export function formatBitrate(kbps: number): string {
+  if (!Number.isFinite(kbps) || kbps <= 0) return '0 kbps';
+  return kbps >= 1000 ? `${(kbps / 1000).toFixed(1)} Mbps` : `${Math.round(kbps)} kbps`;
+}
+
 export function formatLiveDuration(ms: number): string {
   const s = Math.max(0, Math.floor(ms / 1000));
   const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), sec = s % 60;
@@ -173,6 +181,16 @@ export const callPhase = computed(() => {
   };
 });
 
+export const remoteSharing = computed(() => {
+  const c = calling.value, m = mediaState.value;
+  return Boolean(c.call?.members.some((x) => x.id !== c.selfId && x.media.screen && m.peers[x.id]?.connection === 'connected'));
+});
+
+export function toggleCallFullScreen(): void {
+  const next = !windowState.value?.fullScreen;
+  runQuiet(() => window.zoomtime.setFullScreen(next).then(applyWindow));
+}
+
 export const statusText = computed(() => {
   const c = calling.value, m = mediaState.value, net = networkBackend.value;
   const { call, incoming, outgoing, reconnecting } = callPhase.value;
@@ -233,6 +251,11 @@ export function applyWindow(state: WindowState): void {
   }
   if (prev.quality !== state.preferences.quality) void media?.setQuality(state.preferences.quality).catch(reportError);
   if (prev.screenQuality !== state.preferences.screenQuality) media?.setScreenQuality(state.preferences.screenQuality);
+  media?.setBitrateLimits({
+    bandwidthLimitKbps: state.preferences.bandwidthLimitKbps,
+    cameraBitrateKbps: state.preferences.cameraBitrateKbps,
+    screenBitrateKbps: state.preferences.screenBitrateKbps,
+  });
 }
 
 export function applyCalling(next: CallingState): void {
@@ -249,7 +272,7 @@ export function applyCalling(next: CallingState): void {
     if (!next.role && prev.role) contactSearch.value = '';
     calling.value = next;
     selectedIds.value = [...nextSel];
-    if (!next.call) connectedAt.value = null;
+    if (!next.call) { connectedAt.value = null; hideSharerCamera.value = false; }
   });
   if (next.call && (checkState.value.active || checkState.value.capturing)) void check.stop('Device check stopped for the call.');
   media.handleState(next);
@@ -289,12 +312,22 @@ export async function updatePreferences(patch: Partial<Preferences>): Promise<vo
   try {
     await media.setQuality(next.quality);
     media.setScreenQuality(next.screenQuality);
+    media.setBitrateLimits({
+      bandwidthLimitKbps: next.bandwidthLimitKbps,
+      cameraBitrateKbps: next.cameraBitrateKbps,
+      screenBitrateKbps: next.screenBitrateKbps,
+    });
     await media.setSpeakerEchoReduction(next.speakerEchoReduction);
     await check.setSpeakerEchoReduction(next.speakerEchoReduction);
     applyWindow(await window.zoomtime.setPreferences(next));
   } catch (cause) {
     await Promise.allSettled([media.setQuality(prev.quality), media.setSpeakerEchoReduction(prev.speakerEchoReduction), check.setSpeakerEchoReduction(prev.speakerEchoReduction)]);
     media.setScreenQuality(prev.screenQuality);
+    media.setBitrateLimits({
+      bandwidthLimitKbps: prev.bandwidthLimitKbps,
+      cameraBitrateKbps: prev.cameraBitrateKbps,
+      screenBitrateKbps: prev.screenBitrateKbps,
+    });
     reportError(cause);
     settingsError.value = uiError.value;
   } finally {
@@ -304,6 +337,7 @@ export async function updatePreferences(patch: Partial<Preferences>): Promise<vo
 
 export function openSettings(): void {
   settingsError.value = '';
+  settingsOpen.value = true;
   const d = byId<HTMLDialogElement>('settings');
   if (!d.open) d.showModal();
 }
@@ -436,6 +470,10 @@ export function bootRenderer(): void {
   effect(() => {
     const mode = windowState.value?.mode, ds = document.body.dataset;
     if (mode && ds.mode !== mode) ds.mode = mode;
+    const fs = String(Boolean(windowState.value?.fullScreen));
+    if (ds.fullscreen !== fs) ds.fullscreen = fs;
+    const inCall = String(Boolean(calling.value.call || mediaActive.value));
+    if (ds.inCall !== inCall) ds.inCall = inCall;
     const paired = String(!!calling.value.role);
     if (ds.paired !== paired) ds.paired = paired;
     const online = String(calling.value.network.state === 'online' && !(calling.value.role === 'host' && embeddedNotReady.value));
@@ -448,13 +486,15 @@ export function bootRenderer(): void {
     document.documentElement.dataset.theme = p.theme;
   });
   effect(() => { videos.setOutputVolume(effectiveOutputVolume.value); });
+  effect(() => { videos.setHideSharerCamera(hideSharerCamera.value); });
   effect(() => { selfPreview.hidden = !localPreviewVisible.value; });
   effect(() => { selfPreview.style.width = `${effectivePreviewSize.value}%`; });
   effect(() => { checkVideo.hidden = !checkState.value.active; });
   effect(() => { videos.render(calling.value.members, calling.value.call, mediaState.value); });
   effect(() => {
+    const wantDetailed = diagnosticsVisible.value || callMenuOpen.value || settingsOpen.value;
     const needsTick = connectedAt.value !== null || diagnosticsVisible.value;
-    media.setDetailedStats(diagnosticsVisible.value);
+    media.setDetailedStats(wantDetailed);
     if (needsTick) {
       nowTick.value = Date.now();
       if (!tickTimer) tickTimer = setInterval(() => { nowTick.value = Date.now(); }, 1000);
@@ -494,6 +534,7 @@ export function bootRenderer(): void {
     if (!e.metaKey && !e.ctrlKey && !e.altKey) {
       if (k === 'm') { e.preventDefault(); media.toggleMute(); }
       else if (k === 'v') { e.preventDefault(); run(() => media.toggleCamera()); }
+      else if (k === 'f') { e.preventDefault(); toggleCallFullScreen(); }
     } else if (e.metaKey && e.shiftKey && !e.altKey && k === 's') {
       const btn = byId<HTMLButtonElement>('share-screen');
       if (!btn.hidden && !btn.disabled) { e.preventDefault(); btn.click(); }

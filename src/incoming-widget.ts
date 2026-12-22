@@ -13,6 +13,7 @@ const muteSlash = document.getElementById('mute-slash')!;
 
 window.incomingCall.onData((data) => {
   document.body.dataset.notched = String(data.notched);
+  document.documentElement.style.setProperty('--notch-h', `${Math.max(0, data.notchHeight ?? (data.notched ? 38 : 0))}px`);
   caller.textContent = data.callerName;
   subtitle.textContent = data.subtitle;
   const trimmed = data.callerName.trim();

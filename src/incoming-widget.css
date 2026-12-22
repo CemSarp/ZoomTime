@@ -15,34 +15,33 @@ body {
   display: flex;
   align-items: flex-start;
   justify-content: center;
-  padding: 0 12px 12px;
+  padding: 0 18px 22px;
 }
 body[data-notched='false'] {
   padding-top: 8px;
 }
 .pill {
   width: 100%;
-  background: rgba(16, 15, 20, 0.94);
-  backdrop-filter: blur(28px) saturate(160%);
-  -webkit-backdrop-filter: blur(28px) saturate(160%);
+  background: rgba(16, 15, 20, 0.96);
   color: #f6f4ef;
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  border-radius: 26px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 22px;
   padding: 12px 14px 10px;
-  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.42);
+  box-shadow: 0 12px 26px rgba(0, 0, 0, 0.46);
   display: flex;
   flex-direction: column;
   gap: 10px;
-  animation: dropIn 260ms cubic-bezier(0.22, 1, 0.36, 1);
+  animation: dropIn 220ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 body[data-notched='true'] .pill {
+  background: linear-gradient(to bottom, #000000 0, #000000 var(--notch-h, 38px), #14131a calc(var(--notch-h, 38px) + 10px));
   border-top: none;
-  border-radius: 0 0 28px 28px;
-  padding-top: 38px;
+  border-radius: 0 0 24px 24px;
+  padding: calc(var(--notch-h, 38px) + 6px) 14px 10px;
 }
 @keyframes dropIn {
-  from { opacity: 0; transform: translateY(-10px) scale(0.97); }
-  to { opacity: 1; transform: translateY(0) scale(1); }
+  from { opacity: 0; transform: translateY(-8px); }
+  to { opacity: 1; transform: translateY(0); }
 }
 .top {
   display: flex;

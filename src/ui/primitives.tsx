@@ -12,6 +12,7 @@ const ICONS = {
   dots: { fill: true, body: <><circle cx="5" cy="12" r="1.7" /><circle cx="12" cy="12" r="1.7" /><circle cx="19" cy="12" r="1.7" /></> },
   pip: { w: 1.8, body: <><rect x="3" y="4" width="18" height="16" rx="3" /><rect x="13" y="11" width="5" height="6" rx="1" /></> },
   restore: { w: 1.8, body: <path d="M14 4h6v6M20 4l-7 7M4 14v6h6M4 20l7-7" /> },
+  fullscreen: { w: 1.8, body: <path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3" /> },
   hangup: { w: 1.8, body: <path d="M3 14v-3c5-5 13-5 18 0v3l-5 1v-4a13 13 0 0 0-8 0v4z" /> },
   close: { w: 1.8, body: <path d="m6 6 12 12M18 6 6 18" /> },
 } as const;

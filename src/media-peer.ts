@@ -46,6 +46,7 @@ export class MediaPeer {
   private snapshot: PeerSnapshot;
   private stream: MediaStream;
   private sharing: { track: MediaStreamTrack; camera: number; screen: number } | null = null;
+  private cameraMaxBitrate: number | undefined;
   private shareVideo: HTMLVideoElement | null = null;
   private remoteMedia: MediaStatus = { audio: false, video: false };
   private value: MediaPeerState = { connection: 'new', stale: false, error: null, audioLevel: null, stats: {} };
@@ -65,7 +66,7 @@ export class MediaPeer {
   private recoveryTimer: ReturnType<typeof setTimeout> | undefined;
   private recoveryRequested = false;
   private statsBusy = false;
-  private last = { at: 0, sent: 0, received: 0, frames: 0, screenFrames: 0, frameAt: Date.now() };
+  private last = { at: 0, sent: 0, received: 0, camSent: 0, screenSent: 0, camRecv: 0, screenRecv: 0, frames: 0, screenFrames: 0, frameAt: Date.now() };
 
   constructor(options: PeerOptions) {
     this.options = options;
@@ -184,10 +185,12 @@ export class MediaPeer {
     }
   }
 
-  setScreen(sharing: MediaPeer['sharing']): Promise<void> {
-    if (this.sharing?.track === sharing?.track && this.sharing?.camera === sharing?.camera && this.sharing?.screen === sharing?.screen)
+  setScreen(sharing: MediaPeer['sharing'], cameraMaxBitrate?: number): Promise<void> {
+    if (this.sharing?.track === sharing?.track && this.sharing?.camera === sharing?.camera &&
+      this.sharing?.screen === sharing?.screen && this.cameraMaxBitrate === cameraMaxBitrate)
       return Promise.resolve();
     this.sharing = sharing;
+    this.cameraMaxBitrate = cameraMaxBitrate;
     this.value.screenError = undefined;
     const op = this.queue.then(() => this.applyScreen());
     this.queue = op.catch(() => {});
@@ -200,7 +203,7 @@ export class MediaPeer {
     const camera = this.connection.getTransceivers().find((t) => t.receiver.track.kind === 'video')?.sender;
     const sharing = this.sharing;
     if (!sharing && screen.track) await screen.replaceTrack(null);
-    if (camera) await this.limitVideo(camera, sharing?.camera || undefined, sharing ? 15 : undefined, sharing ? 2 : undefined);
+    if (camera) await this.limitVideo(camera, sharing ? (sharing.camera || undefined) : this.cameraMaxBitrate, sharing ? 15 : undefined, sharing ? 2 : undefined);
     if (sharing && sharing.track.readyState === 'live') {
       if (!this.closed && this.sharing === sharing && screen.track !== sharing.track) await screen.replaceTrack(sharing.track);
       if (!this.closed && this.sharing === sharing) await this.limitVideo(screen, sharing.screen, 30);
@@ -370,17 +373,25 @@ export class MediaPeer {
       const reports = await this.connection.getStats();
       if (this.closed) return false;
       const prevStale = this.value.stale, prevAudio = this.value.audioLevel, prevConn = this.value.connection;
-      let sent = 0, received = 0, frames = 0, screenFrames = 0, decoded = 0, audioPackets = 0, lost = 0;
+      let sent = 0, received = 0, camSent = 0, screenSent = 0, camRecv = 0, screenRecv = 0, frames = 0, screenFrames = 0, decoded = 0, audioPackets = 0, lost = 0;
       let localCandidates = 0, remoteCandidates = 0, checksSent = 0, repliesReceived = 0;
       let audioLevel: number | null = null, pair: RTCStats | undefined;
       const screenMid = this.screenTransceiver()?.mid;
       reports.forEach((r) => {
-        if (detailed && r.type === 'outbound-rtp') sent += r.bytesSent ?? 0;
-        if (r.type === 'inbound-rtp') {
-          if (detailed) { received += r.bytesReceived ?? 0; lost += r.packetsLost ?? 0; }
+        if (detailed && r.type === 'outbound-rtp') {
+          const bytes = r.bytesSent ?? 0;
+          sent += bytes;
           if (r.kind === 'video') {
-            if (screenMid && r.mid === screenMid) screenFrames += r.framesReceived ?? r.framesDecoded ?? 0;
-            else { frames += r.framesReceived ?? r.framesDecoded ?? 0; if (detailed) decoded += r.framesDecoded ?? 0; }
+            if (screenMid && r.mid === screenMid) screenSent += bytes;
+            else camSent += bytes;
+          }
+        }
+        if (r.type === 'inbound-rtp') {
+          const bytes = r.bytesReceived ?? 0;
+          if (detailed) { received += bytes; lost += r.packetsLost ?? 0; }
+          if (r.kind === 'video') {
+            if (screenMid && r.mid === screenMid) { screenFrames += r.framesReceived ?? r.framesDecoded ?? 0; if (detailed) screenRecv += bytes; }
+            else { frames += r.framesReceived ?? r.framesDecoded ?? 0; if (detailed) { decoded += r.framesDecoded ?? 0; camRecv += bytes; } }
           } else if (r.kind === 'audio') {
             if (detailed) audioPackets += r.packetsReceived ?? 0;
             if (typeof r.audioLevel === 'number' && Number.isFinite(r.audioLevel) && r.audioLevel >= 0 && r.audioLevel <= 1) audioLevel = r.audioLevel;
@@ -401,6 +412,7 @@ export class MediaPeer {
       if (this.value.stale) this.outage();
       else if (connected) { this.clearOutage(); this.confirmConnected(); }
       if (detailed) {
+        const kbps = (cur: number, prev: number) => (this.last.at && sec > 0 ? Math.max(0, Math.round(((cur - prev) * 8) / sec / 1000)) : 0);
         const sel = pair as Record<string, unknown> | undefined;
         const local = sel ? reports.get(String(sel.localCandidateId)) : null;
         const remote = sel ? reports.get(String(sel.remoteCandidateId)) : null;
@@ -412,10 +424,11 @@ export class MediaPeer {
           localCandidate: local?.candidateType ?? 'unknown', remoteCandidate: remote?.candidateType ?? 'unknown', transport: local?.protocol ?? 'unknown',
           rttMs: Math.round(Number(sel?.currentRoundTripTime ?? 0) * 1000), localCandidates, remoteCandidates, checksSent, repliesReceived,
           receivedVideoFrames: frames, decodedVideoFrames: decoded, receivedAudioPackets: audioPackets, packetsLost: lost,
-          sendKbps: this.last.at && sec > 0 ? Math.max(0, Math.round(((sent - this.last.sent) * 8) / sec / 1000)) : 0,
-          receiveKbps: this.last.at && sec > 0 ? Math.max(0, Math.round(((received - this.last.received) * 8) / sec / 1000)) : 0,
+          sendKbps: kbps(sent, this.last.sent), receiveKbps: kbps(received, this.last.received),
+          cameraSendKbps: kbps(camSent, this.last.camSent), screenSendKbps: kbps(screenSent, this.last.screenSent),
+          cameraReceiveKbps: kbps(camRecv, this.last.camRecv), screenReceiveKbps: kbps(screenRecv, this.last.screenRecv),
         };
-        this.last = { ...this.last, at: now, sent, received, frames, screenFrames };
+        this.last = { ...this.last, at: now, sent, received, camSent, screenSent, camRecv, screenRecv, frames, screenFrames };
         return true;
       }
       this.last = { ...this.last, frames, screenFrames };

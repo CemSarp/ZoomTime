@@ -4,9 +4,9 @@ import { ImperativeHost, SelectRow, SwitchRow } from './primitives.tsx';
 import {
   applyWindow, byId, calling, captureDiscovering, captureKind, captureSelectedIds,
   captureSources, captureState, captureStatsOpen, check, checkState, confirmAction,
-  discoverCaptureSources, effectivePreviewSize, effectiveSpeakerEcho, mediaActive,
+  discoverCaptureSources, effectivePreviewSize, effectiveSpeakerEcho, formatBitrate, mediaActive,
   mediaState, networkBackend, preferences, previewSizeDraft, reportError, ringtoneBusy,
-  run, runCapture, runQuiet, settingsBusy, settingsError, setupBusy, speakerEchoDraft,
+  run, runCapture, runQuiet, settingsBusy, settingsError, settingsOpen, setupBusy, speakerEchoDraft,
   speakerEchoStatusText, uiError, updatePreferences, updateState,
 } from './store.ts';
 
@@ -15,6 +15,9 @@ const NET_OPTS = [['embedded', 'Built-in Tailscale'], ['system', 'System Tailsca
 const CAM_OPTS = [['360p', '360p · Data saver'], ['720p', '720p · HD'], ['1080p', '1080p · Full HD']] as readonly [VideoQuality, string][];
 const SCR_OPTS = [['480p', '480p · Data saver'], ['720p', '720p · HD'], ['1080p', '1080p · Full HD'], ['1440p', '1440p · QHD']] as readonly [ScreenQuality, string][];
 const KIND_OPTS = [['display', 'Display'], ['window', 'Windows · up to four']] as readonly ['display' | 'window', string][];
+const CAM_BITRATE_OPTS = [['0', 'Adaptive'], ['300', '300 kbps'], ['600', '600 kbps'], ['1000', '1 Mbps'], ['1500', '1.5 Mbps'], ['2500', '2.5 Mbps']] as readonly [string, string][];
+const SCR_BITRATE_OPTS = [['0', 'Adaptive'], ['1000', '1 Mbps'], ['2000', '2 Mbps'], ['4000', '4 Mbps'], ['6000', '6 Mbps'], ['10000', '10 Mbps']] as readonly [string, string][];
+const BW_LIMIT_OPTS = [['0', 'Auto · 12 Mbps'], ['1500', '1.5 Mbps'], ['3000', '3 Mbps'], ['6000', '6 Mbps'], ['12000', '12 Mbps'], ['20000', '20 Mbps']] as readonly [string, string][];
 
 async function runRingtone(op: () => Promise<import('../bridge.ts').WindowState>): Promise<void> {
   batch(() => { settingsError.value = ''; ringtoneBusy.value = true; });
@@ -44,6 +47,7 @@ export function SettingsDialog() {
       id="settings" aria-labelledby="settings-title"
       onCancel={() => void check.stop()}
       onClose={() => {
+        settingsOpen.value = false;
         if (!byId<HTMLDialogElement>('settings').open) void check.stop();
         if (cap.active || cap.busy || disc) void runCapture(() => window.zoomtime.stopScreenCapture());
       }}
@@ -90,7 +94,14 @@ export function SettingsDialog() {
 
           <div class="settings-group">
             <SelectRow id="quality" title="Camera quality" desc="The video you send to each participant." value={prefs.quality} disabled={busy || chkBusy} options={CAM_OPTS} onChange={(quality) => void updatePreferences({ quality })} />
-            <p class="setting-help">720p balances detail and bandwidth. 1080p uses more power and data.</p>
+            <SelectRow id="camera-bitrate" title="Camera bitrate" desc="Adaptive lets WebRTC adjust automatically, or pick a per-peer cap." value={String(prefs.cameraBitrateKbps)} disabled={busy} options={CAM_BITRATE_OPTS} onChange={(v) => void updatePreferences({ cameraBitrateKbps: Number(v) })} />
+            <SelectRow id="screen-bitrate" title="Screen share bitrate" desc="Adaptive picks the best rate for your screen quality and group size." value={String(prefs.screenBitrateKbps)} disabled={busy} options={SCR_BITRATE_OPTS} onChange={(v) => void updatePreferences({ screenBitrateKbps: Number(v) })} />
+            <SelectRow id="bandwidth-limit" title="Internet upload limit" desc="Total outbound video budget shared across all participants in your call." value={String(prefs.bandwidthLimitKbps)} disabled={busy} options={BW_LIMIT_OPTS} onChange={(v) => void updatePreferences({ bandwidthLimitKbps: Number(v) })} />
+            <p id="live-bitrate-summary" class="setting-help" role="status">
+              {mediaActive.value
+                ? `Live: Camera ↑ ${formatBitrate(Number(m.stats.cameraSendKbps ?? 0))} · ↓ ${formatBitrate(Number(m.stats.cameraReceiveKbps ?? 0))} · Screen ↑ ${formatBitrate(Number(m.stats.screenSendKbps ?? 0))} · ↓ ${formatBitrate(Number(m.stats.screenReceiveKbps ?? 0))}`
+                : '720p with Adaptive bitrate balances sharpness and bandwidth. Lower the upload limit on slower connections.'}
+            </p>
             <SwitchRow id="mirror" title="Mirror my preview" desc="Flip your own view horizontally. Others stay unchanged." checked={prefs.mirror} disabled={busy} onChange={(mirror) => void updatePreferences({ mirror })} />
             <SwitchRow id="mini-self-setting" title="Show me in mini mode" desc="Keep a small self-preview alongside your group." checked={prefs.miniSelf} disabled={busy} onChange={(miniSelf) => void updatePreferences({ miniSelf })} />
             <label class="setting-row" for="preview-size">
@@ -176,7 +187,7 @@ export function SettingsDialog() {
       </div>
 
       <p id="settings-error" class="notice" role="alert" hidden={!settingsError.value}>{settingsError.value}</p>
-      <p class="setting-help settings-footnote">Shortcuts: <kbd>M</kbd> mute · <kbd>V</kbd> camera · <kbd>⌘⇧S</kbd> share screen · <kbd>⌘⇧M</kbd> Mini · <kbd>Esc</kbd> restore.</p>
+      <p class="setting-help settings-footnote">Shortcuts: <kbd>M</kbd> mute · <kbd>V</kbd> camera · <kbd>F</kbd> full screen · <kbd>⌘⇧S</kbd> share screen · <kbd>⌘⇧M</kbd> Mini · <kbd>Esc</kbd> restore.</p>
     </dialog>
   );
 }

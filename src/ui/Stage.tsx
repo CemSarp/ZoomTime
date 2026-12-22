@@ -1,24 +1,46 @@
 import { Icon, ImperativeHost, MediaButton } from './primitives.tsx';
 import {
-  applyWindow, byId, CALL_PROTOCOL_VERSION, calling, callPhase, displayError,
-  effectiveOutputVolume, media, mediaActive, mediaState, memberNames, miniStatusText,
-  openShareOrStop, outputVolumeDraft, preferences, retryAudioOnly, run, runQuiet,
-  settingsBusy, startOrAcceptCall, toastText, updatePreferences, validTargets, videos,
+  applyWindow, byId, CALL_PROTOCOL_VERSION, calling, callMenuOpen, callPhase, displayError,
+  effectiveOutputVolume, formatBitrate, hideSharerCamera, media, mediaActive, mediaState,
+  memberNames, miniStatusText, openShareOrStop, outputVolumeDraft, preferences, remoteSharing,
+  retryAudioOnly, run, runQuiet, settingsBusy, startOrAcceptCall, toastText,
+  toggleCallFullScreen, updatePreferences, validTargets, videos, windowState,
 } from './store.ts';
 
+const BANDWIDTH_OPTS = [
+  ['0', 'Auto · 12 Mbps'],
+  ['1500', '1.5 Mbps'],
+  ['3000', '3 Mbps'],
+  ['6000', '6 Mbps'],
+  ['12000', '12 Mbps'],
+  ['20000', '20 Mbps'],
+] as const;
+
 function CallMenu() {
-  const c = calling.value, m = mediaState.value, vol = effectiveOutputVolume.value;
+  const c = calling.value, m = mediaState.value, vol = effectiveOutputVolume.value, prefs = preferences.value;
   const { active, outgoing, reconnecting } = callPhase.value;
+  const inConnectedCall = active && !outgoing;
+  const fullScreen = Boolean(windowState.value?.fullScreen);
   const shareDisabled = !m.sharing && !m.choosingScreen && (reconnecting || !Object.values(m.peers).some((p) => p.connection === 'connected'));
+  const showSharerCamToggle = remoteSharing.value;
+  const camSend = Number(m.stats.cameraSendKbps ?? 0), camRecv = Number(m.stats.cameraReceiveKbps ?? 0);
+  const scrSend = Number(m.stats.screenSendKbps ?? 0), scrRecv = Number(m.stats.screenReceiveKbps ?? 0);
+  const hasScreenFlow = Boolean(m.sharing || showSharerCamToggle || scrSend > 0 || scrRecv > 0);
 
   return (
-    <details id="call-menu" class="call-menu">
+    <details id="call-menu" class="call-menu" onToggle={(e) => { callMenuOpen.value = e.currentTarget.open; }}>
       <summary aria-label="Call volume, participant and view actions" title="Call volume, people and video view">
         <Icon name="dots" />
       </summary>
       <div>
-        <button id="share-screen" type="button" hidden={!(active && !outgoing)} disabled={shareDisabled} onClick={openShareOrStop}>
+        <button id="share-screen" type="button" hidden={!inConnectedCall} disabled={shareDisabled} onClick={openShareOrStop}>
           {m.sharing ? 'Stop sharing' : m.choosingScreen ? 'Cancel screen share' : 'Share screen'}
+        </button>
+        <button id="toggle-share-camera" type="button" hidden={!showSharerCamToggle} aria-pressed={hideSharerCamera.value ? 'true' : 'false'} onClick={() => { hideSharerCamera.value = !hideSharerCamera.value; }}>
+          {hideSharerCamera.value ? 'Show sharer camera' : 'Hide sharer camera'}
+        </button>
+        <button id="menu-fullscreen" type="button" hidden={!c.role} onClick={() => { byId<HTMLDetailsElement>('call-menu').open = false; toggleCallFullScreen(); }}>
+          {fullScreen ? 'Exit full screen' : 'Full screen'}
         </button>
         <label for="focus-person">Video view</label>
         <ImperativeHost>
@@ -33,6 +55,20 @@ function CallMenu() {
         />
         <p id="volume-help" class="volume-help">Only what you hear. macOS output volume still applies.</p>
         <ImperativeHost><div id="participant-volumes" role="group" aria-label="Participant volumes" /></ImperativeHost>
+        <div id="menu-bitrates" class="menu-bitrates" hidden={!inConnectedCall}>
+          <div class="bitrate-readout" role="status">
+            <span>Cam ↑ {formatBitrate(camSend)} · ↓ {formatBitrate(camRecv)}</span>
+            {hasScreenFlow && <span>Screen ↑ {formatBitrate(scrSend)} · ↓ {formatBitrate(scrRecv)}</span>}
+          </div>
+          <label for="menu-bandwidth-limit">Upload limit</label>
+          <select
+            id="menu-bandwidth-limit" aria-label="Internet upload bandwidth limit"
+            value={String(prefs.bandwidthLimitKbps)} disabled={settingsBusy.value}
+            onChange={(e) => { void updatePreferences({ bandwidthLimitKbps: Number(e.currentTarget.value) }); }}
+          >
+            {BANDWIDTH_OPTS.map(([v, label]) => <option key={v} value={v}>{label}</option>)}
+          </select>
+        </div>
         <button id="mini-people" type="button" hidden={!c.role} onClick={() => runQuiet(async () => {
           applyWindow(await window.zoomtime.restore());
           byId<HTMLDetailsElement>('call-menu').open = false;
@@ -46,8 +82,10 @@ function CallMenu() {
 function StageOverlay() {
   const c = calling.value, m = mediaState.value, localActive = mediaActive.value, prefs = preferences.value;
   const { call, incoming, outgoing, remoteJoined } = callPhase.value;
+  const fullScreen = Boolean(windowState.value?.fullScreen);
   const participating = Boolean(call || m.capturing || localActive);
   const closeLabel = incoming ? 'Decline call' : participating ? 'Leave call' : 'Close ZoomTime';
+  const restoreLabel = fullScreen ? 'Exit full screen (Escape)' : 'Restore normal window (Escape)';
   const miniSelfLabel = prefs.miniSelf ? 'Hide your camera preview' : 'Show your camera preview';
   const title = m.capturing ? 'Waiting for permission…'
     : incoming && call ? `${memberNames([call.callerId])} is calling.`
@@ -66,13 +104,14 @@ function StageOverlay() {
       </div>
       <span id="mini-status" role="status" title={miniStatusText.value}>{miniStatusText}</span>
       <span id="screen-sharing-indicator" class="share-indicator" role="status" hidden={!m.sharing}>Sharing screen</span>
+      <div class="mini-hover-apron" aria-hidden="true" />
       <div class="mini-controls" role="group" aria-label="Call and window controls">
         <MediaButton id="mini-mute" kind="microphone" off={m.muted} disabled={!localActive || m.capturing} onClick={() => media.toggleMute()} />
         <MediaButton id="mini-camera" kind="camera" off={!m.cameraOn} disabled={!localActive || m.capturing} onClick={() => run(() => media.toggleCamera())} />
         <button id="mini-self" type="button" title={miniSelfLabel} aria-label={miniSelfLabel} aria-pressed={prefs.miniSelf ? 'true' : 'false'} disabled={settingsBusy.value} onClick={() => void updatePreferences({ miniSelf: !prefs.miniSelf })}>
           <Icon name="pip" />
         </button>
-        <button id="restore" type="button" title="Restore normal window (Escape)" aria-label="Restore normal window" onClick={() => runQuiet(() => window.zoomtime.restore().then(applyWindow))}>
+        <button id="restore" type="button" title={restoreLabel} aria-label={fullScreen ? 'Exit full screen' : 'Restore normal window'} onClick={() => runQuiet(() => window.zoomtime.restore().then(applyWindow))}>
           <Icon name="restore" />
         </button>
         <button id="close" class="danger" type="button" title={closeLabel} aria-label={closeLabel} data-participating={String(participating)} onClick={() => { if (participating) media.hangup(); else runQuiet(() => window.zoomtime.close()); }}>
@@ -86,6 +125,7 @@ function StageOverlay() {
 function CallControlsBar() {
   const c = calling.value, m = mediaState.value, localActive = mediaActive.value;
   const { call, own, incoming, active, outgoing } = callPhase.value;
+  const fullScreen = Boolean(windowState.value?.fullScreen);
   const targets = validTargets.value, names = memberNames(targets);
   const ready = Boolean(c.role && c.network.state === 'online' && !c.busy && !call && targets.length > 0);
   const message = displayError.value;
@@ -107,6 +147,9 @@ function CallControlsBar() {
           {names ? `Invite ${names}` : 'Select people to invite'}
         </button>
         <span class="spacer" />
+        <button id="toggle-fullscreen" class="pill-btn subtle-btn" type="button" hidden={!c.role} title="View call in full screen (F)" onClick={toggleCallFullScreen}>
+          {fullScreen ? 'Exit full screen' : 'Full screen'}
+        </button>
         <button id="mini" class="pill-btn subtle-btn" type="button" title="Float above other windows (⌘⇧M)" onClick={() => runQuiet(() => window.zoomtime.setMode('mini').then(applyWindow))}>Mini window ↘</button>
       </div>
       <p id="error" class="notice" role="alert" hidden={!message}>{message}</p>
@@ -123,7 +166,14 @@ function CallControlsBar() {
 export function Stage() {
   return (
     <div class="stage-column">
-      <section class="stage" aria-label="Group video">
+      <section
+        class="stage" aria-label="Group video"
+        onDblClick={(e) => {
+          const target = e.target as HTMLElement | null;
+          if (!calling.value.call || target?.closest('button, select, input, details, .self-preview, .participant-camera')) return;
+          toggleCallFullScreen();
+        }}
+      >
         <ImperativeHost><div id="remote-grid" class="remote-grid" data-count="0" data-pinned="false" /></ImperativeHost>
         <CallMenu />
         <StageOverlay />

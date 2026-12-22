@@ -1,5 +1,12 @@
 # ZoomTime project contract
 
+## Screen-share PiP, Cinema Fullscreen, bitrates/bandwidth & notch widget — 2026-12-22 (`v0.12.0`)
+
+- **Sharer camera PiP (`src/call-view.ts`, `src/index.css`):** Default position top-left (clearing Mini controls and Dock); pointer-capture drag with GPU `translate3d` and normalized `(rx, ry)` `ResizeObserver` re-clamping; non-pausing hide toggle in `•••` preserving remote audio playback.
+- **Cinema Call Fullscreen & Mini hover ergonomics (`src/ui/Stage.tsx`, `src/main.ts`, `src/index.css`):** Fullscreen toggle works from Normal or Mini (`F`, double-click, button, or `•••`); Mini mode adds a `z-index: 1` `-webkit-app-region: no-drag` `.mini-hover-apron` below PiPs (`z-index: 3–4`) and controls (`z-index: 5–6`) so macOS cursor hover reveals controls effortlessly while preserving upper-stage dragging.
+- **Bitrates & upload cap (`src/preferences.ts`, `src/screen-share-quality.ts`, `src/media-peer.ts`, `src/media-call.ts`):** `bandwidthLimitKbps`, `cameraBitrateKbps`, and `screenBitrateKbps` (`0` = Adaptive/Auto) enforce live per-peer `RTCRtpSender` caps across both normal and screen-sharing calls, with per-stream live kbps telemetry shown in `•••` and Settings.
+- **Incoming-call notch widget (`src/main.ts`, `src/incoming-widget.{ts,css}`):** Uses `enableLargerThanScreen: true`, `setAlwaysOnTop(true, 'screen-saver')`, `hasShadow: false`, and `roundedCorners: false` to sit flush at `y = 0` aligned with the MacBook camera notch without macOS's ghost transparent-window outline.
+
 ## Streamline refactor & Preact UI architecture — 2026-12-22 (`v0.11.0`)
 
 Architectural streamlining reducing `src/` by **42.8%** (`15,464 → 8,850` lines) with zero feature loss, zero protocol changes (`CALL_PROTOCOL_VERSION = 3`), and identical security invariants:

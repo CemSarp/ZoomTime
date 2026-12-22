@@ -43,7 +43,7 @@ const bridge: ZoomTimeBridge = {
   onState: fn => { windowEvent = fn; return () => {}; }, onCallEvent: fn => { callEvent = fn; return () => {}; }, onUpdateState: fn => { updateEvent = fn; return () => {}; }, onScreenCaptureState: fn => { captureEvent = fn; return () => {}; }, onSettings: () => () => {}, onIncomingAction: () => () => {},
   setMode: async mode => { state = { ...state, mode }; record(mode); await window.uiHarness.resize(mode === 'mini' ? 320 : 900, mode === 'mini' ? 180 : 700); windowEvent(state); return state; },
   restore: async () => { record('restore'); return bridge.setMode('normal'); }, minimize: async () => { record('minimize'); }, close: async () => { record('close'); },
-  setFullScreen: async value => { record('fullscreen'); state.fullScreen = value; windowEvent(state); return state; },
+  setFullScreen: async value => { record('fullscreen'); state = { ...state, fullScreen: value }; windowEvent(state); return state; },
   setPreferences: async preferences => { record('preferences'); state = { ...state, preferences }; windowEvent(state); return state; },
   setupHost: async () => { record('host'); pair(); }, createHost: async () => { record('manual-host'); pair(); }, importInvitation: async () => { record('import'); pair(); },
   updateEndpoint: async value => { record('update-endpoint'); const next = value.startsWith('wss://') ? value : `wss://${value.trim().replace(/\.$/, '').toLowerCase()}:8443/zoomtime`; calling.endpoint = next; emit(); return next; },
@@ -92,7 +92,7 @@ const settleTheme = async (theme: 'light' | 'dark') => {
 async function run(): Promise<void> {
   await import('../src/renderer.ts'); await wait(() => document.body.dataset.mode === 'normal', 'Renderer initialized');
   assert($('mini-people').hidden, 'Unpaired People action hidden'); assert($('mini-mute').disabled && $('mini-camera').disabled, 'No capture controls before a call');
-  assert(document.querySelectorAll('button').length === 66, `Audit every static button (got ${document.querySelectorAll('button').length})`);
+  assert(document.querySelectorAll('button').length === 69, `Audit every static button (got ${document.querySelectorAll('button').length})`);
   assert(
     [...document.querySelectorAll('button')].every((b) => !/(\.\.\.|…)$/.test(b.textContent?.trim() ?? '')),
     'Action button labels must not end with trailing ellipses',
@@ -101,7 +101,7 @@ async function run(): Promise<void> {
   await settleTheme('light'); await window.uiHarness.snapshot('onboarding-light');
   await settleTheme('dark'); await window.uiHarness.snapshot('onboarding-dark');
   await settleTheme('light');
-  pass('66 static button handlers inventoried with clean labels; unpaired disabled actions');
+  pass('69 static button handlers inventoried with clean labels; unpaired disabled actions');
   click('host'); await wait(() => !document.querySelector('#contacts button:disabled'), 'Host setup completes');
   assert($('retry').hidden, 'Online retry is redundant'); assert($('add-member').disabled, 'Capacity disables add');
   await settleTheme('light'); await window.uiHarness.snapshot('paired-light');
@@ -171,6 +171,16 @@ async function run(): Promise<void> {
   assert(operations.includes('choose-screen') && video.srcObject === stream, 'Screen choice keeps the camera stream');
   click('share-screen');
   assert($('screen-sharing-indicator').hidden && screenStream.getVideoTracks()[0].readyState === 'ended', 'Stop sharing releases the screen');
+  calling.call!.members.find(m => m.id !== self)!.media.screen = true; emit();
+  assert(!$('toggle-share-camera').hidden, 'Remote screen share exposes Hide sharer camera toggle');
+  click('toggle-share-camera'); assert($('remote-grid').dataset.hideShareCamera === 'true' && $('toggle-share-camera').textContent === 'Show sharer camera', 'Hide sharer camera toggles grid state');
+  click('toggle-share-camera'); assert($('remote-grid').dataset.hideShareCamera === 'false', 'Show sharer camera restores PiP');
+  calling.call!.members.find(m => m.id !== self)!.media.screen = false; emit();
+  click('toggle-fullscreen'); await wait(() => Boolean(state.fullScreen) && document.body.dataset.fullscreen === 'true' && document.body.dataset.inCall === 'true', 'Call full-screen button enters cinema fullscreen');
+  click('menu-fullscreen'); await wait(() => !state.fullScreen && document.body.dataset.fullscreen === 'false', 'Call menu exits fullscreen');
+  change('menu-bandwidth-limit', '6000'); await wait(() => !$('menu-bandwidth-limit').disabled, 'In-call upload limit persists');
+  assert(state.preferences.bandwidthLimitKbps === 6000, 'Upload bandwidth limit saved from call menu');
+  change('menu-bandwidth-limit', '0'); await wait(() => !$('menu-bandwidth-limit').disabled, 'Reset upload limit to auto');
   navigator.mediaDevices.getDisplayMedia = displayMedia;
   Reflect.deleteProperty(peerConnection, 'connectionState');
   peerConnection.dispatchEvent(new Event('connectionstatechange'));
@@ -221,6 +231,7 @@ async function run(): Promise<void> {
     const summary = document.querySelector<HTMLElement>('#call-menu summary')!;
     assert(getComputedStyle(summary).listStyleType === 'none' && summary.querySelectorAll('circle').length === 3, 'Only three dots, no disclosure arrow');
     for (const id of ['mini-mute', 'mini-camera', 'mini-self', 'restore', 'close']) { const r = $(id).getBoundingClientRect(); assert(r.width >= 28 && r.height >= 32 && r.left >= 0 && r.right <= innerWidth && r.bottom <= innerHeight, `${id} fits minimum Mini`); }
+    assert(document.querySelector<HTMLElement>('.mini-hover-apron')!.getBoundingClientRect().height >= 44, 'Mini hover apron provides a generous cursor activation zone');
     assert(document.querySelector('.video-tile video') === remote, 'Mode/theme retains video identity');
     await window.uiHarness.snapshot(`group-5-mini-${width}-${theme}`);
     $<HTMLDetailsElement>('call-menu').open = true; $('output-volume').focus(); document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
@@ -252,7 +263,7 @@ async function run(): Promise<void> {
   assert($('settings-error').textContent?.includes('Finish your call'), 'Restart rejection is visible');
   update = { ...update, canReveal: true }; updateEvent(update); click('update-reveal'); await wait(() => $('settings-error').textContent === 'Synthetic recovery error', 'Reveal errors visible in modal');
   for (const id of ['normal-always-on-top', 'mini-always-on-top', 'mirror', 'mini-self-setting', 'speaker-echo-reduction']) { $(id).click(); await wait(() => !$(id).disabled, `${id} persists`); }
-  change('quality', '360p'); await wait(() => !$('quality').disabled, 'Quality persists'); change('screen-quality', '1440p'); await wait(() => !$('screen-quality').disabled, 'Screen quality persists'); change('preview-size', '35'); await wait(() => !$('preview-size').disabled, 'Preview persists');
+  change('quality', '360p'); await wait(() => !$('quality').disabled, 'Quality persists'); change('screen-quality', '1440p'); await wait(() => !$('screen-quality').disabled, 'Screen quality persists'); change('camera-bitrate', '1000'); await wait(() => !$('camera-bitrate').disabled, 'Camera bitrate persists'); change('screen-bitrate', '4000'); await wait(() => !$('screen-bitrate').disabled, 'Screen bitrate persists'); change('bandwidth-limit', '6000'); await wait(() => !$('bandwidth-limit').disabled, 'Bandwidth limit persists'); change('preview-size', '35'); await wait(() => !$('preview-size').disabled, 'Preview persists');
   click('check-start'); await wait(() => !!$<HTMLVideoElement>('check-video').srcObject && !$('check-listen').disabled, 'Device check starts explicitly');
   click('check-listen'); await wait(() => $<HTMLInputElement>('check-listen').checked, 'Monitoring toggles on');
   const checkStream = $<HTMLVideoElement>('check-video').srcObject as MediaStream, checkCamera = checkStream.getVideoTracks()[0], checkMicrophone = checkStream.getAudioTracks()[0];

@@ -8,6 +8,9 @@ export interface Preferences {
   miniSelf: boolean;
   quality: VideoQuality;
   screenQuality: ScreenQuality;
+  bandwidthLimitKbps: number;
+  cameraBitrateKbps: number;
+  screenBitrateKbps: number;
   previewSize: number;
   normalAlwaysOnTop: boolean;
   miniAlwaysOnTop: boolean;
@@ -17,6 +20,11 @@ export interface Preferences {
   ringtoneName: string | null;
   networkMode: NetworkMode;
   lastReadUpdate?: string;
+}
+function decodeBitrate(value: unknown, min: number, max: number): number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0
+    ? Math.round(Math.min(max, Math.max(min, value)))
+    : 0;
 }
 function decodeRingtoneName(value: unknown): string | null {
   if (typeof value !== 'string') return null;
@@ -57,6 +65,9 @@ export function decodePreferences(value: unknown): Preferences {
       p.screenQuality === '1440p'
         ? p.screenQuality
         : '720p',
+    bandwidthLimitKbps: decodeBitrate(p.bandwidthLimitKbps, 500, 50_000),
+    cameraBitrateKbps: decodeBitrate(p.cameraBitrateKbps, 150, 10_000),
+    screenBitrateKbps: decodeBitrate(p.screenBitrateKbps, 300, 25_000),
     previewSize:
       typeof p.previewSize === 'number' && Number.isFinite(p.previewSize)
         ? Math.round(Math.min(45, Math.max(18, p.previewSize)))
