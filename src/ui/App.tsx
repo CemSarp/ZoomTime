@@ -9,12 +9,7 @@ import { windowState } from './store.ts';
 
 function PreferencesNotice() {
   return (
-    <p
-      id="preferences"
-      class="notice"
-      role="status"
-      hidden={!windowState.value?.preferencesError}
-    >
+    <p id="preferences" class="notice" role="status" hidden={!windowState.value?.preferencesError}>
       Preferences could not be saved. Check available disk space, then retry.
     </p>
   );
@@ -25,10 +20,7 @@ export function App() {
     <>
       <Titlebar />
       <main>
-        <div class="workspace">
-          <Stage />
-          <PeopleCard />
-        </div>
+        <div class="workspace"><Stage /><PeopleCard /></div>
         <CallHistory />
         <Onboarding />
         <PreferencesNotice />
