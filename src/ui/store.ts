@@ -5,6 +5,8 @@ import type { CallHistoryEntry } from '../call-history.ts';
 import { DeviceCheck, type DeviceCheckState } from '../device-check.ts';
 import { MediaCall, type MediaState } from '../media-call.ts';
 import { screenShareConstraints } from '../screen-share-quality.ts';
+import { ScreenShare } from '../screen-share.ts';
+import { desktopSourceToSelection } from '../screen-source.ts';
 import { GroupVideoView } from '../call-view.ts';
 import { emptyCallingState, type CallingState, type NetworkBackendState, type StartCall } from '../calling-state.ts';
 import type { UpdateState } from '../updater/feed.ts';
@@ -70,6 +72,12 @@ export const shareSources = signal<CallScreenSource[]>([]);
 export const shareSelectedId = signal('');
 export const shareStatus = signal('');
 export const shareStarting = signal(false);
+// How the screen is captured when sharing. 'stealth' (default) uses the native helper's M2
+// one-shot CGDisplayCreateImage polling, which does not set the system screen-watcher flag, so
+// captured apps/websites cannot tell a capture is happening. 'native' uses the helper's SCStream
+// with the recording-dot exclusion. 'standard' is Chromium's getDisplayMedia.
+export type ShareCaptureMode = 'standard' | 'native' | 'stealth';
+export const shareCaptureMode = signal<ShareCaptureMode>('stealth');
 
 let selectionTouched = false;
 let renamingId: string | null = null;
@@ -410,14 +418,47 @@ export function openShareOrStop(): void {
   })().catch(reportError);
 }
 
+// Capture the selected source through the native helper: start it with the pipe transport,
+// decode its H.264 frames into a canvas-backed track, and hand that track to the call engine.
+// Teardown is tied to the track's 'ended' event (fired by stopScreenShare and by media.stop on
+// call end) and is also performed if startup fails or times out, so the helper never outlives
+// the share. `stealth` selects the M2 one-shot path (no screen-watcher flag).
+async function nativeCapture(id: string, quality: ScreenQuality, stealth: boolean): Promise<MediaStream> {
+  const selection = desktopSourceToSelection(id);
+  if (!selection) throw new Error('The selected screen or window is unavailable.');
+  let resolveTrack!: (track: MediaStreamTrack) => void;
+  let rejectTrack!: (error: Error) => void;
+  const trackReady = new Promise<MediaStreamTrack>((resolve, reject) => { resolveTrack = resolve; rejectTrack = reject; });
+  const screenShare = new ScreenShare({
+    onTrack: (track) => resolveTrack(track),
+    onError: (error) => rejectTrack(error),
+  });
+  const unsubscribe = window.zoomtime.onScreenFrame((frame, keyframe) => screenShare.push(frame, keyframe));
+  const cleanup = () => { unsubscribe(); screenShare.stop(); void window.zoomtime.stopCallScreenCapture(); };
+  try {
+    await window.zoomtime.startCallScreenCapture({ ...selection, quality, stealth });
+    const track = await Promise.race([
+      trackReady,
+      new Promise<never>((_, reject) => setTimeout(() => reject(new Error('Screen share did not start. Check Screen Recording in System Settings, then retry.')), 20_000)),
+    ]);
+    track.addEventListener('ended', cleanup, { once: true });
+    return new MediaStream([track]);
+  } catch (error) {
+    cleanup();
+    throw error;
+  }
+}
+
 export function confirmShareSource(): void {
   const id = shareSelectedId.value, quality = preferences.value.screenQuality, picker = byId<HTMLDialogElement>('share-picker');
+  const mode = shareCaptureMode.value;
   if (!id || mediaState.value.choosingScreen) return;
   batch(() => { shareStarting.value = true; shareStatus.value = 'Starting screen sharing…'; });
   void media.startScreenShare(quality, async (callId) => {
     await window.zoomtime.chooseCallScreenSource(callId, id);
     if (!picker.open || calling.value.call?.id !== callId) throw new Error('Screen sharing cancelled.');
-    return navigator.mediaDevices.getDisplayMedia(screenShareConstraints(quality));
+    if (mode === 'standard') return navigator.mediaDevices.getDisplayMedia(screenShareConstraints(quality));
+    return nativeCapture(id, quality, mode === 'stealth');
   }).then(() => { if (picker.open && mediaState.value.sharing) picker.close(); })
     .catch(() => {
       if (picker.open) batch(() => {

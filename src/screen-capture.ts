@@ -15,6 +15,10 @@ export interface CaptureSelection {
   kind: 'display' | 'window';
   ids: number[];
   quality?: ScreenQuality;
+  // M2 one-shot capture: poll CGDisplayCreateImage/CGWindowListCreateImage instead of holding
+  // an SCStream, so the system screen-watcher flag stays clear and captured apps/websites
+  // cannot observe the capture. Costs frame rate; the recording dot may appear.
+  stealth?: boolean;
 }
 export interface CaptureSources {
   displays: { id: number; width: number; height: number }[];
@@ -36,6 +40,12 @@ export interface CallCaptureState {
 // 16 MiB; the buffer cap guards against a corrupt stream growing without bound.
 const MAX_PIPE_FRAME = 16 * 1024 * 1024;
 const MAX_PIPE_BUFFER = 64 * 1024 * 1024;
+const ALLOWED_SELECTION_KEYS = new Set([
+  'ids,kind',
+  'ids,kind,quality',
+  'ids,kind,stealth',
+  'ids,kind,quality,stealth',
+]);
 export function captureSelection(value: unknown): CaptureSelection {
   const selection = value as CaptureSelection;
   const keys =
@@ -48,11 +58,14 @@ export function captureSelection(value: unknown): CaptureSelection {
     selection.quality === '720p' ||
     selection.quality === '1080p' ||
     selection.quality === '1440p';
+  const validStealth =
+    selection?.stealth === undefined || typeof selection.stealth === 'boolean';
   if (
     !selection ||
     typeof selection !== 'object' ||
-    (keys !== 'ids,kind' && keys !== 'ids,kind,quality') ||
+    !ALLOWED_SELECTION_KEYS.has(keys) ||
     !validQuality ||
+    !validStealth ||
     !Array.isArray(selection.ids) ||
     new Set(selection.ids).size !== selection.ids.length ||
     !selection.ids.every(
@@ -67,13 +80,12 @@ export function captureSelection(value: unknown): CaptureSelection {
   ) {
     throw new Error('Choose one display or one to four different windows.');
   }
-  return selection.quality
-    ? {
-        kind: selection.kind,
-        ids: [...selection.ids],
-        quality: selection.quality,
-      }
-    : { kind: selection.kind, ids: [...selection.ids] };
+  return {
+    kind: selection.kind,
+    ids: [...selection.ids],
+    ...(selection.quality !== undefined ? { quality: selection.quality } : {}),
+    ...(selection.stealth !== undefined ? { stealth: selection.stealth } : {}),
+  };
 }
 const execute = promisify(execFile);
 const PERMISSION_RECOVERY =

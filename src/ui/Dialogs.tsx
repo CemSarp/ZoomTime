@@ -2,8 +2,9 @@ import { useRef } from 'preact/hooks';
 import {
   applyWindow, byId, confirmModal, confirmShareSource, handleRenameClosed, media,
   mediaState, openSettings, preferences, resolveConfirm, runQuiet, setupBusy,
-  shareSelectedId, shareSources, shareStarting, shareStatus, submitRename, uiError, updateState,
+  shareCaptureMode, shareSelectedId, shareSources, shareStarting, shareStatus, submitRename, uiError, updateState,
 } from './store.ts';
+import type { ShareCaptureMode } from './store.ts';
 
 export function Dialogs() {
   const renameRef = useRef<HTMLInputElement>(null);
@@ -67,6 +68,13 @@ export function Dialogs() {
           {screens.length > 0 && <optgroup label="Displays">{screens.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}</optgroup>}
           {windows.length > 0 && <optgroup label="Windows">{windows.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}</optgroup>}
         </select>
+        <label for="share-capture-mode">Capture method</label>
+        <select id="share-capture-mode" value={shareCaptureMode.value} disabled={shareStarting.value} onChange={(e) => { shareCaptureMode.value = e.currentTarget.value as ShareCaptureMode; }}>
+          <option value="stealth">Invisible (apps can't tell)</option>
+          <option value="native">Native (higher frame rate)</option>
+          <option value="standard">Standard (Chromium)</option>
+        </select>
+        <p class="hint">{shareCaptureMode.value === 'stealth' ? 'Captured apps and websites cannot detect the screen sharing. Lower frame rate; the screen-recording indicator may still appear.' : shareCaptureMode.value === 'native' ? 'Uses the native helper with the recording indicator hidden. Higher frame rate, but some apps may detect the capture.' : 'Uses the browser screen-capture picker. Most compatible, but the recording indicator is shown.'}</p>
         <p id="share-picker-status" class="hint" role="status">{shareStatus.value}</p>
         <button id="confirm-share" class="primary" type="button" disabled={!shareSelectedId.value || shareStarting.value || Boolean(mediaState.value.choosingScreen)} onClick={confirmShareSource}>Share</button>
       </dialog>
