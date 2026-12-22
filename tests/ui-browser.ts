@@ -57,6 +57,7 @@ const bridge: ZoomTimeBridge = {
   sendSignal: async message => { record(message.type); if (message.type === 'request' || message.type === 'accept') join(2, message.operationId);
     if (message.type === 'hangup' || message.type === 'cancel' || message.type === 'reject') { calling.call = null; emit(); } },
   openScreenCaptureSettings: async () => { record('screen-settings'); }, resetScreenCapturePermission: async () => { record('screen-reset'); }, testIncomingRing: async () => { record('incoming-test'); },
+  launchStreamingBrowser: async () => { record('streaming-browser'); return { launched: true, browser: 'Google Chrome', message: 'Fixture streaming browser.' }; },
   chooseRingtone: async () => { record('ringtone-choose'); state.preferences = { ...state.preferences, ringtoneName: 'custom.mp3' }; windowEvent(state); return { ...state }; },
   resetRingtone: async () => { record('ringtone-reset'); state.preferences = { ...state.preferences, ringtoneName: null }; windowEvent(state); return { ...state }; },
   getCallHistory: async () => [

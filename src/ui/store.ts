@@ -12,6 +12,7 @@ import { emptyCallingState, type CallingState, type NetworkBackendState, type St
 import type { UpdateState } from '../updater/feed.ts';
 import type { CallScreenSource, WindowState } from '../bridge.ts';
 import type { CaptureSources, ScreenCaptureState } from '../screen-capture.ts';
+import { protectedContentDetected } from '../protected-content.ts';
 
 export const rendererSession = crypto.randomUUID();
 const startedAt = Date.now();
@@ -236,6 +237,24 @@ export const statisticsText = computed(() => {
     ...(started ? { connectedSeconds: Math.max(0, Math.floor((nowTick.value - started) / 1000)) } : {}),
   }, null, 2);
 });
+
+// macOS 15+ blanks DRM-tagged video frames for every screen-capture API. The native helper
+// reports the protected-content marker; when present the UI explains the black video region
+// and offers a software-composited streaming browser whose video frames stay capturable.
+export const drmProtected = computed(() => protectedContentDetected(captureState.value.statistics));
+
+export const streamingBrowserBusy = signal(false);
+export async function openStreamingBrowser(): Promise<void> {
+  if (streamingBrowserBusy.value) return;
+  streamingBrowserBusy.value = true;
+  try {
+    shareStatus.value = (await window.zoomtime.launchStreamingBrowser()).message;
+  } catch (cause) {
+    shareStatus.value = cleanError(cause, 'Could not open the streaming browser.');
+  } finally {
+    streamingBrowserBusy.value = false;
+  }
+}
 
 export const speakerEchoStatusText = computed(() => {
   const chk = checkState.value, status = chk.active ? chk.speakerEcho : mediaState.value.speakerEcho;

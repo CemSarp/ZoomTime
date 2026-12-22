@@ -24,6 +24,7 @@ import {
   isDisplayMediaRequest, isTrustedIpc, isWindowMode, PROBE_PERMISSIONS_POLICY, WIDGET_CONTENT_SECURITY_POLICY,
 } from './security.ts';
 import { readSettings, writeSettings } from './settings.ts';
+import { launchStreamingBrowser } from './streaming-browser.ts';
 import { connectTailscale, repairTailscaleHost, setupTailscaleHost } from './tailscale.ts';
 import { NativeUpdates, nativeUpdateOutcome, prepareNativeSession } from './updater/controller.ts';
 import { releaseNotes } from './updater/feed.ts';
@@ -516,6 +517,10 @@ async function createWindow(): Promise<void> {
     return embeddedTailscale.state;
   }, 'Wait for network setup to finish.'));
   handle('network:ice-config', () => (preferences.networkMode !== 'embedded' ? { mode: 'system' } : embeddedTailscale.getIceConfig()));
+
+  // DRM workaround: a software-composited second browser instance whose video frames the
+  // WindowServer compositor does not blank, so shared capture shows real protected video.
+  handle('browser:launch-streaming', () => launchStreamingBrowser(userData));
 
   handle('preferences:set', async (value) => {
     const decoded = decodePreferences(value);

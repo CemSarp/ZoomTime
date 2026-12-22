@@ -103,7 +103,14 @@ class ScreenCaptureSource: NSObject, SCStreamOutput, SCStreamDelegate, CaptureSo
             changed(nil, "unavailable-\(raw): protected-content-unknown"); return
         }
         guard CMSampleBufferIsValid(sampleBuffer), let buffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { changed(nil, "missing-pixels"); return }
-        changed(CIImage(cvPixelBuffer: buffer), "complete: protected-content-unknown")
+        // macOS 15+ blanks DRM-tagged frames at the WindowServer compositor and marks the
+        // sample buffer with a protected-content attachment (undocumented key name). Match
+        // any attachment key containing "protect" so the UI can explain a black video region
+        // instead of failing silently.
+        let protectedFlag = (attachments.first ?? [:]).contains { key, value in
+            String(describing: key).lowercased().contains("protect") && (value as? Bool) == true
+        }
+        changed(CIImage(cvPixelBuffer: buffer), protectedFlag ? "complete: protected" : "complete: unprotected")
     }
 }
 final class StandardScreenCaptureSource: ScreenCaptureSource {
@@ -332,7 +339,10 @@ final class CapturePipeline {
                 ticksSinceEncode += 1
             }
             frame += 1
-            if frame % 30 == 0 { emit(["type": "statistics", "encoder": encoder.statistics, "sources": statuses, "protectedContent": "unsupported: no verified protected-pixel access or reliable DRM detector"]) }
+            if frame % 30 == 0 {
+                let protectedDetected = statuses.contains { $0.hasSuffix(": protected") }
+                emit(["type": "statistics", "encoder": encoder.statistics, "sources": statuses, "protectedContent": protectedDetected ? "detected: DRM-protected video regions may appear black to participants unless the source browser composites in software" : "none-detected"])
+            }
         } catch is PoolExhaustedError {
             encoder.noteDroppedFrame()
         } catch {

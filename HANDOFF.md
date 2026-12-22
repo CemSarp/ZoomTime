@@ -1,6 +1,21 @@
 # ZoomTime handoff
 
-## Stealth screen sharing (M2 one-shot) — 2026-12-23 (branch `feature/stealth-screen-sharing`, unpublished)
+## DRM-protected video fix + streaming browser (v0.13.1) — 2026-12-23
+
+Root cause and verified fix for "Netflix appears dark when shared": macOS 15+ blanks DRM-tagged
+frames at the WindowServer compositor for **every** capture API (three-path probe:
+`CGDisplayCreateImage`, SCStream sample buffers and `SCScreenshotManager` all see the identical
+blanked region; non-DRM YouTube captures in full color with motion). The fix is a
+**software-composited streaming browser**: `open -na <browser> --args
+--user-data-dir=<userData>/stream-browser --disable-gpu`, launched by the share picker's
+**Open streaming browser** button (`src/streaming-browser.ts`, IPC `browser:launch-streaming`).
+Verified on this Mac: Netflix DRM video in the software-composited window captures in full color
+with live motion (mean luma diff 1.4–2.4 between frames ~2 s apart). The native helper marks
+protected sample buffers (`complete: protected`); `src/protected-content.ts` derives the share-
+picker hint. New `tests/streaming-browser.test.ts`; unit suite 178/178, typecheck and lint clean.
+v0.13.0 was published as a prerelease (tag `v0.13.0`); v0.13.1 publication pending user request.
+
+## Stealth screen sharing (M2 one-shot) — 2026-12-23 (branch `feature/stealth-screen-sharing`; published as v0.13.0)
 
 Implements the top-priority "invisible" screen sharing on top of the merged partner-screen-sharing work (merge `f86e479`, v0.12.0 structure). Commits `cff79ba` (native M2) and `0ac8153` (wiring). Nothing pushed; no installed-app replacement.
 

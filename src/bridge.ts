@@ -15,6 +15,7 @@ import type {
   ScreenCaptureState,
 } from './screen-capture.ts';
 import type { CallHistoryEntry } from './call-history.ts';
+import type { StreamingBrowserLaunch } from './streaming-browser.ts';
 
 export interface WindowState {
   mode: WindowMode;
@@ -88,6 +89,7 @@ export const IPC_INVOKE = {
   reconnectNetworkBackend: 'network:connect',
   logoutNetworkBackend: 'network:logout',
   getIceConfig: 'network:ice-config',
+  launchStreamingBrowser: 'browser:launch-streaming',
 } as const;
 
 export const IPC_EVENTS = {
@@ -164,4 +166,5 @@ export interface ZoomTimeBridge {
   logoutNetworkBackend(): Promise<NetworkBackendState>;
   getIceConfig(): Promise<LoopbackIceConfig>;
   onNetworkBackendState(callback: (state: NetworkBackendState) => void): () => void;
+  launchStreamingBrowser(): Promise<StreamingBrowserLaunch>;
 }

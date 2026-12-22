@@ -1,8 +1,8 @@
 import { useRef } from 'preact/hooks';
 import {
-  applyWindow, byId, confirmModal, confirmShareSource, handleRenameClosed, media,
-  mediaState, openSettings, preferences, resolveConfirm, runQuiet, setupBusy,
-  shareCaptureMode, shareSelectedId, shareSources, shareStarting, shareStatus, submitRename, uiError, updateState,
+  applyWindow, byId, confirmModal, confirmShareSource, drmProtected, handleRenameClosed, media,
+  mediaState, openSettings, openStreamingBrowser, preferences, resolveConfirm, runQuiet, setupBusy,
+  shareCaptureMode, shareSelectedId, shareSources, shareStarting, shareStatus, streamingBrowserBusy, submitRename, uiError, updateState,
 } from './store.ts';
 import type { ShareCaptureMode } from './store.ts';
 
@@ -76,6 +76,10 @@ export function Dialogs() {
         </select>
         <p class="hint">{shareCaptureMode.value === 'stealth' ? 'Captured apps and websites cannot detect the screen sharing. Lower frame rate; the screen-recording indicator may still appear.' : shareCaptureMode.value === 'native' ? 'Uses the native helper with the recording indicator hidden. Higher frame rate, but some apps may detect the capture.' : 'Uses the browser screen-capture picker. Most compatible, but the recording indicator is shown.'}</p>
         <p id="share-picker-status" class="hint" role="status">{shareStatus.value}</p>
+        <p id="share-drm-hint" class="hint" role="status" hidden={!drmProtected.value}>Protected (DRM) video detected: macOS blanks protected video for every screen-capture API. Open the streaming browser and play the title there so participants see real video.</p>
+        <div class="dialog-actions">
+          <button id="open-streaming-browser" type="button" disabled={streamingBrowserBusy.value} onClick={() => { void openStreamingBrowser(); }}>Open streaming browser</button>
+        </div>
         <button id="confirm-share" class="primary" type="button" disabled={!shareSelectedId.value || shareStarting.value || Boolean(mediaState.value.choosingScreen)} onClick={confirmShareSource}>Share</button>
       </dialog>
     </>

@@ -48,14 +48,47 @@ The one-shot path leaves the flag clear while polling; holding an SCStream sets 
 
 - `CGDisplayCreateImage`/`CGWindowListCreateImage` are deprecated since macOS 14 but functional; the helper targets macOS 14+.
 - One-shot polling costs frame rate (~15 fps vs ~30 for SCStream).
-- Protected (FairPlay) content behavior on the one-shot path is not yet physically verified; the Netflix matrix remains a pending physical gate.
+- Protected (DRM) video is blanked by the macOS compositor for every capture API regardless of
+  path; see "DRM-protected video appears black" below for the verified software-compositing fix.
+  The physical two-Mac Netflix/Disney+/HBO matrix through a real call remains a pending gate.
 - Physical two-Mac, two-network, TCC-continuity and long-call gates remain pending.
 
 ### Tests
 
 - `npm run test:capture` includes `stealth-transport`: 43 frames in ~3 s (~14 fps), 1 keyframe, SPS/PPS intact.
 - `tests/screen-source.test.ts` covers desktopCapturer id → `CaptureSelection` mapping.
-- Unit suite 175/175; typecheck and lint clean.
+- `tests/streaming-browser.test.ts` covers browser preference/fallback, the honest no-browser result and protected-content detection.
+- Unit suite 178/178; typecheck and lint clean.
+
+### DRM-protected video appears black — root cause and fix (2026-12-23)
+
+**Root cause (platform, not a ZoomTime bug).** On macOS 15+ the WindowServer compositor replaces
+DRM-tagged video frames (FairPlay and Widevine alike) with a blank fill *before any capture API
+sees them*: the protected pixels live in a GPU-protected pool that only feeds the physical display.
+A three-path probe on this Mac (`native/screen-capture/DRMCaptureTest.swift`, evidence in
+`out/verification/stealth/drm-*.png`) confirmed all capture paths see the identical blanked region
+while Netflix plays — `CGDisplayCreateImage`, SCStream sample buffers and `SCScreenshotManager`
+all report the same dark video rectangle, and a non-DRM control (YouTube) captures in full color
+with real motion. The undocumented protected-content attachment key is absent from sample buffers
+on this macOS, so detection matches any attachment key containing "protect" instead.
+
+**Fix (verified on this Mac).** A browser composited in **software** composites video through the
+ordinary path, so shared capture shows real pixels. The share picker's **Open streaming browser**
+button launches an isolated second instance:
+
+```
+open -na "Google Chrome" --args --user-data-dir=<userData>/stream-browser --disable-gpu
+```
+
+The separate profile persists, so the streaming sign-in happens once. Verified 2026-12-23: Netflix
+playing in the software-composited window is captured in full color with live motion (mean luma
+diff 1.4–2.4 between frames ~2 s apart), while the GPU-composited instance stays blanked.
+
+**In-app behavior.** The native helper marks each source status `complete: protected` when a sample
+buffer carries a protected-content attachment; `protectedContentDetected` (`src/protected-content.ts`)
+derives the flag from helper statistics and the share picker explains the black video region and
+offers the streaming browser. GPU-composited browsers remain blanked by the platform — disclosed,
+not fixable from inside ZoomTime.
 
 ## Historical local diagnostic implementation
 
