@@ -11,12 +11,19 @@ import CoreGraphics
             case "request": emit(["type": "permission", "granted": CGPreflightScreenCaptureAccess() || CGRequestScreenCaptureAccess()])
             case "discover": emit(inventory(try await discover()))
             case "capture":
-                guard arguments.count == 4 else { throw CaptureFailure("capture requires selection JSON and exclusive output path") }
+                guard arguments.count == 4 || arguments.count == 5 else { throw CaptureFailure("capture requires selection JSON and exclusive output path") }
                 let selection = try JSONDecoder().decode(Selection.self, from: Data(arguments[2].utf8))
                 try selection.validate()
                 let profile = try selection.resolvedQuality()
                 guard CGPreflightScreenCaptureAccess() else { throw ScreenPermissionFailure() }
-                pipeline = try CapturePipeline(path: arguments[3], width: profile.width, height: profile.height, bitrate: profile.bitrate)
+                let transportFlag = arguments.count == 5 ? arguments[4] : ""
+                let transport: Transport
+                switch transportFlag {
+                case "": transport = try LocalFileTransport(path: arguments[3])
+                case "--transport=pipe": transport = try PipeTransport()
+                default: throw CaptureFailure("Unknown capture transport \(transportFlag)")
+                }
+                pipeline = try CapturePipeline(transport: transport, previewPath: arguments[3], width: profile.width, height: profile.height, bitrate: profile.bitrate)
                 try await pipeline!.select(selection)
                 while let line = await Task.detached(operation: { readLine() }).value {
                     if line == "stop" { break }

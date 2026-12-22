@@ -474,6 +474,13 @@ async function createWindow(): Promise<void> {
   });
   handle('screen:stop', () => screenCapture.stop());
   handle('screen:reveal', () => { shell.showItemInFolder(screenCapture.outputPath()); });
+  handle('screen:call-start', async (selection) => {
+    assertNotInstalling();
+    await screenCapture.startCallCapture(selection, (frame, keyframe) => {
+      send('screen:frame', frame, keyframe);
+    });
+  });
+  handle('screen:call-stop', () => screenCapture.stopCallCapture());
 
   handle('updates:state', () => updates.state);
   handle('updates:read-notes', (version) => {
@@ -654,11 +661,11 @@ async function createWindow(): Promise<void> {
   window.webContents.on('will-navigate', (e) => e.preventDefault());
   window.webContents.on('will-attach-webview', (e) => e.preventDefault());
   window.webContents.on('did-start-loading', () => {
-    callSources = null; selectedScreen = null; dismissIncoming(); void screenCapture.stop();
+    callSources = null; selectedScreen = null; dismissIncoming(); void screenCapture.stop(); void screenCapture.stopCallCapture();
     if (calling.inUse) calling.interrupt('App view reloaded. Start a new call explicitly.');
   });
   window.webContents.on('render-process-gone', () => {
-    recordHistory(historyTracker.flush()); dismissIncoming(); void screenCapture.stop(); void embeddedTailscale.stop(); void calling.shutdown(); app.quit();
+    recordHistory(historyTracker.flush()); dismissIncoming(); void screenCapture.stop(); void screenCapture.stopCallCapture(); void embeddedTailscale.stop(); void calling.shutdown(); app.quit();
   });
   window.webContents.on('did-fail-load', (_e, _c, _d, _u, isMain) => {
     if (isMain) { dialog.showErrorBox('ZoomTime could not load', 'Restart ZoomTime or rebuild the package.'); app.quit(); }
@@ -673,7 +680,7 @@ async function createWindow(): Promise<void> {
   window.on('resize', () => captureBounds(true));
   window.on('close', () => {
     recordHistory(historyTracker.flush()); dismissIncoming();
-    void screenCapture.stop(); void embeddedTailscale.stop();
+    void screenCapture.stop(); void screenCapture.stopCallCapture(); void embeddedTailscale.stop();
     calling.interrupt('App closed'); void calling.shutdown();
     if (!window.isFullScreen() && !window.isMaximized()) remembered[mode] = window.getBounds();
     save();
@@ -681,12 +688,12 @@ async function createWindow(): Promise<void> {
   let captureQuitPending = false;
   app.on('before-quit', (e) => {
     dismissIncoming();
-    if ((screenCapture.inUse || embeddedTailscale.busy || calling.inUse) && !captureQuitPending) {
+    if ((screenCapture.inUse || screenCapture.callInUse || embeddedTailscale.busy || calling.inUse) && !captureQuitPending) {
       e.preventDefault(); captureQuitPending = true;
-      void Promise.allSettled([calling.shutdown(), screenCapture.stop(), embeddedTailscale.stop()]).finally(() => app.quit());
+      void Promise.allSettled([calling.shutdown(), screenCapture.stop(), screenCapture.stopCallCapture(), embeddedTailscale.stop()]).finally(() => app.quit());
     } else void calling.shutdown();
   });
-  const onSuspend = () => { dismissIncoming(); void screenCapture.stop(); calling.interrupt('Mac went to sleep. Start a new call after waking.', true); };
+  const onSuspend = () => { dismissIncoming(); void screenCapture.stop(); void screenCapture.stopCallCapture(); calling.interrupt('Mac went to sleep. Start a new call after waking.', true); };
   const onResume = () => { calling.interrupt('Mac woke up. Start a new call when ready.', true); if (preferences.networkMode === 'embedded') embeddedTailscale.wake(); calling.reconnectNow(); };
   const recoverDisplay = () => {
     if (!window.isDestroyed()) window.setBounds(clampBounds(window.getBounds(), areas(), mode));

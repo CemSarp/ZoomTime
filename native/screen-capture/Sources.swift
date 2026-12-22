@@ -92,8 +92,42 @@ class ScreenCaptureSource: NSObject, SCStreamOutput, SCStreamDelegate {
     }
 }
 final class StandardScreenCaptureSource: ScreenCaptureSource {
+    private let display: SCDisplay
+    private let excludedApplications: [SCRunningApplication]
     init(display: SCDisplay, excludedApplications: [SCRunningApplication], width: Int, height: Int, queue: DispatchQueue, changed: @escaping (CIImage?, String) -> Void) throws {
+        self.display = display
+        self.excludedApplications = excludedApplications
         try super.init(filter: SCContentFilter(display: display, excludingApplications: excludedApplications, exceptingWindows: []), width: width, height: height, queue: queue, changed: changed)
+    }
+    // The privacy indicator (StatusIndicator) is a WindowServer-owned window with no owning
+    // bundle that appears only once capture is active, so it cannot be excluded from the
+    // initial filter. Poll briefly after start and, as soon as it is found, re-filter it out
+    // via updateContentFilter (macOS 14+) so the dot stays out of the partner's video. It
+    // still shows on the user's own screen. Match Sunshine's rule (title + no bundle) so a
+    // real app window named StatusIndicator is still captured. Degrade to including the dot.
+    // Returns a diagnostic status string for the status channel.
+    @discardableResult
+    func excludeIndicator() async -> String {
+        for attempt in 1...5 {
+            try? await Task.sleep(nanoseconds: 600_000_000)
+            do {
+                let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
+                let indicators = content.windows.filter { $0.title == "StatusIndicator" && ($0.owningApplication?.bundleIdentifier ?? "").isEmpty }
+                guard let display = content.displays.first(where: { $0.displayID == self.display.displayID }) else {
+                    continue
+                }
+                guard !indicators.isEmpty else {
+                    continue
+                }
+                let filter = SCContentFilter(display: display, excludingApplications: excludedApplications, exceptingWindows: indicators)
+                try await stream.updateContentFilter(filter)
+                return "excluded:\(indicators.count):attempt\(attempt)"
+            } catch {
+                let ns = error as NSError
+                return "update-failed:\(ns.domain)/\(ns.code):attempt\(attempt)"
+            }
+        }
+        return "not-found"
     }
 }
 final class WindowCaptureSource: ScreenCaptureSource {
@@ -117,13 +151,13 @@ final class CapturePipeline {
     private var startedPNG = false, wrotePNG = false, reportedError = false
     private var dirty = false
     private var lastBuffer: CVPixelBuffer?
-    private let path: String
-    init(path: String, width: Int = 1280, height: Int = 720, bitrate: Int = 4_000_000) throws {
-        self.path = path
+    private let previewPath: String?
+    init(transport: Transport, previewPath: String? = nil, width: Int = 1280, height: Int = 720, bitrate: Int = 4_000_000) throws {
+        self.previewPath = previewPath
         self.width = width
         self.height = height
         renderer = try CompositeFrameRenderer(width: width, height: height)
-        encoder = try VideoEncoder(width: width, height: height, bitrate: bitrate, transport: LocalFileTransport(path: path))
+        encoder = try VideoEncoder(width: width, height: height, bitrate: bitrate, transport: transport)
     }
     func select(_ selection: Selection) async throws {
         try selection.validate()
@@ -157,6 +191,16 @@ final class CapturePipeline {
                 if selection.kind == "display" { source = try StandardScreenCaptureSource(display: content.displays.first { $0.displayID == id }!, excludedApplications: content.applications.filter { !allowedCaptureApplication($0.bundleIdentifier) }, width: tileWidth, height: tileHeight, queue: queue, changed: callback) }
                 else { source = try WindowCaptureSource(window: content.windows.first { $0.windowID == id }!, width: tileWidth, height: tileHeight, queue: queue, changed: callback) }
                 nextSources.append(source); try await source.start()
+                if let standard = source as? StandardScreenCaptureSource {
+                    Task { [weak self] in
+                        let status = await standard.excludeIndicator()
+                        guard let self else { return }
+                        let active = self.queue.sync { self.generation == nextEpoch }
+                        if active {
+                            emit(["type": "indicator-excluded", "ids": selection.ids, "status": status])
+                        }
+                    }
+                }
             }
         } catch {
             for source in nextSources { await source.stop() }
@@ -199,9 +243,9 @@ final class CapturePipeline {
                     }
                     try encoder.encode(buffer, time: CMTimeSubtract(CMClockGetTime(CMClockGetHostTimeClock()), started))
                     ticksSinceEncode = 0
-                    if !startedPNG && receivedFrames.allSatisfy({ $0 }) {
+                    if let previewPath, !startedPNG && receivedFrames.allSatisfy({ $0 }) {
                         startedPNG = true
-                        let pngPath = path + ".png"
+                        let pngPath = previewPath + ".png"
                         pngQueue.async { [renderer, weak self] in
                             if (try? renderer.writePNG(buffer, path: pngPath)) != nil {
                                 self?.queue.async { self?.wrotePNG = true }

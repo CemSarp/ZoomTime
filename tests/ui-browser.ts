@@ -75,6 +75,7 @@ const bridge: ZoomTimeBridge = {
   discoverScreenSources: async request => { record(request ? 'screen-request' : 'screen-refresh'); return { displays: [{ id: 1, width: 1920, height: 1080 }], windows: [] }; },
   startScreenCapture: async () => { record('screen-start'); capture = { ...capture, active: true, canReveal: true, message: 'Synthetic diagnostic running' }; captureEvent(capture); },
   stopScreenCapture: async () => { record('screen-stop'); capture = { ...capture, active: false, message: 'Screen capture is off.' }; captureEvent(capture); }, revealScreenCapture: async () => { record('screen-reveal'); },
+  startCallScreenCapture: async () => { record('screen-call-start'); }, stopCallScreenCapture: async () => { record('screen-call-stop'); }, onScreenFrame: () => () => {},
   checkForUpdates: async () => { record('update-check'); update = { ...update, status: 'available', version: '0.5.1', message: 'Synthetic update available' }; updateEvent(update); },
   downloadUpdate: async () => { record('update-download'); update = { ...update, status: 'ready', message: 'Synthetic update staged' }; updateEvent(update); },
   installUpdate: async () => { record('update-install'); throw Error('Finish your call before restarting.'); }, revealUpdate: async () => { record('update-reveal'); throw Error('Synthetic recovery error'); },

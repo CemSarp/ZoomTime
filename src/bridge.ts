@@ -45,6 +45,8 @@ export const IPC_INVOKE = {
   startScreenCapture: 'screen:start',
   stopScreenCapture: 'screen:stop',
   revealScreenCapture: 'screen:reveal',
+  startCallScreenCapture: 'screen:call-start',
+  stopCallScreenCapture: 'screen:call-stop',
   getUpdateState: 'updates:state',
   readUpdateNotes: 'updates:read-notes',
   checkForUpdates: 'updates:check',
@@ -90,6 +92,7 @@ export const IPC_INVOKE = {
 
 export const IPC_EVENTS = {
   onScreenCaptureState: 'screen:state',
+  onScreenFrame: 'screen:frame',
   onUpdateState: 'updates:state',
   onSettings: 'settings:open',
   onState: 'window:state',
@@ -110,6 +113,9 @@ export interface ZoomTimeBridge {
   stopScreenCapture(): Promise<void>;
   revealScreenCapture(): Promise<void>;
   onScreenCaptureState(callback: (state: ScreenCaptureState) => void): () => void;
+  startCallScreenCapture(selection: CaptureSelection): Promise<void>;
+  stopCallScreenCapture(): Promise<void>;
+  onScreenFrame(callback: (frame: ArrayBuffer, keyframe: boolean) => void): () => void;
   getUpdateState(): Promise<UpdateState>;
   readUpdateNotes(version: string): Promise<WindowState>;
   checkForUpdates(): Promise<void>;

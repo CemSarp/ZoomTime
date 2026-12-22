@@ -3,6 +3,7 @@ import { microphoneConstraints, speakerEchoStatus } from '../src/audio-processin
 import { DeviceCheck } from '../src/device-check.ts';
 import { MediaCall } from '../src/media-call.ts';
 import { GroupVideoView } from '../src/call-view.ts';
+import { ScreenShare } from '../src/screen-share.ts';
 import type { CallingState, CaptureAction } from '../src/calling-state.ts';
 import type { ClientMessage, ServerMessage } from '../src/protocol.ts';
 declare global {
@@ -116,9 +117,147 @@ function beginShare() {
 }
 const start = (audioOnly = false, targetIds?: string[]) => call.start({ action: 'call', targetIds: targetIds ?? latest.members.filter(m => m.id !== latest.selfId && m.online).map(m => m.id) }, audioOnly);
 
+// Decode real WebCodecs H.264 into a ScreenShare track, proving the renderer decode path end
+// to end without hardware. The native helper emits Annex-B with SPS/PPS in-band on keyframes;
+// VideoEncoder may emit AVCC with out-of-band parameter sets, so normalize each chunk to the
+// helper's shape: reframe to Annex-B and prepend the metadata SPS/PPS to keyframes.
+function avccToAnnexB(avcc: Uint8Array): Uint8Array {
+  const parts: number[] = [];
+  let offset = 0;
+  while (offset + 4 <= avcc.length) {
+    const length =
+      ((avcc[offset] << 24) |
+        (avcc[offset + 1] << 16) |
+        (avcc[offset + 2] << 8) |
+        avcc[offset + 3]) >>>
+      0;
+    offset += 4;
+    if (length === 0 || offset + length > avcc.length) break;
+    parts.push(0, 0, 0, 1);
+    parts.push(...avcc.subarray(offset, offset + length));
+    offset += length;
+  }
+  return Uint8Array.from(parts);
+}
+function normalizeToAnnexB(data: Uint8Array): Uint8Array {
+  const annexB =
+    data.length >= 3 &&
+    data[0] === 0 &&
+    data[1] === 0 &&
+    (data[2] === 1 || (data.length >= 4 && data[2] === 0 && data[3] === 1));
+  return annexB ? data : avccToAnnexB(data);
+}
+function parseAvcDescription(
+  description: Uint8Array,
+): { sps: Uint8Array; pps: Uint8Array } | null {
+  if (description.length < 8) return null;
+  const numSps = description[5] & 0x1f;
+  if (numSps < 1) return null;
+  const spsLength = (description[6] << 8) | description[7];
+  if (8 + spsLength > description.length) return null;
+  const sps = description.subarray(8, 8 + spsLength);
+  let offset = 8 + spsLength;
+  for (let i = 1; i < numSps; i++) {
+    if (offset + 2 > description.length) return null;
+    offset += 2 + ((description[offset] << 8) | description[offset + 1]);
+  }
+  if (offset + 3 > description.length) return null;
+  const numPps = description[offset];
+  offset += 1;
+  if (numPps < 1) return null;
+  const ppsLength = (description[offset] << 8) | description[offset + 1];
+  offset += 2;
+  if (offset + ppsLength > description.length) return null;
+  return { sps, pps: description.subarray(offset, offset + ppsLength) };
+}
+async function runScreenShare(): Promise<void> {
+  const result: Record<string, unknown> = { type: 'screen-share' };
+  let track: MediaStreamTrack | null = null;
+  let trackError = '';
+  const share = new ScreenShare({
+    onTrack: t => { track = t; },
+    onError: e => { trackError = e.message; },
+  });
+  try {
+    const chunks: { data: Uint8Array; keyframe: boolean }[] = [];
+    let description: Uint8Array | null = null;
+    const encoder = new VideoEncoder({
+      output: (chunk, meta) => {
+        const data = new Uint8Array(chunk.byteLength);
+        chunk.copyTo(data);
+        chunks.push({ data, keyframe: chunk.type === 'key' });
+        if (!description && meta?.decoderConfig?.description)
+          description = new Uint8Array(
+            meta.decoderConfig.description as ArrayBuffer,
+          );
+      },
+      error: e => { trackError = e.message; },
+    });
+    encoder.configure({
+      codec: 'avc1.42001e',
+      width: 320,
+      height: 240,
+      bitrate: 500_000,
+      avc: { format: 'annexb' },
+    });
+    const canvas = document.createElement('canvas');
+    canvas.width = 320;
+    canvas.height = 240;
+    const ctx = canvas.getContext('2d')!;
+    for (let i = 0; i < 12; i++) {
+      ctx.fillStyle = `hsl(${(i * 30) % 360}, 70%, 45%)`;
+      ctx.fillRect(0, 0, 320, 240);
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(20 + i * 20, 100, 40, 40);
+      const frame = new VideoFrame(canvas, { timestamp: i * 33_333 });
+      encoder.encode(frame, { keyFrame: i === 0 });
+      frame.close();
+    }
+    await encoder.flush();
+    encoder.close();
+    result.encodedChunks = chunks.length;
+    const parameterSets = description ? parseAvcDescription(description) : null;
+    result.parameterSets = !!parameterSets;
+    for (const chunk of chunks) {
+      let annexB = normalizeToAnnexB(chunk.data);
+      if (chunk.keyframe && parameterSets) {
+        const head = Uint8Array.from([0, 0, 0, 1]);
+        annexB = Uint8Array.from([
+          ...head,
+          ...parameterSets.sps,
+          ...head,
+          ...parameterSets.pps,
+          ...annexB,
+        ]);
+      }
+      const buffer = new ArrayBuffer(annexB.byteLength);
+      new Uint8Array(buffer).set(annexB);
+      share.push(buffer, chunk.keyframe);
+    }
+    const end = Date.now() + 10_000;
+    while (!track && !trackError && Date.now() < end)
+      await new Promise(r => setTimeout(r, 50));
+    const produced = track as MediaStreamTrack | null;
+    result.trackError = trackError;
+    result.trackAppeared = !!produced;
+    if (produced) {
+      result.trackKind = produced.kind;
+      result.trackLive = produced.readyState === 'live';
+      await new Promise(r => setTimeout(r, 250));
+      share.stop();
+      result.trackAfterStop = produced.readyState;
+    } else share.stop();
+  } catch (error) {
+    result.exception = (error as Error).message;
+    share.stop();
+  }
+  window.harness.result(result);
+}
+
 window.harness.event(message => {
   if (message.type === 'action') {
     if (message.action === 'probe-echo') void probeSpeakerEcho();
+    if (message.action === 'screen-share') void runScreenShare();
     if (message.action === 'echo-on') void call.setSpeakerEchoReduction(true);
     if (message.action === 'echo-live-on' || message.action === 'echo-live-off') {
       const enabled = message.action === 'echo-live-on'; void call.setSpeakerEchoReduction(enabled).then(() => window.harness.result({ type: 'echo-change', enabled, state: call.state }));
