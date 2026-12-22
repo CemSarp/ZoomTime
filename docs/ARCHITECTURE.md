@@ -1,5 +1,13 @@
 # ZoomTime project contract
 
+## Streamline refactor & Preact UI architecture — 2026-12-22 (`v0.11.0`)
+
+Architectural streamlining reducing `src/` by **42.8%** (`15,464 → 8,850` lines) with zero feature loss, zero protocol changes (`CALL_PROTOCOL_VERSION = 3`), and identical security invariants:
+
+- **Modular Preact + `@preact/signals` UI (`src/ui/`, `src/index.css`):** Replaced the imperative renderer monolith with fine-grained reactive Preact 11 components (`App`, `Titlebar`, `Stage`, `PeopleCard`, `Onboarding`, `CallHistory`, `SettingsDialog`, `Dialogs`, `primitives`, `store`) and native `light-dark()` + CSS Nesting (`478` lines). `<ImperativeHost>` shields persistent `<video>` elements and `GroupVideoView` DOM identity across Normal/Mini transitions under the exact same strict CSP (`script-src 'self'`, `sandbox: true`, zero `eval`).
+- **Direct in-process Host signaling & W3C Perfect Negotiation (`src/signaling.ts`, `src/calling-service.ts`, `src/media-peer.ts`, `src/media-devices.ts`):** Host attaches directly in-memory via `attachHost()` (removing the loopback TCP/WS self-hop while keeping `409 Conflict` for duplicate external host WebSockets). `MediaPeer` uses W3C Perfect Negotiation with module-cached VideoToolbox H.264 preference; `src/media-devices.ts` centralizes microphone hot-swapping, rollback, and stream teardown for `MediaCall` and `DeviceCheck`.
+- **Consolidated updater, persistence & declarative IPC (`src/updater/{verify,feed,controller}.ts`, `src/atomic-store.ts`, `src/bridge.ts`, `src/preload.ts`, `src/protocol.ts`):** Deleted superseded legacy v0.3–v0.4 updater modules and merged 7 files into 3 (`763` lines total); unified `0o600` atomic file persistence into `src/atomic-store.ts`; generated the 58-method preload bridge from declarative `IPC_INVOKE`/`IPC_EVENTS` tables (`src/preload.ts` = 19 lines); compacted `src/protocol.ts` (`178` lines) with typed combinators.
+
 ## Deep hardening, performance & UI polish revision — 2026-12-21 (`v0.10.1`)
 
 Head-to-toe engineering audit across every layer without weakening any security boundary or adding runtime dependencies:

@@ -1,6 +1,6 @@
 # ZoomTime: agent orientation and open investigations
 
-Updated 2026-12-19. Use this guide with the current user request, applicable `AGENTS.md` and live repository and device state. Release and installation authorizations apply to their stated iterations.
+Updated 2026-12-22. Use this guide with the current user request, applicable `AGENTS.md` and live repository and device state. Release and installation authorizations apply to their stated iterations.
 
 ## Start here
 
@@ -20,17 +20,17 @@ For code changes, the project instructions require focused behavioral tests for 
 
 | Area | Starting points |
 | --- | --- |
-| Host discovery and Serve | `src/tailscale.ts`, `tests/tailscale.test.ts`, `src/main.ts` |
-| Pairing and invitations | `src/pairing.ts`, `src/protocol.ts`, `src/calling-service.ts`, `tests/pairing.test.ts`, `tests/calling-service.test.ts` |
-| UI and privileged bridge | `src/index.html`, `src/renderer.ts`, `src/bridge.ts`, `src/preload.ts`, `src/main.ts` |
-| Microphone and peer audio | `src/audio-processing.ts`, `src/media-call.ts`, `src/media-peer.ts`, `src/call-view.ts`, `src/device-check.ts` and corresponding tests |
-| In-call screen share and upload budget | `src/main.ts`, `src/security.ts`, `src/media-call.ts`, `src/media-peer.ts`, `src/screen-share-quality.ts`, [capture guide](SCREEN_CAPTURE.md) |
-| Release notifications and notes | `src/native-updates.ts`, `src/updates.ts`, `src/renderer.ts`, [update guide](UPDATES.md) |
+| Built-in Tailscale & system Serve | `native/tailscale-net/`, `src/embedded-tailscale.ts`, `src/tailscale.ts`, `tests/embedded-tailscale.test.ts`, `tests/tailscale.test.ts` |
+| Pairing, persistence & signaling | `src/atomic-store.ts`, `src/pairing.ts`, `src/protocol.ts`, `src/signaling.ts`, `src/coordinator.ts`, `src/calling-service.ts` |
+| Preact UI & privileged bridge | `src/ui/{App,Titlebar,Stage,PeopleCard,Onboarding,CallHistory,SettingsDialog,Dialogs,primitives,store}`, `src/index.css`, `src/bridge.ts`, `src/preload.ts`, `src/main.ts` |
+| WebRTC media & device controller | `src/audio-processing.ts`, `src/media-devices.ts`, `src/media-call.ts`, `src/media-peer.ts`, `src/call-view.ts`, `src/device-check.ts` |
+| In-call screen share & upload budget | `src/main.ts`, `src/security.ts`, `src/media-call.ts`, `src/media-peer.ts`, `src/screen-share-quality.ts`, [capture guide](SCREEN_CAPTURE.md) |
+| Signed updater & release notes | `src/updater/{verify,feed,controller}.ts`, `tests/updater.test.ts`, [update guide](UPDATES.md) |
 | Existing echo design and evidence | [live echo plan](superpowers/plans/2026-10-21-live-speaker-echo.md), [verification](VERIFICATION.md) |
 
 ## Current branch work
 
-`ui-updates` starts from published v0.8.0 plus the README screenshot commits. The earlier `feature/partner-screen-sharing` worktree contains a Swift pipe/WebCodecs prototype. This branch uses Electron’s native display track with a second video transceiver and protocol v3. Update all members together and keep the existing pairings. Start with the [latest handoff](../HANDOFF.md) and [verification evidence](VERIFICATION.md) for local results and physical gates.
+`main` (`v0.11.0`) contains the embedded `tsnet` backend (`ZoomTimeNet`), guided onboarding, deep optimizations, and the full streamline refactor (`src/` 15,464 → 8,850 lines, −42.8%) with Preact 11 + `@preact/signals`, direct in-process Host signaling, W3C Perfect Negotiation, and consolidated updater/persistence modules. Call protocol remains v3; stored pairings and invitations remain v2. Start with the [latest handoff](../HANDOFF.md) and [verification evidence](VERIFICATION.md) for local results and physical gates.
 
 ## Open: quiet-room acoustic noise
 
