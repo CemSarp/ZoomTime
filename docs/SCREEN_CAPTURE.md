@@ -19,6 +19,44 @@ The mesh sends a separate copy of the video to each viewer. The chosen Screen qu
 
 The screen track uses the existing direct ICE route for each pair. For a slow connection, select 480p before starting a share or turn off the camera. A Mac with four viewers on a constrained uplink may deliver reduced detail or frame rate. Actual Screen Recording consent, real two-network throughput and sustained CPU/thermal behavior remain physical checks. [Acceptance scenarios](ACCEPTANCE.md).
 
+## Stealth screen sharing (M2 one-shot) — 2026-12-23
+
+Branch `feature/stealth-screen-sharing`. The share picker now offers three capture methods:
+
+| Method | Mechanism | Detectability | Frame rate |
+| --- | --- | --- | --- |
+| **Invisible** (default) | Native helper M2: one-shot `CGDisplayCreateImage`/`CGWindowListCreateImage` polling (~15 fps) | Does **not** set the system screen-watcher flag (`SLSIsScreenWatcherPresent`); captured apps/websites cannot observe the capture | ~15 fps |
+| **Native** | Native helper SCStream with the StatusIndicator excluded (M1) | Higher frame rate; some apps may still detect the capture | ~30 fps |
+| **Standard** | Chromium `getDisplayMedia` | Recording indicator shown | Browser-managed |
+
+All three feed the same pipeline: the native helper encodes H.264 and relays frames over the pipe transport (fd 3); the main process relays them to the renderer; `ScreenShare` decodes them with WebCodecs into a canvas-backed `MediaStreamTrack`; the existing `setScreen` path replaces the camera video. Teardown is tied to the track's `ended` event plus startup failure and a 20 s timeout, so the helper never outlives the share.
+
+### Watcher-flag evidence (this Mac, macOS 27.2.1 / build 26B131, arm64)
+
+A probe read `SLSIsScreenWatcherPresent` at four points (`out/verification/stealth/watcher-flag.txt`):
+
+```
+baseline:            false
+one-shot (M2) live:  false
+SCStream live:       true
+after stream stop:   false
+```
+
+The one-shot path leaves the flag clear while polling; holding an SCStream sets it. This is the only in-app path that leaves Netflix/browsers unable to tell a capture is happening. The recording-dot indicator may still appear because there is no content filter.
+
+### Limits
+
+- `CGDisplayCreateImage`/`CGWindowListCreateImage` are deprecated since macOS 14 but functional; the helper targets macOS 14+.
+- One-shot polling costs frame rate (~15 fps vs ~30 for SCStream).
+- Protected (FairPlay) content behavior on the one-shot path is not yet physically verified; the Netflix matrix remains a pending physical gate.
+- Physical two-Mac, two-network, TCC-continuity and long-call gates remain pending.
+
+### Tests
+
+- `npm run test:capture` includes `stealth-transport`: 43 frames in ~3 s (~14 fps), 1 keyframe, SPS/PPS intact.
+- `tests/screen-source.test.ts` covers desktopCapturer id → `CaptureSelection` mapping.
+- Unit suite 175/175; typecheck and lint clean.
+
 ## Historical local diagnostic implementation
 
 Implementation date: 2026-10-17. Runtime: macOS 26.6.2 (25G83), arm64. Toolchain: Xcode 27.1 (27A9275), SDK 27.0, Swift 6.4, deployment target macOS 14. This is unpublished work on top of ZoomTime 0.3.4. No release, installed-app replacement, invitation or tailnet change was performed.

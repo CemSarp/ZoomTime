@@ -1,5 +1,16 @@
 # ZoomTime handoff
 
+## Stealth screen sharing (M2 one-shot) — 2026-12-23 (branch `feature/stealth-screen-sharing`, unpublished)
+
+Implements the top-priority "invisible" screen sharing on top of the merged partner-screen-sharing work (merge `f86e479`, v0.12.0 structure). Commits `cff79ba` (native M2) and `0ac8153` (wiring). Nothing pushed; no installed-app replacement.
+
+- **Native (`native/screen-capture/Sources.swift`):** `Selection.stealth: Bool?`; new `CaptureSource` protocol; `StealthSource` polls one-shot `CGDisplayCreateImage`/`CGWindowListCreateImage` (~66 ms, ~15 fps) and feeds the existing layers → `CompositeFrameRenderer` → `VideoEncoder` → `PipeTransport` pipeline. `select()` builds it when `stealth` is set.
+- **Watcher-flag evidence (this Mac, macOS 27.2.1 / 26B131, arm64):** a probe read `SLSIsScreenWatcherPresent` at baseline / during one-shot polling / during an SCStream / after stream stop → `false` / **`false`** / `true` / `false`. The one-shot path leaves the flag clear, so captured apps/websites cannot observe the capture. Evidence: `out/verification/stealth/watcher-flag.txt`.
+- **TypeScript:** `CaptureSelection.stealth?: boolean` + validation (`src/screen-capture.ts`); `desktopSourceToSelection` maps desktopCapturer ids to a selection (`src/screen-source.ts`, unit-tested; ids empirically confirmed against `CGMainDisplayID`/CGWindowID).
+- **Renderer (`src/ui/store.ts`, `src/ui/Dialogs.tsx`):** share picker gains a **Capture method** selector — Invisible (default, M2), Native (SCStream + M1 indicator exclusion), Standard (Chromium). `confirmShareSource` dispatches on it; native modes start the helper with `--transport=pipe`, relay fd-3 frames into `ScreenShare`, and hand its canvas track to the call engine. Teardown tied to the track's `ended` event plus startup failure and a 20 s timeout.
+- **Tests:** `test:capture` `stealth-transport` (43 frames/~3 s, keyframe + SPS/PPS intact); `tests/screen-source.test.ts`. Unit suite 175/175; `typecheck` and `lint` clean.
+- **Pending physical gates:** Netflix matrix (E2 playback), two-Mac/two-network delivery of the stealth track, TCC continuity after reset, long-session behavior on the one-shot path. See `docs/SCREEN_CAPTURE.md` and the plan's Phase 4 section.
+
 ## Screen-share PiP controls, Cinema Fullscreen, bitrates/bandwidth & notch widget fix (`v0.12.0`) — 2026-12-22
 
 Implemented all 6 user-requested UX, media, and macOS window improvements while keeping `CALL_PROTOCOL_VERSION = 3`, all 58 `window.zoomtime` preload keys, and zero security regressions:

@@ -3,7 +3,8 @@
 Date: 2026-12-17, re-analyzed against v0.8.0 on 2026-12-18. Status: **Phase 0 complete;
 Step 1 (native transport + indicator exclusion), Step 2 (main-process call-session capture
 + frame relay), Step 3 (bridge methods) and Step 4 (renderer decode helper + generated-media
-decode check) implemented and verified on 2026-12-18.**
+decode check) implemented and verified on 2026-12-18. Phase 4 (M2 stealth) implemented and
+wired on 2026-12-23 on branch `feature/stealth-screen-sharing`; see the Phase 4 section.**
 This extends the 2026-10-17 native screen-capture scope revision, which explicitly deferred
 partner transmission ("Partner screen transmission is not implemented", confirmed again in
 the v0.7.0 and v0.8.0 release notes).
@@ -89,6 +90,40 @@ The `VERIFICATION.md` 30.019s bounded-recovery pass predates that commit (`6a7bd
 2026-10-14). `test:media` is not a per-step gate, and the Step 4 screen-share decode check
 passes before this phase. A focused engine fix — bounded recovery must survive a generation
 change — is pending and tracked separately from this feature.
+
+## Phase 4 status (2026-12-23) — M2 stealth implemented and wired
+
+Branch `feature/stealth-screen-sharing` (commits `cff79ba`, `0ac8153`), built on the merged
+`feature/partner-screen-sharing` work (merge `f86e479`, v0.12.0 structure).
+
+- **Native (`native/screen-capture/Sources.swift`):** `Selection` gains `stealth: Bool?`; a new
+  `CaptureSource` protocol lets `StealthSource` (one-shot `CGDisplayCreateImage`/
+  `CGWindowListCreateImage` polling at ~66 ms) feed the same `changed` callback → layers →
+  `CompositeFrameRenderer` → `VideoEncoder` → `PipeTransport` pipeline as the SCStream path.
+  `select()` builds a `StealthSource` when `stealth` is set. `CompositeFrameRenderer.render`
+  already auto-scales any CIImage to the tile, so native-resolution one-shot output composites
+  correctly.
+- **Watcher-flag evidence (this Mac):** a probe read `SLSIsScreenWatcherPresent` at baseline,
+  during one-shot polling, during an SCStream, and after stream stop: `false`, **`false`**,
+  `true`, `false`. The one-shot path leaves the flag clear — the only in-app path that leaves
+  captured apps/websites unable to tell a capture is happening. Evidence:
+  `out/verification/stealth/watcher-flag.txt`.
+- **TypeScript (`src/screen-capture.ts`, `src/screen-source.ts`):** `CaptureSelection` gains
+  `stealth?: boolean`; `captureSelection` validation accepts the key. `desktopSourceToSelection`
+  maps desktopCapturer ids (`screen:<id>:<y>`, `window:<id>:<pid>`) to a `CaptureSelection`
+  (empirically confirmed: `screen:1:0` ↔ `CGMainDisplayID` 1, `window:13964:0` ↔ CGWindowID
+  13964), with unit tests.
+- **Renderer (`src/ui/store.ts`, `src/ui/Dialogs.tsx`):** the share picker gains a
+  **Capture method** selector — Invisible (default, M2 one-shot), Native (SCStream + M1
+  indicator exclusion) and Standard (Chromium `getDisplayMedia`). `confirmShareSource` dispatches
+  on it; the native modes start the helper with `--transport=pipe`, relay fd-3 frames into
+  `ScreenShare`, and hand its canvas track to the call engine. Teardown is tied to the track's
+  `ended` event plus startup failure and a 20 s timeout, so the helper never outlives the share.
+- **Tests:** `test:capture` gains `stealth-transport` (43 frames/~3 s, 1 keyframe, SPS/PPS
+  intact); `tests/screen-source.test.ts` covers the id mapping. Unit suite 175/175; `typecheck`
+  and `lint` clean.
+- **Pending physical gates:** Netflix matrix (E2 playback), two-Mac/two-network delivery of the
+  stealth track, TCC continuity after reset, and long-session behavior on the one-shot path.
 
 ## 0. Baseline update — what changed since the 2026-12-17 analysis (v0.6.0 → v0.8.0)
 
