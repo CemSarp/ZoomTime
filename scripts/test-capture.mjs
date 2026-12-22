@@ -24,10 +24,10 @@ execFileSync('xcrun', ['swiftc', ...swiftCommon,
   'native/screen-capture/Pipeline.swift', 'native/screen-capture/Sources.swift', 'native/screen-capture/Probe.swift',
   'native/screen-capture/Main.swift', '-o', helper], { stdio: 'inherit' });
 
-function pipeTest() {
+function pipeTest(selection, testName) {
   return new Promise((resolveTest) => {
-    const output = join(run, 'pipe.h264');
-    const child = spawn(helper, ['capture', JSON.stringify({ kind: 'display', ids: [1], quality: '480p' }), output, '--transport=pipe'], {
+    const output = join(run, `${testName}.h264`);
+    const child = spawn(helper, ['capture', JSON.stringify(selection), output, '--transport=pipe'], {
       stdio: ['pipe', 'pipe', 'pipe', 'pipe'],
     });
     let buf = Buffer.alloc(0);
@@ -76,24 +76,34 @@ function pipeTest() {
     child.on('close', () => {
       clearTimeout(stop);
       clearTimeout(kill);
-      if (permissionDenied) return resolveTest({ test: 'pipe-transport', status: 'skipped', reason: 'no-screen-permission' });
-      if (frames === 0) return resolveTest({ test: 'pipe-transport', status: 'skipped', reason: otherError || 'no-frames' });
+      if (permissionDenied) return resolveTest({ test: testName, status: 'skipped', reason: 'no-screen-permission' });
+      if (frames === 0) return resolveTest({ test: testName, status: 'skipped', reason: otherError || 'no-frames' });
       const ok = frames > 0 && keyframes >= 1 && spsPps;
-      resolveTest({ test: 'pipe-transport', status: ok ? 'pass' : 'fail', frames, keyframes, spsPps, bytes });
+      resolveTest({ test: testName, status: ok ? 'pass' : 'fail', frames, keyframes, spsPps, bytes });
     });
     child.on('error', (error) => {
       clearTimeout(stop);
       clearTimeout(kill);
-      resolveTest({ test: 'pipe-transport', status: 'skipped', reason: String(error).slice(0, 200) });
+      resolveTest({ test: testName, status: 'skipped', reason: String(error).slice(0, 200) });
     });
   });
 }
 
-const pipeResult = await pipeTest();
+const pipeResult = await pipeTest({ kind: 'display', ids: [1], quality: '480p' }, 'pipe-transport');
 writeFileSync(join(run, 'pipe-result.json'), JSON.stringify(pipeResult, null, 2), { mode: 0o600 });
 console.log(JSON.stringify(pipeResult));
 if (pipeResult.status === 'fail') {
   console.error('Pipe-transport test failed.');
+  process.exit(1);
+}
+
+// 3) M2 one-shot stealth test: the same frame contract, but captured with
+//    CGDisplayCreateImage polling (no SCStream), proving the flag-avoiding path encodes.
+const stealthResult = await pipeTest({ kind: 'display', ids: [1], quality: '480p', stealth: true }, 'stealth-transport');
+writeFileSync(join(run, 'stealth-result.json'), JSON.stringify(stealthResult, null, 2), { mode: 0o600 });
+console.log(JSON.stringify(stealthResult));
+if (stealthResult.status === 'fail') {
+  console.error('Stealth-transport test failed.');
   process.exit(1);
 }
 console.log(`Evidence: ${run}`);

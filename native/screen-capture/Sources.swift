@@ -6,6 +6,13 @@ struct Selection: Codable {
     let kind: String
     let ids: [UInt32]
     let quality: String?
+    // When true, capture with one-shot CGDisplayCreateImage/CGWindowListCreateImage polling
+    // instead of an SCStream. A one-shot capture does not hold a capture stream, so it does
+    // not set the system screen-watcher flag (SLSIsScreenWatcherPresent) that other apps and
+    // websites can observe — the only in-app path that leaves Netflix/browsers unable to tell
+    // a capture is happening. Costs frame rate; the dot may appear since there is no content
+    // filter. Degrades gracefully to the stream path when unavailable.
+    let stealth: Bool?
     func validate() throws {
         guard (kind == "display" && ids.count == 1) || (kind == "window" && (1...4).contains(ids.count)),
               Set(ids).count == ids.count, ids.allSatisfy({ $0 > 0 }) else { throw CaptureFailure("Invalid source selection") }
@@ -49,7 +56,15 @@ func inventory(_ content: SCShareableContent) -> [String: Any] {
      }]
 }
 
-class ScreenCaptureSource: NSObject, SCStreamOutput, SCStreamDelegate {
+// A capture source produces frames by pushing CIImages through its `changed` callback. The
+// stream-backed ScreenCaptureSource (SCStream) and the one-shot StealthSource (M2) both feed
+// the same CapturePipeline layers/encoder/transport; only the frame-production mechanism differs.
+protocol CaptureSource: AnyObject {
+    func start() async throws
+    func stop() async
+}
+
+class ScreenCaptureSource: NSObject, SCStreamOutput, SCStreamDelegate, CaptureSource {
     private(set) var stream: SCStream!
     let queue: DispatchQueue
     let changed: (CIImage?, String) -> Void
@@ -136,6 +151,60 @@ final class WindowCaptureSource: ScreenCaptureSource {
     }
 }
 
+// M2 one-shot capture. Polls CGDisplayCreateImage/CGWindowListCreateImage instead of holding an
+// SCStream open. Phase 0 E1 proved a one-shot image capture does not set the system
+// screen-watcher flag (SLSIsScreenWatcherPresent) that apps and websites can observe, so a
+// protected player such as Netflix cannot tell a capture is happening — the top-priority
+// "invisible" path. Deprecated since macOS 15 but functional on this Mac. Trade-offs: roughly
+// 15 fps, and the privacy dot can appear because there is no SCContentFilter to exclude it.
+// Feeds the same `changed` callback, layers, encoder and transport as the stream sources.
+final class StealthSource: CaptureSource {
+    private let displayID: CGDirectDisplayID?
+    private let windowID: CGWindowID?
+    private let windowFrame: CGRect
+    private let queue: DispatchQueue
+    private let changed: (CIImage?, String) -> Void
+    private var timer: DispatchSourceTimer?
+    private var polling = false
+
+    init(displayID: CGDirectDisplayID, queue: DispatchQueue, changed: @escaping (CIImage?, String) -> Void) {
+        self.displayID = displayID; self.windowID = nil; self.windowFrame = .null
+        self.queue = queue; self.changed = changed
+    }
+    init(windowID: CGWindowID, frame: CGRect, queue: DispatchQueue, changed: @escaping (CIImage?, String) -> Void) {
+        self.displayID = nil; self.windowID = windowID; self.windowFrame = frame
+        self.queue = queue; self.changed = changed
+    }
+    func start() async throws {
+        let timer = DispatchSource.makeTimerSource(queue: queue)
+        timer.schedule(deadline: .now(), repeating: .milliseconds(66), leeway: .milliseconds(15))
+        timer.setEventHandler { [weak self] in self?.poll() }
+        self.timer = timer
+        timer.resume()
+    }
+    func stop() async {
+        timer?.cancel()
+        timer = nil
+    }
+    // One in-flight capture at a time; a slow grab simply skips the next tick rather than
+    // queueing. The image is produced off the capture queue and handed back through it so the
+    // `changed` callback and the pipeline's generation guards stay on a single serial queue.
+    private func poll() {
+        guard !polling else { return }
+        polling = true
+        DispatchQueue.global(qos: .userInteractive).async { [weak self] in
+            guard let self else { return }
+            let shot: CGImage?
+            if let displayID = self.displayID { shot = CGDisplayCreateImage(displayID) }
+            else if let windowID = self.windowID { shot = CGWindowListCreateImage(self.windowFrame, .optionIncludingWindow, windowID, [.boundsIgnoreFraming, .bestResolution]) }
+            else { shot = nil }
+            let image = shot.map { CIImage(cgImage: $0) }
+            let status = image != nil ? "stealth: complete" : "stealth: no-frame"
+            self.queue.async { self.polling = false; self.changed(image, status) }
+        }
+    }
+}
+
 final class CapturePipeline {
     private let queue = DispatchQueue(label: "com.cemsarp.zoomtime.capture", qos: .userInteractive)
     private let pngQueue = DispatchQueue(label: "com.cemsarp.zoomtime.capture.png", qos: .utility)
@@ -143,7 +212,7 @@ final class CapturePipeline {
     private let encoder: VideoEncoder
     private let width: Int
     private let height: Int
-    private var sources: [ScreenCaptureSource] = []
+    private var sources: [any CaptureSource] = []
     private var layers: [CIImage?] = [], statuses: [String] = [], receivedFrames: [Bool] = []
     private var timer: DispatchSourceTimer?
     private var generation = 0, nextGeneration = 0, frame = 0, ticksSinceEncode = 0
@@ -171,7 +240,7 @@ final class CapturePipeline {
         let columns = selection.ids.count == 1 ? 1 : 2, rows = selection.ids.count > 2 ? 2 : 1
         let tileWidth = max(2, (width / columns) & ~1), tileHeight = max(2, (height / rows) & ~1)
         let nextEpoch = queue.sync { nextGeneration += 1; return nextGeneration }
-        var nextSources: [ScreenCaptureSource] = []
+        var nextSources: [any CaptureSource] = []
         var stagedLayers = Array<CIImage?>(repeating: nil, count: selection.ids.count)
         var stagedStatuses = Array(repeating: "waiting", count: selection.ids.count)
         var stagedReceived = Array(repeating: false, count: selection.ids.count)
@@ -187,8 +256,14 @@ final class CapturePipeline {
                         if image != nil { stagedReceived[index] = true }
                     }
                 }
-                let source: ScreenCaptureSource
-                if selection.kind == "display" { source = try StandardScreenCaptureSource(display: content.displays.first { $0.displayID == id }!, excludedApplications: content.applications.filter { !allowedCaptureApplication($0.bundleIdentifier) }, width: tileWidth, height: tileHeight, queue: queue, changed: callback) }
+                let source: any CaptureSource
+                if selection.stealth == true {
+                    // M2 one-shot path: no SCStream, so no content filter and no indicator
+                    // exclusion — the dot may appear, but the screen-watcher flag stays clear.
+                    if selection.kind == "display" { source = StealthSource(displayID: CGDirectDisplayID(id), queue: queue, changed: callback) }
+                    else { let window = content.windows.first { $0.windowID == id }!; source = StealthSource(windowID: CGWindowID(id), frame: window.frame, queue: queue, changed: callback) }
+                }
+                else if selection.kind == "display" { source = try StandardScreenCaptureSource(display: content.displays.first { $0.displayID == id }!, excludedApplications: content.applications.filter { !allowedCaptureApplication($0.bundleIdentifier) }, width: tileWidth, height: tileHeight, queue: queue, changed: callback) }
                 else { source = try WindowCaptureSource(window: content.windows.first { $0.windowID == id }!, width: tileWidth, height: tileHeight, queue: queue, changed: callback) }
                 nextSources.append(source); try await source.start()
                 if let standard = source as? StandardScreenCaptureSource {
