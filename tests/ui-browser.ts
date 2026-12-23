@@ -2,7 +2,7 @@ import { decodePreferences } from '../src/preferences.ts';
 import { emptyCallingState, type CallingEvent, type NetworkBackendState } from '../src/calling-state.ts';
 import type { ZoomTimeBridge, WindowState } from '../src/bridge.ts';
 import type { UpdateState } from '../src/updater/feed.ts';
-import type { ScreenCaptureState } from '../src/screen-capture.ts';
+import type { CallCaptureState, ScreenCaptureState } from '../src/screen-capture.ts';
 import { MediaPeer } from '../src/media-peer.ts';
 
 declare global { interface Window { uiHarness: { resize(width: number, height: number): Promise<void>; snapshot(name: string): Promise<void>; theme(value: 'light' | 'dark'): Promise<void>; result(value: unknown): void } } }
@@ -17,7 +17,7 @@ const pass = (name: string) => results.push(name);
 const self = '00000000-0000-4000-8000-000000000005';
 let calling = emptyCallingState();
 let state: WindowState = { mode: 'normal', bounds: { x: 0, y: 0, width: 900, height: 700 }, preferences: decodePreferences(null), preferencesError: false, fullScreen: false, minimized: false, alwaysOnTop: false };
-let callEvent: (event: CallingEvent) => void = () => {}, windowEvent: (state: WindowState) => void = () => {}, updateEvent: (state: UpdateState) => void = () => {}, captureEvent: (state: ScreenCaptureState) => void = () => {}, networkEvent: (state: NetworkBackendState) => void = () => {};
+let callEvent: (event: CallingEvent) => void = () => {}, windowEvent: (state: WindowState) => void = () => {}, updateEvent: (state: UpdateState) => void = () => {}, captureEvent: (state: ScreenCaptureState) => void = () => {}, callCaptureEvent: (state: CallCaptureState) => void = () => {}, networkEvent: (state: NetworkBackendState) => void = () => {};
 let networkBackend: NetworkBackendState = { mode: 'embedded', status: 'running', dnsName: 'zoomtime-test1234.tail.ts.net', certAvailable: true, hasAuthUrl: false, hostListening: true, message: 'Built-in Tailscale connected.' };
 let update: UpdateState = { currentVersion: '0.5.0', status: 'idle', message: 'Updates are checked only when you ask.' };
 let capture: ScreenCaptureState = { active: false, busy: false, canReveal: false, message: 'Screen capture is off.' };
@@ -32,7 +32,7 @@ function join(count: number, operationId = 'ui-operation'): void {
     pairs: members.slice(1).map(id => ({ id: `pair-${id}`, a: id, b: self, offererId: id, generation: 1, phase: 'connecting' })) }; emit();
 }
 const bridge: ZoomTimeBridge = {
-  listCallScreenSources: async () => [{ id: 'screen:fixture', name: 'Fixture screen' }],
+  listCallScreenSources: async () => [{ id: 'screen:1:0', name: 'Fixture screen' }],
   chooseCallScreenSource: async () => { record('choose-screen'); },
   readUpdateNotes: async version => {
     record('update-read');
@@ -76,7 +76,7 @@ const bridge: ZoomTimeBridge = {
   discoverScreenSources: async request => { record(request ? 'screen-request' : 'screen-refresh'); return { displays: [{ id: 1, width: 1920, height: 1080 }], windows: [] }; },
   startScreenCapture: async () => { record('screen-start'); capture = { ...capture, active: true, canReveal: true, message: 'Synthetic diagnostic running' }; captureEvent(capture); },
   stopScreenCapture: async () => { record('screen-stop'); capture = { ...capture, active: false, message: 'Screen capture is off.' }; captureEvent(capture); }, revealScreenCapture: async () => { record('screen-reveal'); },
-  startCallScreenCapture: async () => { record('screen-call-start'); }, stopCallScreenCapture: async () => { record('screen-call-stop'); }, onCallScreenCaptureState: () => () => {}, onScreenFrame: () => () => {},
+  startCallScreenCapture: async (sel) => { record(`screen-call-start:${sel.stealth ? 'stealth' : 'native'}`); throw new Error('Fixture native helper timed out'); }, stopCallScreenCapture: async () => { record('screen-call-stop'); }, onCallScreenCaptureState: fn => { callCaptureEvent = fn; return () => {}; }, onScreenFrame: () => () => {},
   checkForUpdates: async () => { record('update-check'); update = { ...update, status: 'available', version: '0.5.1', message: 'Synthetic update available' }; updateEvent(update); },
   downloadUpdate: async () => { record('update-download'); update = { ...update, status: 'ready', message: 'Synthetic update staged' }; updateEvent(update); },
   installUpdate: async () => { record('update-install'); throw Error('Finish your call before restarting.'); }, revealUpdate: async () => { record('update-reveal'); throw Error('Synthetic recovery error'); },
@@ -94,7 +94,7 @@ const settleTheme = async (theme: 'light' | 'dark') => {
 async function run(): Promise<void> {
   await import('../src/renderer.ts'); await wait(() => document.body.dataset.mode === 'normal', 'Renderer initialized');
   assert($('mini-people').hidden, 'Unpaired People action hidden'); assert($('mini-mute').disabled && $('mini-camera').disabled, 'No capture controls before a call');
-  assert(document.querySelectorAll('button').length === 69, `Audit every static button (got ${document.querySelectorAll('button').length})`);
+  assert(document.querySelectorAll('button').length === 71, `Audit every static button (got ${document.querySelectorAll('button').length})`);
   assert(
     [...document.querySelectorAll('button')].every((b) => !/(\.\.\.|…)$/.test(b.textContent?.trim() ?? '')),
     'Action button labels must not end with trailing ellipses',
@@ -103,7 +103,7 @@ async function run(): Promise<void> {
   await settleTheme('light'); await window.uiHarness.snapshot('onboarding-light');
   await settleTheme('dark'); await window.uiHarness.snapshot('onboarding-dark');
   await settleTheme('light');
-  pass('69 static button handlers inventoried with clean labels; unpaired disabled actions');
+  pass('71 static button handlers inventoried with clean labels; unpaired disabled actions');
   click('host'); await wait(() => !document.querySelector('#contacts button:disabled'), 'Host setup completes');
   assert($('retry').hidden, 'Online retry is redundant'); assert($('add-member').disabled, 'Capacity disables add');
   await settleTheme('light'); await window.uiHarness.snapshot('paired-light');
@@ -166,8 +166,19 @@ async function run(): Promise<void> {
   navigator.mediaDevices.getDisplayMedia = async () => screenStream;
   click('share-screen');
   await wait(() => $<HTMLSelectElement>('call-screen-source').options.length === 2, 'Screen picker displays an explicit source choice');
+  assert($<HTMLSelectElement>('share-capture-mode').value === 'stealth', 'Share picker defaults to Invisible (stealth) capture');
   assert($('confirm-share').disabled, 'Capture cannot start before choosing a source');
-  change('call-screen-source', 'screen:fixture');
+  click('open-streaming-browser'); await wait(() => operations.includes('streaming-browser'), 'Streaming browser launch button routes to bridge');
+  assert($('share-drm-hint').hidden, 'DRM hint stays hidden until protected content is detected');
+  callCaptureEvent({ active: true, busy: false, message: 'Sharing', statistics: { protectedContent: 'detected: DRM' } });
+  assert(!$('share-drm-hint').hidden, 'DRM hint appears when call capture reports protected content');
+  callCaptureEvent({ active: false, busy: false, message: 'Screen sharing stopped.' });
+  assert($('share-drm-hint').hidden, 'DRM hint clears when call capture stops');
+  change('call-screen-source', 'screen:1:0');
+  click('confirm-share');
+  await wait(() => operations.includes('screen-call-start:stealth') && $('share-picker-status').textContent?.includes('Fixture native helper timed out'), 'Stealth mode invokes native call capture and surfaces real startup errors without wiping source list');
+  assert($<HTMLSelectElement>('call-screen-source').options.length === 2, 'Transient startup failure preserves source list for quick retry or mode switch');
+  change('share-capture-mode', 'standard');
   click('confirm-share');
   await wait(() => !$<HTMLDialogElement>('share-picker').open && !$('screen-sharing-indicator').hidden, 'Sharing closes the picker and shows an indicator');
   assert(operations.includes('choose-screen') && video.srcObject === stream, 'Screen choice keeps the camera stream');

@@ -11,7 +11,7 @@ import { GroupVideoView } from '../call-view.ts';
 import { emptyCallingState, type CallingState, type NetworkBackendState, type StartCall } from '../calling-state.ts';
 import type { UpdateState } from '../updater/feed.ts';
 import type { CallScreenSource, WindowState } from '../bridge.ts';
-import type { CaptureSources, ScreenCaptureState } from '../screen-capture.ts';
+import type { CallCaptureState, CaptureSources, ScreenCaptureState } from '../screen-capture.ts';
 import { protectedContentDetected } from '../protected-content.ts';
 
 export const rendererSession = crypto.randomUUID();
@@ -62,6 +62,9 @@ export const captureState = signal<ScreenCaptureState>({
   active: false, busy: false, canReveal: false,
   message: 'Screen capture is off. Protected video capture is unsupported.',
 });
+export const callCaptureState = signal<CallCaptureState>({
+  active: false, busy: false, message: 'Screen sharing is off.',
+});
 export const captureSources = signal<CaptureSources>({ displays: [], windows: [] });
 export const captureKind = signal<'display' | 'window'>('display');
 export const captureSelectedIds = signal<number[]>([]);
@@ -91,6 +94,7 @@ let preferencesTimer: ReturnType<typeof setTimeout> | undefined;
 let tickTimer: ReturnType<typeof setInterval> | undefined;
 let midnightTimer: ReturnType<typeof setTimeout> | undefined;
 let resizingPreview = false;
+let nativeShareActive = false;
 
 export let videos!: GroupVideoView;
 export let media!: MediaCall;
@@ -241,7 +245,9 @@ export const statisticsText = computed(() => {
 // macOS 15+ blanks DRM-tagged video frames for every screen-capture API. The native helper
 // reports the protected-content marker; when present the UI explains the black video region
 // and offers a software-composited streaming browser whose video frames stay capturable.
-export const drmProtected = computed(() => protectedContentDetected(captureState.value.statistics));
+export const drmProtected = computed(
+  () => protectedContentDetected(captureState.value.statistics) || protectedContentDetected(callCaptureState.value.statistics),
+);
 
 export const streamingBrowserBusy = signal(false);
 export async function openStreamingBrowser(target: 'auto' | 'safari' = 'auto'): Promise<void> {
@@ -440,26 +446,55 @@ export function openShareOrStop(): void {
 // Capture the selected source through the native helper: start it with the pipe transport,
 // decode its H.264 frames into a canvas-backed track, and hand that track to the call engine.
 // Teardown is tied to the track's 'ended' event (fired by stopScreenShare and by media.stop on
-// call end) and is also performed if startup fails or times out, so the helper never outlives
-// the share. `stealth` selects the M2 one-shot path (no screen-watcher flag).
+// call end), to post-start decoder/helper failures, and to startup failure or a 20 s timeout,
+// so the helper never outlives the share. `stealth` selects the M2 one-shot path.
 async function nativeCapture(id: string, quality: ScreenQuality, stealth: boolean): Promise<MediaStream> {
   const selection = desktopSourceToSelection(id);
   if (!selection) throw new Error('The selected screen or window is unavailable.');
   let resolveTrack!: (track: MediaStreamTrack) => void;
   let rejectTrack!: (error: Error) => void;
-  const trackReady = new Promise<MediaStreamTrack>((resolve, reject) => { resolveTrack = resolve; rejectTrack = reject; });
+  let settled = false;
+  let cleaned = false;
+  let timeoutTimer: ReturnType<typeof setTimeout> | undefined;
+  const trackReady = new Promise<MediaStreamTrack>((resolve, reject) => {
+    resolveTrack = (track) => { settled = true; resolve(track); };
+    rejectTrack = (error) => { settled = true; reject(error); };
+  });
   const screenShare = new ScreenShare({
     onTrack: (track) => resolveTrack(track),
-    onError: (error) => rejectTrack(error),
+    onError: (error) => {
+      if (!settled) rejectTrack(error);
+      else {
+        cleanup();
+        media.stopScreenShare('Screen sharing stopped due to a video decode error. Retry sharing.');
+      }
+    },
   });
   const unsubscribe = window.zoomtime.onScreenFrame((frame, keyframe) => screenShare.push(frame, keyframe));
-  const cleanup = () => { unsubscribe(); screenShare.stop(); void window.zoomtime.stopCallScreenCapture(); };
+  const cleanup = () => {
+    if (cleaned) return;
+    cleaned = true;
+    clearTimeout(timeoutTimer);
+    timeoutTimer = undefined;
+    nativeShareActive = false;
+    unsubscribe();
+    screenShare.stop();
+    void window.zoomtime.stopCallScreenCapture();
+  };
   try {
     await window.zoomtime.startCallScreenCapture({ ...selection, quality, stealth });
     const track = await Promise.race([
       trackReady,
-      new Promise<never>((_, reject) => setTimeout(() => reject(new Error('Screen share did not start. Check Screen Recording in System Settings, then retry.')), 20_000)),
+      new Promise<never>((_, reject) => {
+        timeoutTimer = setTimeout(
+          () => reject(new Error('Screen share did not start. Check Screen Recording in System Settings, then retry.')),
+          20_000,
+        );
+      }),
     ]);
+    clearTimeout(timeoutTimer);
+    timeoutTimer = undefined;
+    nativeShareActive = true;
     track.addEventListener('ended', cleanup, { once: true });
     return new MediaStream([track]);
   } catch (error) {
@@ -479,11 +514,17 @@ export function confirmShareSource(): void {
     if (mode === 'standard') return navigator.mediaDevices.getDisplayMedia(screenShareConstraints(quality));
     return nativeCapture(id, quality, mode === 'stealth');
   }).then(() => { if (picker.open && mediaState.value.sharing) picker.close(); })
-    .catch(() => {
-      if (picker.open) batch(() => {
-        shareSources.value = []; shareSelectedId.value = '';
-        shareStatus.value = 'Could not share this source. Check Screen Recording in System Settings, then close this picker and try again.';
-      });
+    .catch((cause) => {
+      if (picker.open) {
+        const message = cleanError(cause, 'Could not share this source. Check Screen Recording in System Settings and retry.');
+        batch(() => {
+          if (/permission|not authorized|unavailable|no longer available/i.test(message)) {
+            shareSources.value = [];
+            shareSelectedId.value = '';
+          }
+          shareStatus.value = message;
+        });
+      }
     }).finally(() => { shareStarting.value = false; });
 }
 
@@ -608,6 +649,7 @@ export function bootRenderer(): void {
     clearInterval(tickTimer); clearTimeout(toastTimer); clearTimeout(copiedTimer); clearTimeout(midnightTimer);
     void check.stop(); media.stop();
     if (captureState.value.active || captureState.value.busy || captureDiscovering.value) void window.zoomtime.stopScreenCapture();
+    if (nativeShareActive) void window.zoomtime.stopCallScreenCapture();
   });
 
   // Live IPC subscriptions + single hydration guard (no per-channel race booleans)
@@ -618,6 +660,13 @@ export function bootRenderer(): void {
   window.zoomtime.onState((s) => { seen.add('win'); applyWindow(s); });
   window.zoomtime.onCallHistory((entries) => { seen.add('history'); callHistory.value = entries; });
   window.zoomtime.onScreenCaptureState((s) => { seen.add('capture'); captureState.value = s; });
+  window.zoomtime.onCallScreenCaptureState((s) => {
+    callCaptureState.value = s;
+    if (!s.active && !s.busy && nativeShareActive && mediaState.value.sharing) {
+      nativeShareActive = false;
+      media.stopScreenShare(s.message !== 'Screen sharing stopped.' ? s.message : undefined);
+    }
+  });
   window.zoomtime.onCallEvent((event) => {
     if (event.type === 'state') { seen.add('call'); applyCalling(event.state); }
     else if (event.type === 'stop') { if (checkState.value.active || checkState.value.capturing) void check.stop(event.reason); media.stop(event.reason); }

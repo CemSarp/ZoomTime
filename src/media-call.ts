@@ -67,6 +67,7 @@ export class MediaCall {
     this.bridge = bridge;
     this.view = view;
     navigator.mediaDevices.addEventListener('devicechange', () => {
+      if (!this.stream) return;
       clearTimeout(this.deviceTimer);
       this.deviceTimer = setTimeout(() => { this.deviceTimer = undefined; this.checkDevices(); }, 250);
     });
@@ -151,7 +152,13 @@ export class MediaCall {
   }
 
   private changed(): void {
-    const states = [...this.peers.values()].map((p) => p.state);
+    const peers: Record<string, MediaPeerState> = {};
+    const states: MediaPeerState[] = [];
+    for (const [id, peer] of this.peers) {
+      const s = peer.state;
+      peers[id] = s;
+      states.push(s);
+    }
     if (states.length) {
       const connected = states.filter((p) => p.connection === 'connected' && !p.stale).length;
       this.value.connection = connected === states.length ? 'connected' : connected ? 'degraded' : states.every((p) => p.connection === 'failed') ? 'failed' : 'connecting';
@@ -168,7 +175,7 @@ export class MediaCall {
       cameraReceiveKbps: sum('cameraReceiveKbps'), screenReceiveKbps: sum('screenReceiveKbps'),
       screenWidth: this.screen?.track.getSettings().width ?? 0, screenHeight: this.screen?.track.getSettings().height ?? 0,
     };
-    this.view.changed(this.state);
+    this.view.changed({ ...this.value, stats: { ...this.value.stats }, peers });
   }
 
   private mediaStatus(): void {

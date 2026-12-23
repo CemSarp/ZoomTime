@@ -70,11 +70,11 @@ export function Dialogs() {
         </select>
         <label for="share-capture-mode">Capture method</label>
         <select id="share-capture-mode" value={shareCaptureMode.value} disabled={shareStarting.value} onChange={(e) => { shareCaptureMode.value = e.currentTarget.value as ShareCaptureMode; }}>
-          <option value="stealth">Invisible (apps can't tell)</option>
-          <option value="native">Native (higher frame rate)</option>
+          <option value="stealth">Invisible (apps can’t tell)</option>
+          <option value="native">Native (hides recording dot)</option>
           <option value="standard">Standard (Chromium)</option>
         </select>
-        <p class="hint">{shareCaptureMode.value === 'stealth' ? 'Captured apps and websites cannot detect the screen sharing. Lower frame rate; the screen-recording indicator may still appear.' : shareCaptureMode.value === 'native' ? 'Uses the native helper with the recording indicator hidden. Higher frame rate, but some apps may detect the capture.' : 'Uses the browser screen-capture picker. Most compatible, but the recording indicator is shown.'}</p>
+        <p class="hint">{shareCaptureMode.value === 'stealth' ? 'Captured apps and websites cannot detect the screen sharing (up to ~30 fps). The screen-recording indicator may still appear.' : shareCaptureMode.value === 'native' ? 'Uses ScreenCaptureKit with the recording indicator hidden (~30 fps). Some apps may still detect the capture.' : 'Uses the browser screen-capture picker. Most compatible, but the recording indicator is shown.'}</p>
         <p id="share-picker-status" class="hint" role="status">{shareStatus.value}</p>
         <p id="share-drm-hint" class="hint" role="status" hidden={!drmProtected.value}>Protected (DRM) video detected: macOS blanks protected video for every screen-capture API. Open the streaming browser and play the title there so participants see real video.</p>
         <div class="dialog-actions">

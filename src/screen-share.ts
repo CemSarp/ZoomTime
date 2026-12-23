@@ -18,36 +18,56 @@ export interface H264ParameterSets {
 }
 
 // Split an Annex-B buffer into NAL units (start codes removed). Handles both 3-byte
-// (00 00 01) and 4-byte (00 00 00 01) start codes. Returned units are views into `data`.
+// (00 00 01) and 4-byte (00 00 00 01) start codes. Uses native TypedArray.indexOf(0)
+// scanning so large HD/QHD frames scan at SIMD speed. Returned units are views into `data`.
 export function splitAnnexB(data: Uint8Array): Uint8Array[] {
   const nals: Uint8Array[] = [];
   const n = data.length;
   let start = -1;
-  for (let i = 0; i + 2 < n; i++) {
-    if (data[i] !== 0 || data[i + 1] !== 0) continue;
+  let i = 0;
+  while (i + 2 < n) {
+    const z = data.indexOf(0, i);
+    if (z === -1 || z + 2 >= n) break;
+    if (data[z + 1] !== 0) {
+      i = z + 2;
+      continue;
+    }
     let codeLength = 0;
-    if (data[i + 2] === 1) codeLength = 3;
-    else if (i + 3 < n && data[i + 2] === 0 && data[i + 3] === 1) codeLength = 4;
-    else continue;
-    if (start >= 0) nals.push(data.subarray(start, i));
-    start = i + codeLength;
-    i += codeLength - 1;
+    if (data[z + 2] === 1) codeLength = 3;
+    else if (z + 3 < n && data[z + 2] === 0 && data[z + 3] === 1) codeLength = 4;
+    else {
+      i = z + 1;
+      continue;
+    }
+    if (start >= 0) nals.push(data.subarray(start, z));
+    start = z + codeLength;
+    i = start;
   }
   if (start >= 0 && start < n) nals.push(data.subarray(start, n));
   return nals;
 }
 
-// Extract the SPS (nal_unit_type 7) and PPS (nal_unit_type 8) from an Annex-B keyframe.
-export function extractParameterSets(keyframe: Uint8Array): H264ParameterSets | null {
+// Extract the SPS (nal_unit_type 7) and PPS (nal_unit_type 8) from NAL units or an Annex-B keyframe.
+export function extractParameterSetsFromNals(nals: readonly Uint8Array[]): H264ParameterSets | null {
   let sps: Uint8Array | null = null;
   let pps: Uint8Array | null = null;
-  for (const nal of splitAnnexB(keyframe)) {
+  for (const nal of nals) {
     if (nal.length === 0) continue;
     const type = nal[0] & 0x1f;
     if (type === 7) sps = nal;
     else if (type === 8) pps = nal;
   }
   return sps && pps ? { sps, pps } : null;
+}
+
+export function extractParameterSets(keyframe: Uint8Array): H264ParameterSets | null {
+  return extractParameterSetsFromNals(splitAnnexB(keyframe));
+}
+
+function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
 }
 
 // Derive the 'avc1.PPCCTT' codec string from an SPS NAL unit. sps[0] is the NAL header;
@@ -143,7 +163,6 @@ export interface ScreenShareHandlers {
 }
 
 const MAX_IN_FLIGHT = 8;
-const FRAME_RATE = 30;
 
 // Decode helper H.264 frames into a canvas-backed MediaStreamTrack. Idempotent teardown.
 export class ScreenShare {
@@ -151,6 +170,9 @@ export class ScreenShare {
   private readonly gate: FrameGate;
   private decoder: VideoDecoder | null = null;
   private config: VideoDecoderConfig | null = null;
+  private currentDescription: Uint8Array | null = null;
+  private scratch = new Uint8Array(0);
+  private scratchView: DataView | null = null;
   private canvas: HTMLCanvasElement | null = null;
   private context: CanvasRenderingContext2D | null = null;
   private stream: MediaStream | null = null;
@@ -167,38 +189,88 @@ export class ScreenShare {
     return this.decoder !== null;
   }
 
+  private packAvcc(nals: readonly Uint8Array[]): Uint8Array {
+    let total = 0;
+    for (const nal of nals) total += 4 + nal.length;
+    if (this.scratch.length < total) {
+      let nextSize = Math.max(65_536, this.scratch.length * 2);
+      while (nextSize < total) nextSize *= 2;
+      this.scratch = new Uint8Array(nextSize);
+      this.scratchView = new DataView(this.scratch.buffer);
+    }
+    const view = this.scratchView!;
+    let offset = 0;
+    for (const nal of nals) {
+      view.setUint32(offset, nal.length);
+      offset += 4;
+      this.scratch.set(nal, offset);
+      offset += nal.length;
+    }
+    return this.scratch.subarray(0, total);
+  }
+
   // Accept one relayed frame. Frames before the first decodable keyframe are ignored.
   push(frame: ArrayBuffer, keyframe: boolean): void {
     if (this.closed) return;
     const decision = this.gate.decide(keyframe);
     if (decision === 'drop') return;
-    if (decision === 'reset') this.resetDecoder();
     const data = new Uint8Array(frame);
-    if (!this.decoder) {
-      if (!keyframe) return;
-      const sets = extractParameterSets(data);
-      if (!sets) return;
-      try {
-        this.config = {
-          codec: avcCodecString(sets.sps),
-          description: avccRecord(sets.sps, sets.pps),
-        };
-        this.decoder = new VideoDecoder({
-          output: (videoFrame) => this.render(videoFrame),
-          error: (error) => this.fail(error),
-        });
-        this.decoder.configure(this.config);
-      } catch (error) {
-        this.fail(error instanceof Error ? error : new Error(String(error)));
-        return;
+    const nals = splitAnnexB(data);
+    if (!nals.length) return;
+    if (keyframe) {
+      const sets = extractParameterSetsFromNals(nals);
+      if (!this.decoder) {
+        if (!sets) return;
+        try {
+          const description = avccRecord(sets.sps, sets.pps);
+          this.currentDescription = description;
+          this.config = {
+            codec: avcCodecString(sets.sps),
+            description,
+            hardwareAcceleration: 'prefer-hardware',
+            optimizeForLatency: true,
+          };
+          this.decoder = new VideoDecoder({
+            output: (videoFrame) => this.render(videoFrame),
+            error: (error) => this.fail(error),
+          });
+          this.decoder.configure(this.config);
+        } catch (error) {
+          this.fail(error instanceof Error ? error : new Error(String(error)));
+          return;
+        }
+      } else {
+        const nextDesc = sets ? avccRecord(sets.sps, sets.pps) : null;
+        const paramsChanged = Boolean(
+          sets && nextDesc && (!this.currentDescription || !bytesEqual(nextDesc, this.currentDescription)),
+        );
+        if (paramsChanged && sets && nextDesc) {
+          this.currentDescription = nextDesc;
+          this.config = {
+            codec: avcCodecString(sets.sps),
+            description: nextDesc,
+            hardwareAcceleration: 'prefer-hardware',
+            optimizeForLatency: true,
+          };
+          this.resetDecoder();
+          if (this.closed) return;
+        } else if (decision === 'reset') {
+          this.resetDecoder();
+          if (this.closed) return;
+        }
       }
+    } else if (!this.decoder) {
+      return;
+    } else if (decision === 'reset') {
+      this.resetDecoder();
+      if (this.closed) return;
     }
     try {
       this.decoder.decode(
         new EncodedVideoChunk({
           type: keyframe ? 'key' : 'delta',
           timestamp: this.timestamp(),
-          data: annexBToAvcc(data),
+          data: this.packAvcc(nals),
         }),
       );
       this.gate.markFed();
@@ -220,19 +292,25 @@ export class ScreenShare {
       return;
     }
     try {
+      const width = videoFrame.displayWidth || videoFrame.codedWidth;
+      const height = videoFrame.displayHeight || videoFrame.codedHeight;
       if (!this.canvas) {
-        const width = videoFrame.displayWidth || videoFrame.codedWidth;
-        const height = videoFrame.displayHeight || videoFrame.codedHeight;
         const canvas = document.createElement('canvas');
         canvas.width = width;
         canvas.height = height;
-        const context = canvas.getContext('2d');
+        const context =
+          canvas.getContext('2d', { alpha: false, desynchronized: true }) ??
+          canvas.getContext('2d');
         if (!context) throw new Error('The screen-share canvas has no 2D context.');
         this.canvas = canvas;
         this.context = context;
-        this.stream = canvas.captureStream(FRAME_RATE);
+        // Event-driven captureStream() emits frames only when painted, avoiding idle 30 Hz jitter/CPU.
+        this.stream = canvas.captureStream();
         this.track = this.stream.getVideoTracks()[0] ?? null;
         if (this.track) this.handlers.onTrack(this.track);
+      } else if (width > 0 && height > 0 && (this.canvas.width !== width || this.canvas.height !== height)) {
+        this.canvas.width = width;
+        this.canvas.height = height;
       }
       this.context!.drawImage(
         videoFrame,
@@ -259,6 +337,8 @@ export class ScreenShare {
   }
 
   private fail(error: Error): void {
+    if (this.closed) return;
+    this.stop();
     this.handlers.onError?.(error);
   }
 
@@ -285,5 +365,8 @@ export class ScreenShare {
     }
     this.canvas = null;
     this.context = null;
+    this.currentDescription = null;
+    this.scratch = new Uint8Array(0);
+    this.scratchView = null;
   }
 }

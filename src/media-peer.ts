@@ -66,6 +66,7 @@ export class MediaPeer {
   private recoveryTimer: ReturnType<typeof setTimeout> | undefined;
   private recoveryRequested = false;
   private statsBusy = false;
+  private wasDetailed = false;
   private last = { at: 0, sent: 0, received: 0, camSent: 0, screenSent: 0, camRecv: 0, screenRecv: 0, frames: 0, screenFrames: 0, frameAt: Date.now() };
 
   constructor(options: PeerOptions) {
@@ -412,7 +413,8 @@ export class MediaPeer {
       if (this.value.stale) this.outage();
       else if (connected) { this.clearOutage(); this.confirmConnected(); }
       if (detailed) {
-        const kbps = (cur: number, prev: number) => (this.last.at && sec > 0 ? Math.max(0, Math.round(((cur - prev) * 8) / sec / 1000)) : 0);
+        const baseline = !this.wasDetailed || !this.last.at || sec <= 0 || sec > 5;
+        const kbps = (cur: number, prev: number) => (!baseline ? Math.max(0, Math.round(((cur - prev) * 8) / sec / 1000)) : 0);
         const sel = pair as Record<string, unknown> | undefined;
         const local = sel ? reports.get(String(sel.localCandidateId)) : null;
         const remote = sel ? reports.get(String(sel.remoteCandidateId)) : null;
@@ -428,9 +430,11 @@ export class MediaPeer {
           cameraSendKbps: kbps(camSent, this.last.camSent), screenSendKbps: kbps(screenSent, this.last.screenSent),
           cameraReceiveKbps: kbps(camRecv, this.last.camRecv), screenReceiveKbps: kbps(screenRecv, this.last.screenRecv),
         };
+        this.wasDetailed = true;
         this.last = { ...this.last, at: now, sent, received, camSent, screenSent, camRecv, screenRecv, frames, screenFrames };
         return true;
       }
+      this.wasDetailed = false;
       this.last = { ...this.last, frames, screenFrames };
       const audioChanged = (prevAudio === null) !== (this.value.audioLevel === null) ||
         (prevAudio !== null && this.value.audioLevel !== null && (prevAudio > 0.02 || this.value.audioLevel > 0.02));

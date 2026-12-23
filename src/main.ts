@@ -307,6 +307,8 @@ async function createWindow(): Promise<void> {
         syncHostListener();
         recordHistory(historyTracker.observe(event.state));
         const call = event.state.call, own = call?.members.find((m) => m.id === event.state.selfId);
+        if (callSources && callSources.callId !== call?.id) callSources = null;
+        if (selectedScreen && selectedScreen.callId !== call?.id) selectedScreen = null;
         if (call && own?.status === 'invited' && own.invitationId) {
           const caller = event.state.members.find((m) => m.id === call.callerId);
           const joinedCount = call.members.filter((m) => m.status === 'joined').length;
@@ -316,7 +318,10 @@ async function createWindow(): Promise<void> {
             tone: nameTone(call.callerId), preview: false,
           });
         } else if (activeIncoming && !activeIncoming.preview) dismissIncoming();
-      } else if (event.type === 'stop' && activeIncoming && !activeIncoming.preview) dismissIncoming();
+      } else if (event.type === 'stop') {
+        callSources = null; selectedScreen = null;
+        if (activeIncoming && !activeIncoming.preview) dismissIncoming();
+      }
       send('call:event', event);
     },
     47831,
@@ -460,7 +465,6 @@ async function createWindow(): Promise<void> {
     const source = callSources.entries.find((e) => e.id === id);
     if (!source) throw new Error('The selected screen or window is unavailable.');
     selectedScreen = { callId, source, expiresAt: Date.now() + 5000 };
-    callSources = null;
   });
   handle('screen:state', () => screenCapture.state);
   handle('screen:settings', () => screenCapture.openPermissionSettings(() => shell.openExternal('x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture')));

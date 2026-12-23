@@ -193,3 +193,20 @@ test('explicit stop reason is preserved when handleState subsequently observes c
   s.media.handleState(ended);
   assert.equal(s.media.state.error, 'Signaling recovery exceeded 30 seconds. Call ended.');
 });
+test('re-enabling detailed stats after an idle gap resets bitrate baseline instead of reporting a stale spike', async context => {
+  context.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'] });
+  const s = await setup(context, 2), peer = FakePeer.instances[0];
+  peer.connectionState = 'connected'; peer.onconnectionstatechange!();
+  peer.report.set('out', { type: 'outbound-rtp', kind: 'video', bytesSent: 100_000 });
+  context.mock.timers.tick(500); await drain();
+  s.media.setDetailedStats(false);
+  peer.report.set('out', { type: 'outbound-rtp', kind: 'video', bytesSent: 10_100_000 });
+  context.mock.timers.tick(10_000); await drain();
+  // First sample after re-enabling detailed stats establishes baseline (0 kbps), not a 10s spike.
+  s.media.setDetailedStats(true); await drain();
+  assert.equal(s.media.state.peers[id(2)].stats.sendKbps, 0);
+  // Next 500 ms tick reports exact instantaneous rate: 62_500 bytes / 0.5 s = 1000 kbps.
+  peer.report.set('out', { type: 'outbound-rtp', kind: 'video', bytesSent: 10_162_500 });
+  context.mock.timers.tick(500); await drain();
+  assert.equal(s.media.state.peers[id(2)].stats.sendKbps, 1000);
+});

@@ -102,7 +102,7 @@ function StageOverlay() {
         <h2 id="partner-title">{title}</h2>
         <p id="partner-detail">{detail}</p>
       </div>
-      <span id="mini-status" role="status" title={miniStatusText.value}>{miniStatusText}</span>
+      <span id="mini-status" role="status" title={windowState.value?.mode === 'mini' ? miniStatusText.value : undefined}>{miniStatusText}</span>
       <span id="screen-sharing-indicator" class="share-indicator" role="status" hidden={!m.sharing}>Sharing screen</span>
       <div class="mini-hover-apron" aria-hidden="true" />
       <div class="mini-controls" role="group" aria-label="Call and window controls">
