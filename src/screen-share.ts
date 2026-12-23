@@ -2,13 +2,20 @@
 //
 // The helper (native/screen-capture) streams length-prefixed Annex-B H.264 frames over
 // fd 3; the main process relays each frame here as (ArrayBuffer, keyframe). This module
-// parses the first keyframe's SPS/PPS, configures a WebCodecs VideoDecoder, draws decoded
-// VideoFrames to a canvas, and exposes canvas.captureStream()'s track so the existing
-// replaceTrack path can carry the screen like a camera.
+// parses the first keyframe's SPS/PPS, configures a hardware-preferred WebCodecs
+// VideoDecoder, and feeds decoded GPU VideoFrames directly into MediaStreamTrackGenerator
+// (zero <canvas>, zero NV12->RGBA->NV12 conversion, zero readback) with an automatic
+// canvas.captureStream() fallback when MediaStreamTrackGenerator is unavailable.
 //
 // The pure helpers below (splitAnnexB, extractParameterSets, avcCodecString, avccRecord,
 // annexBToAvcc, FrameGate) are environment-free and unit-tested in Node; the ScreenShare
-// class touches browser globals (VideoDecoder, canvas) only inside its methods.
+// class touches browser globals (VideoDecoder, MediaStreamTrackGenerator, canvas) only
+// inside its methods.
+
+interface VideoTrackGenerator extends MediaStreamTrack {
+  readonly writable: WritableStream<VideoFrame>;
+}
+type VideoTrackGeneratorCtor = new (init: { kind: 'video' }) => VideoTrackGenerator;
 
 export interface H264ParameterSets {
   /** SPS NAL unit, including its one-byte NAL header, without the start code. */
@@ -164,7 +171,8 @@ export interface ScreenShareHandlers {
 
 const MAX_IN_FLIGHT = 8;
 
-// Decode helper H.264 frames into a canvas-backed MediaStreamTrack. Idempotent teardown.
+// Decode helper H.264 frames into a direct VideoFrame MediaStreamTrack (with canvas fallback).
+// Idempotent teardown.
 export class ScreenShare {
   private readonly handlers: ScreenShareHandlers;
   private readonly gate: FrameGate;
@@ -173,6 +181,8 @@ export class ScreenShare {
   private currentDescription: Uint8Array | null = null;
   private scratch = new Uint8Array(0);
   private scratchView: DataView | null = null;
+  private generator: VideoTrackGenerator | null = null;
+  private writer: WritableStreamDefaultWriter<VideoFrame> | null = null;
   private canvas: HTMLCanvasElement | null = null;
   private context: CanvasRenderingContext2D | null = null;
   private stream: MediaStream | null = null;
@@ -292,23 +302,54 @@ export class ScreenShare {
       return;
     }
     try {
+      if (!this.track) {
+        const Generator = (globalThis as { MediaStreamTrackGenerator?: VideoTrackGeneratorCtor })
+          .MediaStreamTrackGenerator;
+        if (typeof Generator === 'function') {
+          // Zero-canvas fast path: feed hardware-decoded NV12 VideoFrames directly into WebRTC.
+          const generator = new Generator({ kind: 'video' });
+          this.generator = generator;
+          this.writer = generator.writable.getWriter();
+          this.track = generator;
+          this.handlers.onTrack(generator);
+        } else {
+          const width = videoFrame.displayWidth || videoFrame.codedWidth;
+          const height = videoFrame.displayHeight || videoFrame.codedHeight;
+          const canvas = document.createElement('canvas');
+          canvas.width = width;
+          canvas.height = height;
+          const context =
+            canvas.getContext('2d', { alpha: false, desynchronized: true }) ??
+            canvas.getContext('2d');
+          if (!context) throw new Error('The screen-share canvas has no 2D context.');
+          this.canvas = canvas;
+          this.context = context;
+          this.stream = canvas.captureStream();
+          this.track = this.stream.getVideoTracks()[0] ?? null;
+          if (this.track) this.handlers.onTrack(this.track);
+        }
+      }
+      if (this.writer) {
+        // Bound GPU VideoFrame queuing if the downstream WebRTC encoder temporarily stalls.
+        if (this.writer.desiredSize !== null && this.writer.desiredSize <= 0) {
+          videoFrame.close();
+          return;
+        }
+        void this.writer
+          .write(videoFrame)
+          .catch(() => {})
+          .finally(() => {
+            try {
+              if (videoFrame.format !== null) videoFrame.close();
+            } catch {
+              // Already transferred/closed by Chromium's MediaStreamTrackGenerator writer.
+            }
+          });
+        return;
+      }
       const width = videoFrame.displayWidth || videoFrame.codedWidth;
       const height = videoFrame.displayHeight || videoFrame.codedHeight;
-      if (!this.canvas) {
-        const canvas = document.createElement('canvas');
-        canvas.width = width;
-        canvas.height = height;
-        const context =
-          canvas.getContext('2d', { alpha: false, desynchronized: true }) ??
-          canvas.getContext('2d');
-        if (!context) throw new Error('The screen-share canvas has no 2D context.');
-        this.canvas = canvas;
-        this.context = context;
-        // Event-driven captureStream() emits frames only when painted, avoiding idle 30 Hz jitter/CPU.
-        this.stream = canvas.captureStream();
-        this.track = this.stream.getVideoTracks()[0] ?? null;
-        if (this.track) this.handlers.onTrack(this.track);
-      } else if (width > 0 && height > 0 && (this.canvas.width !== width || this.canvas.height !== height)) {
+      if (this.canvas && width > 0 && height > 0 && (this.canvas.width !== width || this.canvas.height !== height)) {
         this.canvas.width = width;
         this.canvas.height = height;
       }
@@ -319,10 +360,14 @@ export class ScreenShare {
         this.canvas!.width,
         this.canvas!.height,
       );
-    } catch (error) {
-      this.fail(error instanceof Error ? error : new Error(String(error)));
-    } finally {
       videoFrame.close();
+    } catch (error) {
+      try {
+        if (videoFrame.format !== null) videoFrame.close();
+      } catch {
+        // Already closed.
+      }
+      this.fail(error instanceof Error ? error : new Error(String(error)));
     }
   }
 
@@ -355,6 +400,12 @@ export class ScreenShare {
         // Closing an already-closed or errored decoder is not fatal.
       }
     }
+    const writer = this.writer;
+    this.writer = null;
+    if (writer) {
+      void writer.close().catch(() => {});
+    }
+    this.generator = null;
     if (this.track) {
       this.track.stop();
       this.track = null;

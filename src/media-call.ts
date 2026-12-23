@@ -32,6 +32,7 @@ export interface MediaView {
   remote(id: string): HTMLVideoElement;
   remoteScreen?(id: string): HTMLVideoElement;
   removeRemote(id: string): void;
+  onScreenShareStopped?(): void;
   changed(state: MediaState): void;
 }
 const initial = (): MediaState => ({
@@ -394,12 +395,14 @@ export class MediaCall {
   }
 
   stopScreenShare(message?: string): void {
+    const hadShare = Boolean(this.screen || this.value.choosingScreen || this.value.sharing);
     this.screenRequest++;
     this.screen?.track.stop();
     this.screen = null;
     this.value.choosingScreen = false;
     this.value.sharing = false;
     this.value.screenError = message;
+    if (hadShare) this.view.onScreenShareStopped?.();
     this.syncScreen();
     this.mediaStatus();
     this.changed();
@@ -498,7 +501,9 @@ export class MediaCall {
     if (this.latest?.call) this.latest = { ...this.latest, call: null };
     for (const [id, peer] of this.peers) { peer.close(); this.view.removeRemote(id); }
     this.peers.clear();
+    const hadShare = Boolean(this.screen || this.value.choosingScreen || this.value.sharing);
     this.screen?.track.stop(); this.screen = null;
+    if (hadShare) this.view.onScreenShareStopped?.();
     stopStream(this.stream); this.stream = null;
     stopStream(this.retiringStream); this.retiringStream = null;
     this.iceConfig = undefined; this.wantedCamera = false; this.operationId = null;

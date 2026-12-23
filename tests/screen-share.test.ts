@@ -233,3 +233,90 @@ test('ScreenShare reconfigures on SPS/PPS change, resizes canvas, and stops clea
   share.push(kf2.buffer as ArrayBuffer, true);
   assert.equal(decodedCount, beforeError);
 });
+
+test('ScreenShare uses zero-canvas MediaStreamTrackGenerator when available, drops on writer backpressure, and closes cleanly', async (t) => {
+  let outputCb!: (frame: VideoFrame) => void;
+  class MockDecoder {
+    state = 'unconfigured';
+    constructor(init: { output: (frame: VideoFrame) => void }) {
+      outputCb = init.output;
+    }
+    configure() { this.state = 'configured'; }
+    reset() {}
+    decode() {}
+    close() { this.state = 'closed'; }
+  }
+  class MockChunk {
+    init: EncodedVideoChunkInit;
+    constructor(init: EncodedVideoChunkInit) { this.init = init; }
+  }
+  const written: unknown[] = [];
+  let desiredSize: number | null = 1;
+  let writerClosed = false;
+  let trackStopped = false;
+  let canvasCreated = false;
+  class MockGenerator {
+    readyState = 'live';
+    kind = 'video';
+    writable = {
+      getWriter: () => ({
+        get desiredSize() { return desiredSize; },
+        write: async (frame: { format: string | null; close(): void }) => {
+          written.push(frame);
+          frame.format = null;
+        },
+        close: async () => { writerClosed = true; },
+      }),
+    };
+    stop() {
+      trackStopped = true;
+      this.readyState = 'ended';
+    }
+  }
+  const origDecoder = globalThis.VideoDecoder;
+  const origChunk = globalThis.EncodedVideoChunk;
+  const origDoc = globalThis.document;
+  const origGen = (globalThis as Record<string, unknown>).MediaStreamTrackGenerator;
+  (globalThis as Record<string, unknown>).VideoDecoder = MockDecoder;
+  (globalThis as Record<string, unknown>).EncodedVideoChunk = MockChunk;
+  (globalThis as Record<string, unknown>).MediaStreamTrackGenerator = MockGenerator;
+  (globalThis as Record<string, unknown>).document = { createElement: () => { canvasCreated = true; throw new Error('must not create canvas'); } };
+  t.after(() => {
+    (globalThis as Record<string, unknown>).VideoDecoder = origDecoder;
+    (globalThis as Record<string, unknown>).EncodedVideoChunk = origChunk;
+    (globalThis as Record<string, unknown>).MediaStreamTrackGenerator = origGen;
+    (globalThis as Record<string, unknown>).document = origDoc;
+  });
+
+  const tracks: MediaStreamTrack[] = [];
+  const share = new ScreenShare({ onTrack: (tr) => tracks.push(tr) });
+  const kf = annexB(sps, pps, slice);
+  share.push(kf.buffer as ArrayBuffer, true);
+
+  let closedCount = 0;
+  const makeFrame = () => ({
+    format: 'NV12' as string | null,
+    displayWidth: 1280,
+    displayHeight: 720,
+    codedWidth: 1280,
+    codedHeight: 720,
+    close() { this.format = null; closedCount += 1; },
+  });
+
+  // First frame creates the generator track with zero canvas allocation and writes directly.
+  outputCb(makeFrame() as unknown as VideoFrame);
+  assert.equal(canvasCreated, false);
+  assert.equal(tracks.length, 1);
+  assert.equal(written.length, 1);
+
+  // When writer backpressures (desiredSize <= 0), incoming frame is dropped and closed immediately.
+  desiredSize = 0;
+  outputCb(makeFrame() as unknown as VideoFrame);
+  assert.equal(written.length, 1);
+  assert.equal(closedCount, 1);
+
+  share.stop();
+  await Promise.resolve();
+  assert.equal(writerClosed, true);
+  assert.equal(trackStopped, true);
+});

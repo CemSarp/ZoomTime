@@ -210,3 +210,39 @@ test('re-enabling detailed stats after an idle gap resets bitrate baseline inste
   context.mock.timers.tick(500); await drain();
   assert.equal(s.media.state.peers[id(2)].stats.sendKbps, 1000);
 });
+test('stopping screen share or ending call invokes onScreenShareStopped even when track.stop does not fire ended', async context => {
+  const env = mediaEnvironment(context);
+  let stoppedCount = 0;
+  const signals: ClientMessage[] = [];
+  const media = new MediaCall(
+    { authorizeCapture: async () => {}, releaseCapture: async () => {}, sendSignal: async m => { signals.push(m); } },
+    {
+      local: env.local as unknown as HTMLVideoElement,
+      remote: memberId => {
+        if (!env.remotes.has(memberId)) env.remotes.set(memberId, new FakeVideo());
+        return env.remotes.get(memberId)! as unknown as HTMLVideoElement;
+      },
+      removeRemote: memberId => { env.remotes.delete(memberId); },
+      onScreenShareStopped: () => { stoppedCount += 1; },
+      changed: () => {},
+    },
+  );
+  context.after(() => media.stop());
+  const initial = snapshot(2, id(101)); initial.call = null; initial.busy = false; media.handleState(initial);
+  await media.start({ action: 'call', targetIds: [id(2)] });
+  const req = signals.find(m => m.type === 'request')!;
+  media.handleState(snapshot(2, (req as Extract<ClientMessage, { type: 'request' }>).operationId));
+  await drain();
+  FakePeer.instances[0].connectionState = 'connected';
+  FakePeer.instances[0].onconnectionstatechange!();
+
+  // FakeTrack.stop() does not fire 'ended', matching Chromium's programmatic track.stop() spec.
+  const screenTrack = () => Object.assign(new FakeTrack('video'), { addEventListener() {} });
+  await media.startScreenShare('720p', async () => new FakeStream([screenTrack()]) as unknown as MediaStream);
+  media.stopScreenShare();
+  assert.equal(stoppedCount, 1);
+
+  await media.startScreenShare('720p', async () => new FakeStream([screenTrack()]) as unknown as MediaStream);
+  media.stop();
+  assert.equal(stoppedCount, 2);
+});

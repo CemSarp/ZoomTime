@@ -95,6 +95,7 @@ let tickTimer: ReturnType<typeof setInterval> | undefined;
 let midnightTimer: ReturnType<typeof setTimeout> | undefined;
 let resizingPreview = false;
 let nativeShareActive = false;
+let cleanupNativeShare: (() => void) | null = null;
 
 export let videos!: GroupVideoView;
 export let media!: MediaCall;
@@ -474,6 +475,7 @@ async function nativeCapture(id: string, quality: ScreenQuality, stealth: boolea
   const cleanup = () => {
     if (cleaned) return;
     cleaned = true;
+    if (cleanupNativeShare === cleanup) cleanupNativeShare = null;
     clearTimeout(timeoutTimer);
     timeoutTimer = undefined;
     nativeShareActive = false;
@@ -481,6 +483,7 @@ async function nativeCapture(id: string, quality: ScreenQuality, stealth: boolea
     screenShare.stop();
     void window.zoomtime.stopCallScreenCapture();
   };
+  cleanupNativeShare = cleanup;
   try {
     await window.zoomtime.startCallScreenCapture({ ...selection, quality, stealth });
     const track = await Promise.race([
@@ -560,6 +563,7 @@ export function bootRenderer(): void {
     remote: (id) => videos.remote(id),
     remoteScreen: (id) => videos.remoteScreen(id),
     removeRemote: (id) => videos.remove(id),
+    onScreenShareStopped: () => { cleanupNativeShare?.(); },
     changed: syncMediaSnapshot,
   });
   check = new DeviceCheck(

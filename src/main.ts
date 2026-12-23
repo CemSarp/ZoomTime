@@ -309,6 +309,7 @@ async function createWindow(): Promise<void> {
         const call = event.state.call, own = call?.members.find((m) => m.id === event.state.selfId);
         if (callSources && callSources.callId !== call?.id) callSources = null;
         if (selectedScreen && selectedScreen.callId !== call?.id) selectedScreen = null;
+        if (!call && screenCapture.callInUse) void screenCapture.stopCallCapture();
         if (call && own?.status === 'invited' && own.invitationId) {
           const caller = event.state.members.find((m) => m.id === call.callerId);
           const joinedCount = call.members.filter((m) => m.status === 'joined').length;
@@ -320,6 +321,7 @@ async function createWindow(): Promise<void> {
         } else if (activeIncoming && !activeIncoming.preview) dismissIncoming();
       } else if (event.type === 'stop') {
         callSources = null; selectedScreen = null;
+        if (screenCapture.callInUse) void screenCapture.stopCallCapture();
         if (activeIncoming && !activeIncoming.preview) dismissIncoming();
       }
       send('call:event', event);
