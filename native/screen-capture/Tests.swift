@@ -23,6 +23,15 @@ final class FailedTransport: Transport {
     static func main() throws {
         precondition(!allowedCaptureApplication("com.apple.FaceTime"))
         precondition(allowedCaptureApplication("com.cemsarp.zoomtime") && allowedCaptureApplication(nil))
+        // Aspect-matched stream sizing preserves source aspect ratio, scales down to target, and respects cap.
+        let s720 = aspectMatchedSize(sourceWidth: 3456, sourceHeight: 2234, targetWidth: 1280, targetHeight: 720)
+        precondition(s720.0 == 1280 && s720.1 == 828 && s720.0 % 2 == 0 && s720.1 % 2 == 0, "720p Retina display should scale to 1280x828")
+        let s480 = aspectMatchedSize(sourceWidth: 3456, sourceHeight: 2234, targetWidth: 854, targetHeight: 480)
+        precondition(s480.0 == 854 && s480.1 == 552, "480p Retina display should scale to 854x552")
+        let sSmall = aspectMatchedSize(sourceWidth: 1000, sourceHeight: 600, targetWidth: 1920, targetHeight: 1080)
+        precondition(sSmall.0 == 1000 && sSmall.1 == 600, "small windows must not upscale in SCK")
+        let sTall = aspectMatchedSize(sourceWidth: 800, sourceHeight: 4000, targetWidth: 1280, targetHeight: 720)
+        precondition(sTall.1 == 2560 && sTall.0 == 512, "tall windows respect 2560 long-edge cap while keeping aspect")
         let path = CommandLine.arguments[1]
         let renderer = try CompositeFrameRenderer(width: 1280, height: 720)
         let red = CIImage(color: CIColor(red: 1, green: 0, blue: 0)).cropped(to: CGRect(x: 0, y: 0, width: 640, height: 720))

@@ -18,9 +18,10 @@ protocol Transport: AnyObject {
     func close() throws
 }
 
-// Build an Annex-B packet from an encoded H.264 sample, prepending SPS/PPS on keyframes.
-// Shared by the file and pipe transports so both emit identical NAL structure.
-func h264AnnexBPacket(_ sample: CMSampleBuffer) throws -> (Data, Bool) {
+// Write an Annex-B packet from an encoded H.264 sample into a reusable Data buffer,
+// prepending SPS/PPS on keyframes. When `reservePrefix > 0`, that many leading bytes are
+// reserved for a transport frame header so PipeTransport avoids extra allocations/copies.
+func writeH264AnnexBPacket(_ sample: CMSampleBuffer, into packet: inout Data, reservePrefix: Int = 0) throws -> Bool {
     guard let format = CMSampleBufferGetFormatDescription(sample), let block = CMSampleBufferGetDataBuffer(sample) else {
         throw CaptureFailure("Missing encoded H.264 sample")
     }
@@ -31,8 +32,9 @@ func h264AnnexBPacket(_ sample: CMSampleBuffer) throws -> (Data, Bool) {
     let attachments = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: false) as? [[CFString: Any]]
     let keyframe = !(attachments?.first?[kCMSampleAttachmentKey_NotSync] as? Bool ?? false)
     let length = CMBlockBufferGetDataLength(block)
-    var packet = Data()
-    packet.reserveCapacity(length + (keyframe ? 128 : 32))
+    packet.removeAll(keepingCapacity: true)
+    packet.reserveCapacity(reservePrefix + length + (keyframe ? 128 : 32))
+    if reservePrefix > 0 { packet.append(contentsOf: repeatElement(UInt8(0), count: reservePrefix)) }
     let startCode: [UInt8] = [0, 0, 0, 1]
     if keyframe {
         for index in 0..<count {
@@ -64,7 +66,7 @@ func h264AnnexBPacket(_ sample: CMSampleBuffer) throws -> (Data, Bool) {
         }
         try data.withUnsafeBytes { try appendNALs($0.bindMemory(to: UInt8.self).baseAddress!, length) }
     }
-    return (packet, keyframe)
+    return keyframe
 }
 
 final class LocalFileTransport: Transport {
@@ -77,49 +79,8 @@ final class LocalFileTransport: Transport {
         handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
     }
     func send(_ sample: CMSampleBuffer) throws {
-        guard !closed, let format = CMSampleBufferGetFormatDescription(sample), let block = CMSampleBufferGetDataBuffer(sample) else {
-            throw CaptureFailure("Missing encoded H.264 sample")
-        }
-        var count = 0, headerLength: Int32 = 0
-        try check(CMVideoFormatDescriptionGetH264ParameterSetAtIndex(format, parameterSetIndex: 0, parameterSetPointerOut: nil,
-            parameterSetSizeOut: nil, parameterSetCountOut: &count, nalUnitHeaderLengthOut: &headerLength), "H.264 format")
-        guard headerLength == 4 else { throw CaptureFailure("Unsupported H.264 NAL length") }
-        let attachments = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: false) as? [[CFString: Any]]
-        let keyframe = !(attachments?.first?[kCMSampleAttachmentKey_NotSync] as? Bool ?? false)
-        let length = CMBlockBufferGetDataLength(block)
-        packet.removeAll(keepingCapacity: true)
-        packet.reserveCapacity(length + (keyframe ? 128 : 32))
-        let startCode: [UInt8] = [0, 0, 0, 1]
-        if keyframe {
-            for index in 0..<count {
-                var pointer: UnsafePointer<UInt8>?, size = 0
-                try check(CMVideoFormatDescriptionGetH264ParameterSetAtIndex(format, parameterSetIndex: index, parameterSetPointerOut: &pointer,
-                    parameterSetSizeOut: &size, parameterSetCountOut: nil, nalUnitHeaderLengthOut: nil), "H.264 parameter set")
-                guard let pointer else { throw CaptureFailure("Missing H.264 parameter set") }
-                packet.append(contentsOf: startCode); packet.append(pointer, count: size)
-            }
-        }
-        func appendNALs(_ base: UnsafePointer<UInt8>, _ total: Int) throws {
-            var offset = 0
-            while offset < total {
-                guard offset + 4 <= total else { throw CaptureFailure("Truncated NAL length") }
-                let size = (Int(base[offset]) << 24) | (Int(base[offset + 1]) << 16) | (Int(base[offset + 2]) << 8) | Int(base[offset + 3])
-                offset += 4
-                guard size > 0, size <= total - offset else { throw CaptureFailure("Invalid NAL size") }
-                packet.append(contentsOf: startCode); packet.append(base + offset, count: size); offset += size
-            }
-        }
-        var lengthAtOffset = 0, dataPointer: UnsafeMutablePointer<CChar>?
-        if CMBlockBufferGetDataPointer(block, atOffset: 0, lengthAtOffsetOut: &lengthAtOffset, totalLengthOut: nil, dataPointerOut: &dataPointer) == kCMBlockBufferNoErr,
-           lengthAtOffset == length, let dataPointer {
-            try dataPointer.withMemoryRebound(to: UInt8.self, capacity: length) { try appendNALs($0, length) }
-        } else {
-            var data = Data(count: length)
-            try data.withUnsafeMutableBytes { bytes in
-                try check(CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: length, destination: bytes.baseAddress!), "H.264 bytes")
-            }
-            try data.withUnsafeBytes { try appendNALs($0.bindMemory(to: UInt8.self).baseAddress!, length) }
-        }
+        guard !closed else { throw CaptureFailure("Transport closed") }
+        _ = try writeH264AnnexBPacket(sample, into: &packet)
         try handle.write(contentsOf: packet)
     }
     func close() throws {
@@ -136,6 +97,7 @@ struct PoolExhaustedError: Error {}
 final class PipeTransport: Transport {
     private let handle: FileHandle
     private var closed = false
+    private var packet = Data()
     init() throws {
         guard fcntl(3, F_GETFL) != -1 else {
             throw CaptureFailure("Pipe transport requires an open file descriptor 3")
@@ -144,15 +106,14 @@ final class PipeTransport: Transport {
     }
     func send(_ sample: CMSampleBuffer) throws {
         guard !closed else { throw CaptureFailure("Transport closed") }
-        let (packet, keyframe) = try h264AnnexBPacket(sample)
-        var header = Data(capacity: 5)
-        var size = UInt32(clamping: packet.count).bigEndian
-        withUnsafeBytes(of: &size) { header.append(contentsOf: $0) }
-        header.append(keyframe ? 1 : 0)
-        var out = Data(capacity: header.count + packet.count)
-        out.append(header)
-        out.append(packet)
-        try handle.write(contentsOf: out)
+        let keyframe = try writeH264AnnexBPacket(sample, into: &packet, reservePrefix: 5)
+        let payloadSize = UInt32(clamping: packet.count - 5)
+        packet[0] = UInt8((payloadSize >> 24) & 0xff)
+        packet[1] = UInt8((payloadSize >> 16) & 0xff)
+        packet[2] = UInt8((payloadSize >> 8) & 0xff)
+        packet[3] = UInt8(payloadSize & 0xff)
+        packet[4] = keyframe ? 1 : 0
+        try handle.write(contentsOf: packet)
     }
     func close() throws {
         // fsync is meaningless on a pipe (EINVAL), so only mark closed. Writes are
@@ -242,7 +203,8 @@ final class VideoEncoder {
                 (kVTCompressionPropertyKey_ProfileLevel, kVTProfileLevel_H264_Main_AutoLevel as CFTypeRef),
                 (kVTCompressionPropertyKey_AverageBitRate, bitrate as CFTypeRef),
                 (kVTCompressionPropertyKey_ExpectedFrameRate, 30 as CFTypeRef),
-                (kVTCompressionPropertyKey_MaxKeyFrameInterval, 60 as CFTypeRef)] {
+                (kVTCompressionPropertyKey_MaxKeyFrameInterval, 60 as CFTypeRef),
+                (kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration, 2.0 as CFTypeRef)] {
                 try check(VTSessionSetProperty(session!, key: key, value: value), "Encoder property \(key)")
             }
             try check(VTCompressionSessionPrepareToEncodeFrames(session!), "Encoder prepare")

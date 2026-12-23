@@ -122,7 +122,8 @@ final class StandardScreenCaptureSource: ScreenCaptureSource {
     init(display: SCDisplay, excludedApplications: [SCRunningApplication], width: Int, height: Int, queue: DispatchQueue, changed: @escaping (CIImage?, String) -> Void) throws {
         self.display = display
         self.excludedApplications = excludedApplications
-        let aspect = cappedAspectSize(width: display.width, height: display.height)
+        let scale = NSScreen.screens.first { ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID) == display.displayID }?.backingScaleFactor ?? 2
+        let aspect = aspectMatchedSize(sourceWidth: Int(Double(display.width) * scale), sourceHeight: Int(Double(display.height) * scale), targetWidth: width, targetHeight: height)
         try super.init(filter: SCContentFilter(display: display, excludingApplications: excludedApplications, exceptingWindows: []), width: width, height: height, aspectWidth: aspect.0, aspectHeight: aspect.1, queue: queue, changed: changed)
     }
     // The privacy indicator (StatusIndicator) is a WindowServer-owned window with no owning
@@ -158,76 +159,81 @@ final class StandardScreenCaptureSource: ScreenCaptureSource {
 }
 final class WindowCaptureSource: ScreenCaptureSource {
     init(window: SCWindow, width: Int, height: Int, queue: DispatchQueue, changed: @escaping (CIImage?, String) -> Void) throws {
-        // Window backing pixels: point frame times the display's backing scale, so the stream
-        // configuration keeps the window's true aspect ratio.
+        // Window backing pixels: point frame times the display's backing scale, scaled down to
+        // cover the target tile while keeping the window's true aspect ratio.
         let scale = NSScreen.screens.first { $0.frame.contains(window.frame.origin) }?.backingScaleFactor ?? 2
-        let aspect = cappedAspectSize(width: Int(window.frame.width * scale), height: Int(window.frame.height * scale))
+        let aspect = aspectMatchedSize(sourceWidth: Int(window.frame.width * scale), sourceHeight: Int(window.frame.height * scale), targetWidth: width, targetHeight: height)
         try super.init(filter: SCContentFilter(desktopIndependentWindow: window), width: width, height: height, aspectWidth: aspect.0, aspectHeight: aspect.1, queue: queue, changed: changed)
     }
 }
 
-// Caps the longest dimension while preserving the aspect ratio, so a huge backing store never
-// allocates a giant stream frame; the composite renderer scales the frame into the tile anyway.
-func cappedAspectSize(width: Int, height: Int, cap: Int = 2560) -> (Int, Int) {
-    guard width > 1, height > 1 else { return (width, height) }
-    let longest = max(width, height)
-    guard longest > cap else { return (width, height) }
-    let scale = Double(cap) / Double(longest)
-    return (max(2, Int(Double(width) * scale) & ~1), max(2, Int(Double(height) * scale) & ~1))
+// Computes an even-dimension stream size that preserves the source's exact aspect ratio (so
+// ScreenCaptureKit never bakes letterbox bars) while scaling down to cover the target tile
+// (eliminating 45-75% excess IOSurface/GPU bandwidth at 480p/720p) and capping the long edge.
+func aspectMatchedSize(sourceWidth: Int, sourceHeight: Int, targetWidth: Int, targetHeight: Int, cap: Int = 2560) -> (Int, Int) {
+    guard sourceWidth > 1, sourceHeight > 1 else { return (targetWidth, targetHeight) }
+    let sw = Double(sourceWidth), sh = Double(sourceHeight)
+    let tw = Double(max(2, targetWidth)), th = Double(max(2, targetHeight))
+    var scale = min(1.0, max(tw / sw, th / sh))
+    let longest = max(sw, sh)
+    if longest * scale > Double(cap) { scale = Double(cap) / longest }
+    return (max(2, Int((sw * scale / 2).rounded()) * 2), max(2, Int((sh * scale / 2).rounded()) * 2))
 }
 
 // M2 one-shot capture. Polls CGDisplayCreateImage/CGWindowListCreateImage instead of holding an
 // SCStream open. Phase 0 E1 proved a one-shot image capture does not set the system
 // screen-watcher flag (SLSIsScreenWatcherPresent) that apps and websites can observe, so a
 // protected player such as Netflix cannot tell a capture is happening — the top-priority
-// "invisible" path. Deprecated since macOS 15 but functional on this Mac. Trade-offs: roughly
-// 15 fps, and the privacy dot can appear because there is no SCContentFilter to exclude it.
-// Feeds the same `changed` callback, layers, encoder and transport as the stream sources.
+// "invisible" path. Deprecated since macOS 15 but functional on this Mac. Pipelined directly
+// with CapturePipeline's 30 Hz tick (single timer, zero phase drift, zero wasted grabs under
+// backpressure); the privacy dot can appear because there is no SCContentFilter to exclude it.
 final class StealthSource: CaptureSource {
     private let displayID: CGDirectDisplayID?
     private let windowID: CGWindowID?
-    private let windowFrame: CGRect
     private let queue: DispatchQueue
     private let changed: (CIImage?, String) -> Void
-    private var timer: DispatchSourceTimer?
+    private var active = false
     private var polling = false
 
     init(displayID: CGDirectDisplayID, queue: DispatchQueue, changed: @escaping (CIImage?, String) -> Void) {
-        self.displayID = displayID; self.windowID = nil; self.windowFrame = .null
+        self.displayID = displayID; self.windowID = nil
         self.queue = queue; self.changed = changed
     }
-    init(windowID: CGWindowID, frame: CGRect, queue: DispatchQueue, changed: @escaping (CIImage?, String) -> Void) {
-        self.displayID = nil; self.windowID = windowID; self.windowFrame = frame
+    init(windowID: CGWindowID, queue: DispatchQueue, changed: @escaping (CIImage?, String) -> Void) {
+        self.displayID = nil; self.windowID = windowID
         self.queue = queue; self.changed = changed
     }
     func start() async throws {
-        let timer = DispatchSource.makeTimerSource(queue: queue)
-        // 30 fps polling: the pipeline tick is also 30 Hz and the single in-flight guard below
-        // degrades gracefully when a grab is slow, so no frames queue up at the higher rate.
-        timer.schedule(deadline: .now(), repeating: .milliseconds(33), leeway: .milliseconds(5))
-        timer.setEventHandler { [weak self] in self?.poll() }
-        self.timer = timer
-        timer.resume()
+        queue.sync {
+            active = true
+            pollLocked()
+        }
     }
     func stop() async {
-        timer?.cancel()
-        timer = nil
+        queue.sync { active = false }
     }
+    // Called on `queue` by CapturePipeline.tick() so frame grabbing pipelines cleanly with
+    // hardware encoding on one timer without phase drift or wasted grabs under backpressure.
+    func triggerPoll() { pollLocked() }
     // One in-flight capture at a time; a slow grab simply skips the next tick rather than
-    // queueing. The image is produced off the capture queue and handed back through it so the
-    // `changed` callback and the pipeline's generation guards stay on a single serial queue.
-    private func poll() {
-        guard !polling else { return }
+    // queueing. CGRect.null for window capture tracks moved/resized windows automatically.
+    private func pollLocked() {
+        guard active, !polling else { return }
         polling = true
+        let displayID = self.displayID
+        let windowID = self.windowID
         DispatchQueue.global(qos: .userInteractive).async { [weak self] in
-            guard let self else { return }
             let shot: CGImage?
-            if let displayID = self.displayID { shot = CGDisplayCreateImage(displayID) }
-            else if let windowID = self.windowID { shot = CGWindowListCreateImage(self.windowFrame, .optionIncludingWindow, windowID, [.boundsIgnoreFraming, .bestResolution]) }
+            if let displayID { shot = CGDisplayCreateImage(displayID) }
+            else if let windowID { shot = CGWindowListCreateImage(.null, .optionIncludingWindow, windowID, [.boundsIgnoreFraming, .bestResolution]) }
             else { shot = nil }
             let image = shot.map { CIImage(cgImage: $0) }
             let status = image != nil ? "stealth: complete" : "stealth: no-frame"
-            self.queue.async { self.polling = false; self.changed(image, status) }
+            self?.queue.async {
+                guard let self else { return }
+                self.polling = false
+                if self.active { self.changed(image, status) }
+            }
         }
     }
 }
@@ -240,6 +246,7 @@ final class CapturePipeline {
     private let width: Int
     private let height: Int
     private var sources: [any CaptureSource] = []
+    private var activeStealthSources: [StealthSource] = []
     private var layers: [CIImage?] = [], statuses: [String] = [], receivedFrames: [Bool] = []
     private var timer: DispatchSourceTimer?
     private var generation = 0, nextGeneration = 0, frame = 0, ticksSinceEncode = 0
@@ -288,7 +295,7 @@ final class CapturePipeline {
                     // M2 one-shot path: no SCStream, so no content filter and no indicator
                     // exclusion — the dot may appear, but the screen-watcher flag stays clear.
                     if selection.kind == "display" { source = StealthSource(displayID: CGDirectDisplayID(id), queue: queue, changed: callback) }
-                    else { let window = content.windows.first { $0.windowID == id }!; source = StealthSource(windowID: CGWindowID(id), frame: window.frame, queue: queue, changed: callback) }
+                    else { source = StealthSource(windowID: CGWindowID(id), queue: queue, changed: callback) }
                 }
                 else if selection.kind == "display" { source = try StandardScreenCaptureSource(display: content.displays.first { $0.displayID == id }!, excludedApplications: content.applications.filter { !allowedCaptureApplication($0.bundleIdentifier) }, width: tileWidth, height: tileHeight, queue: queue, changed: callback) }
                 else { source = try WindowCaptureSource(window: content.windows.first { $0.windowID == id }!, width: tileWidth, height: tileHeight, queue: queue, changed: callback) }
@@ -310,8 +317,10 @@ final class CapturePipeline {
         }
         let previous = sources
         sources = nextSources
+        let stealthSources = nextSources.compactMap { $0 as? StealthSource }
         queue.sync {
             generation = nextEpoch
+            activeStealthSources = stealthSources
             layers = stagedLayers
             statuses = stagedStatuses
             receivedFrames = stagedReceived
@@ -358,6 +367,9 @@ final class CapturePipeline {
             } else if hasFrame {
                 ticksSinceEncode += 1
             }
+            if encoder.canAccept {
+                for stealth in activeStealthSources { stealth.triggerPoll() }
+            }
             frame += 1
             if frame % 30 == 0 {
                 let protectedDetected = statuses.contains { $0.hasSuffix(": protected") }
@@ -370,7 +382,7 @@ final class CapturePipeline {
         }
     }
     func stop() async throws {
-        queue.sync { timer?.cancel(); timer = nil; generation += 1 }
+        queue.sync { timer?.cancel(); timer = nil; generation += 1; activeStealthSources = [] }
         for source in sources { await source.stop() }; sources = []
         pngQueue.sync {}
         let didWritePNG = try queue.sync {

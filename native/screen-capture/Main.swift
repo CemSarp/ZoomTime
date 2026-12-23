@@ -18,12 +18,18 @@ import CoreGraphics
                 guard CGPreflightScreenCaptureAccess() else { throw ScreenPermissionFailure() }
                 let transportFlag = arguments.count == 5 ? arguments[4] : ""
                 let transport: Transport
+                let previewPath: String?
                 switch transportFlag {
-                case "": transport = try LocalFileTransport(path: arguments[3])
-                case "--transport=pipe": transport = try PipeTransport()
+                case "":
+                    transport = try LocalFileTransport(path: arguments[3])
+                    previewPath = arguments[3]
+                case "--transport=pipe":
+                    transport = try PipeTransport()
+                    // Call-share pipe mode never writes diagnostic PNG screenshots to disk.
+                    previewPath = nil
                 default: throw CaptureFailure("Unknown capture transport \(transportFlag)")
                 }
-                pipeline = try CapturePipeline(transport: transport, previewPath: arguments[3], width: profile.width, height: profile.height, bitrate: profile.bitrate)
+                pipeline = try CapturePipeline(transport: transport, previewPath: previewPath, width: profile.width, height: profile.height, bitrate: profile.bitrate)
                 try await pipeline!.select(selection)
                 while let line = await Task.detached(operation: { readLine() }).value {
                     if line == "stop" { break }
