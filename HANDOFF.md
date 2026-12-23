@@ -1,5 +1,22 @@
 # ZoomTime handoff
 
+## Black-bar fix, Safari DRM fix & stealth deep-dive docs (v0.13.1, unpublished) — 2026-12-23
+
+- **Bars removed at three sources:** `CompositeFrameRenderer` aspect-fills (`max`, center crop)
+  instead of fitting (regression assertion in `Tests.swift`); stream configurations use the
+  source aspect size (display pixels / window backing pixels capped at 2560) so ScreenCaptureKit
+  never bakes letterbox bars (probe: all four `scalesToFit`/`preservesAspectRatio` combos deliver
+  configured sizes); stage videos use `object-fit: cover`.
+- **Safari (FairPlay) measured fix:** `WEBKIT_DISABLE_COMPOSITING_MODE=1` on the Safari binary
+  composites in software and makes FairPlay video capturable (full-color Netflix captured; default
+  launch captured a black video plane). Share picker gains **Restart Safari (software
+  compositing)** (terminates + relaunches Safari; session restored). `src/streaming-browser.ts`
+  now takes a `'auto' | 'safari'` target with injectable deps; 181/181 unit tests.
+- **Docs:** `docs/STEALTH_SCREEN_SHARING.md` (new, deep explanation of the stealth design,
+  mechanism, evidence, trade-offs); `docs/SCREEN_CAPTURE.md` bar-fix + Safari sections;
+  `docs/releases/v0.13.1.md` updated.
+- Commit on `feature/stealth-screen-sharing` (unpushed). Publication still held by the user.
+
 ## DRM-protected video fix + streaming browser (v0.13.1) — 2026-12-23
 
 Root cause and verified fix for "Netflix appears dark when shared": macOS 15+ blanks DRM-tagged
