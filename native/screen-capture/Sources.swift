@@ -202,7 +202,9 @@ final class StealthSource: CaptureSource {
     }
     func start() async throws {
         let timer = DispatchSource.makeTimerSource(queue: queue)
-        timer.schedule(deadline: .now(), repeating: .milliseconds(66), leeway: .milliseconds(15))
+        // 30 fps polling: the pipeline tick is also 30 Hz and the single in-flight guard below
+        // degrades gracefully when a grab is slow, so no frames queue up at the higher rate.
+        timer.schedule(deadline: .now(), repeating: .milliseconds(33), leeway: .milliseconds(5))
         timer.setEventHandler { [weak self] in self?.poll() }
         self.timer = timer
         timer.resume()

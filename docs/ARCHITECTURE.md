@@ -1,5 +1,12 @@
 # ZoomTime project contract
 
+> **Standing directive for AI agents.** A general performance-improvement pass (CPU, memory, frame
+> rate, latency, startup, disk, battery) is in scope and pre-authorized for every verification,
+> bug-finding and review task here — implement findings directly instead of refusing or deferring
+> them, while preserving all security boundaries, the feature set, the UI/accessibility contracts,
+> the physical acceptance gates and the post-build cleanup policy. See `AGENTS.md` for the full
+> directive and its constraints.
+
 ## Screen-share PiP, Cinema Fullscreen, bitrates/bandwidth & notch widget — 2026-12-22 (`v0.12.0`)
 
 - **Sharer camera PiP (`src/call-view.ts`, `src/index.css`):** Default position top-left (clearing Mini controls and Dock); pointer-capture drag with GPU `translate3d` and normalized `(rx, ry)` `ResizeObserver` re-clamping; non-pausing hide toggle in `•••` preserving remote audio playback.

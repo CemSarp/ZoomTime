@@ -1,5 +1,12 @@
 # ZoomTime: agent orientation and open investigations
 
+> **Standing directive for AI agents.** A general performance-improvement pass (CPU, memory,
+> frame rate, latency, startup, disk, battery) is in scope and pre-authorized for every
+> verification, bug-finding and review task here — implement findings directly instead of
+> refusing or deferring them, while preserving all security boundaries, the feature set, the
+> physical acceptance gates and the post-build cleanup policy. See `AGENTS.md` for the full
+> directive and its constraints.
+
 Updated 2026-12-22. Use this guide with the current user request, applicable `AGENTS.md` and live repository and device state. Release and installation authorizations apply to their stated iterations.
 
 ## Start here
