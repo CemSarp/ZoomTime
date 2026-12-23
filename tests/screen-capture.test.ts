@@ -12,10 +12,44 @@ test('capture selection validates ids, count and exclusive display/window modes'
   }
   assert.deepEqual(module.captureSelection({ kind: 'display', ids: [1] }), { kind: 'display', ids: [1] });
   assert.deepEqual(module.captureSelection({ kind: 'window', ids: [1, 2] }), { kind: 'window', ids: [1, 2] });
+  assert.deepEqual(module.captureSelection({ kind: 'display', ids: [1], stealth: true, audio: true }), { kind: 'display', ids: [1], stealth: true, audio: true });
+  assert.throws(() => module.captureSelection({ kind: 'display', ids: [1], audio: 'yes' }));
+  assert.throws(() => module.captureSelection({ kind: 'display', ids: [1], excludePids: [123] }));
   for (const quality of ['480p', '720p', '1080p', '1440p'] as const) {
     assert.deepEqual(module.captureSelection({ kind: 'display', ids: [1], quality }), { kind: 'display', ids: [1], quality });
   }
   assert.throws(() => module.captureSelection({ kind: 'display', ids: [1], quality: '4k' }));
+});
+
+test('PipeFrameReader demultiplexes H.264 video frames and PCM audio packets cleanly', () => {
+  const reader = new PipeFrameReader();
+  const videos: { bytes: number[]; keyframe: boolean }[] = [];
+  const audios: number[][] = [];
+  const pack = (flags: number, bytes: number[]) => {
+    const out = Buffer.alloc(5 + bytes.length);
+    out.writeUInt32BE(bytes.length, 0);
+    out.writeUInt8(flags, 4);
+    Buffer.from(bytes).copy(out, 5);
+    return out;
+  };
+  const stream = Buffer.concat([
+    pack(1, [0, 0, 0, 1, 0x67]),
+    pack(2, [0, 0, 0xbb, 0x80, 0, 2, 0, 0, 1, 2, 3, 4]),
+    pack(0, [0, 0, 0, 1, 0x61]),
+  ]);
+  // Push in uneven 3-byte chunks to verify cross-chunk reassembly.
+  for (let i = 0; i < stream.length; i += 3) {
+    reader.push(
+      stream.subarray(i, Math.min(stream.length, i + 3)),
+      (frame, kf) => videos.push({ bytes: [...new Uint8Array(frame)], keyframe: kf }),
+      (audio) => audios.push([...new Uint8Array(audio)]),
+    );
+  }
+  assert.deepEqual(videos, [
+    { bytes: [0, 0, 0, 1, 0x67], keyframe: true },
+    { bytes: [0, 0, 0, 1, 0x61], keyframe: false },
+  ]);
+  assert.deepEqual(audios, [[0, 0, 0xbb, 0x80, 0, 2, 0, 0, 1, 2, 3, 4]]);
 });
 
 import { PipeFrameReader, ScreenCapture } from '../src/screen-capture.ts';

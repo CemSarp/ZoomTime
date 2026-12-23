@@ -357,8 +357,14 @@ async function createWindow(): Promise<void> {
     (s) => send('screen:state', s),
     (s) => send('screen:call-state', s),
   );
-  let callSources: { callId: string; entries: Electron.DesktopCapturerSource[] } | null = null;
-  let selectedScreen: { callId: string; source: Electron.DesktopCapturerSource; expiresAt: number } | null = null;
+  interface CallSourceEntry {
+    id: string;
+    name: string;
+    desktopSource?: Electron.DesktopCapturerSource;
+    fullScreen?: boolean;
+  }
+  let callSources: { callId: string; entries: CallSourceEntry[] } | null = null;
+  let selectedScreen: { callId: string; source: CallSourceEntry; expiresAt: number } | null = null;
   const requireScreenCall = (callId: string) => {
     calling.authorizeCapture({ action: 'screen', callId });
     if (screenCapture.inUse) throw new Error('Stop the local screen capture in Settings before sharing.');
@@ -454,12 +460,51 @@ async function createWindow(): Promise<void> {
     const perm = systemPreferences.getMediaAccessStatus('screen');
     if (perm === 'denied' || perm === 'restricted') throw new Error('Allow ZoomTime in System Settings → Privacy & Security → Screen Recording, then reopen the app.');
     callSources = null; selectedScreen = null;
-    const entries = (await desktopCapturer.getSources({ types: ['screen', 'window'], thumbnailSize: { width: 0, height: 0 } }))
-      .filter((e) => !e.name.toLowerCase().includes('facetime')).slice(0, 250);
+    const [desktopEntries, nativeSources] = await Promise.all([
+      desktopCapturer.getSources({ types: ['screen', 'window'], thumbnailSize: { width: 0, height: 0 } }),
+      screenCapture.inUse ? Promise.resolve(null) : screenCapture.discover(false).catch(() => null),
+    ]);
     if (window.isDestroyed()) throw new Error('Window closed.');
     requireScreenCall(callId);
-    callSources = { callId, entries };
-    return entries.map(({ id, name }) => ({ id, name }));
+    const entries: CallSourceEntry[] = [];
+    const seenWindowIds = new Set<number>();
+    const fullScreenById = new Map<number, boolean>();
+    if (nativeSources) {
+      for (const w of nativeSources.windows) {
+        if (w.fullScreen) fullScreenById.set(w.id, true);
+      }
+    }
+    for (const e of desktopEntries) {
+      if (e.name.toLowerCase().includes('facetime')) continue;
+      const parsed = desktopSourceToSelection(e.id);
+      if (parsed?.kind === 'window') seenWindowIds.add(parsed.ids[0]);
+      const isFs = parsed?.kind === 'window' && fullScreenById.get(parsed.ids[0]) === true;
+      entries.push({
+        id: e.id,
+        name: isFs && !e.name.includes('(Full Screen)') ? `${e.name} (Full Screen)` : e.name,
+        desktopSource: e,
+        ...(isFs ? { fullScreen: true } : {}),
+      });
+    }
+    // Append macOS Full-Screen / other-Space windows discovered by ScreenCaptureKit that
+    // Chromium's desktopCapturer omits because they live on separate macOS Spaces.
+    if (nativeSources) {
+      for (const w of nativeSources.windows) {
+        if (seenWindowIds.has(w.id)) continue;
+        const appLabel = w.application || 'Application';
+        const title = w.title || appLabel;
+        if (appLabel.toLowerCase().includes('facetime') || title.toLowerCase().includes('facetime')) continue;
+        const label = title.toLowerCase().includes(appLabel.toLowerCase()) ? title : `${appLabel} — ${title}`;
+        entries.push({
+          id: `window:${w.id}:0`,
+          name: w.fullScreen ? `${label} (Full Screen)` : label,
+          fullScreen: Boolean(w.fullScreen || !w.onScreen),
+        });
+      }
+    }
+    const bounded = entries.slice(0, 250);
+    callSources = { callId, entries: bounded };
+    return bounded.map(({ id, name, fullScreen }) => ({ id, name, ...(fullScreen ? { fullScreen } : {}) }));
   });
   handle('screen:call-source', (callId, id) => {
     if (typeof callId !== 'string' || typeof id !== 'string' || callSources?.callId !== callId) throw new Error('Choose a screen or window again.');
@@ -496,9 +541,19 @@ async function createWindow(): Promise<void> {
     if (!expected || expected.kind !== validated.kind || validated.ids.length !== 1 || validated.ids[0] !== expected.ids[0])
       throw new Error('The selected screen or window does not match your share choice.');
     selectedScreen = null;
-    await screenCapture.startCallCapture(validated, (frame, keyframe) => {
-      send('screen:frame', frame, keyframe);
-    });
+    const excludePids = validated.audio
+      ? [...new Set([process.pid, ...app.getAppMetrics().map((m) => m.pid)])]
+      : undefined;
+    await screenCapture.startCallCapture(
+      validated,
+      (frame, keyframe) => {
+        send('screen:frame', frame, keyframe);
+      },
+      {
+        onAudio: validated.audio ? (chunk) => send('screen:audio', chunk) : undefined,
+        excludePids,
+      },
+    );
   });
   handle('screen:call-stop', () => screenCapture.stopCallCapture());
 
@@ -668,9 +723,12 @@ async function createWindow(): Promise<void> {
   session.defaultSession.setDisplayMediaRequestHandler((request, callback) => {
     const allowed = allowCallDisplay(request.frame?.url ?? '', entry, request.frame === window.webContents.mainFrame, displayAllowed(), request);
     const sel = selectedScreen;
-    if (!allowed || !sel) return callback({});
+    if (!allowed || !sel || !sel.source.desktopSource) return callback({});
     selectedScreen = null;
-    callback({ video: sel.source });
+    callback({
+      video: sel.source.desktopSource,
+      ...(request.audioRequested ? { audio: 'loopback' } : {}),
+    });
   });
   session.defaultSession.setDevicePermissionHandler(() => false);
   session.defaultSession.on('will-download', (e) => e.preventDefault());

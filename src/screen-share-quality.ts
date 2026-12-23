@@ -17,10 +17,11 @@ export const DEFAULT_UPLOAD_BUDGET_KBPS = 12_000;
 
 export function screenShareConstraints(
   quality: ScreenQuality,
+  includeAudio = false,
 ): MediaStreamConstraints {
   const { width, height } = screenProfiles[quality];
   return {
-    audio: false,
+    audio: includeAudio,
     video: {
       width: { max: width },
       height: { max: height },

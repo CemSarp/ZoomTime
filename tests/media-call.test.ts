@@ -246,3 +246,18 @@ test('stopping screen share or ending call invokes onScreenShareStopped even whe
   media.stop();
   assert.equal(stoppedCount, 2);
 });
+
+test('startScreenShare accepts an optional shared media audio track and cleans up when stopped', async context => {
+  const s = await setup(context, 2);
+  FakePeer.instances[0].connectionState = 'connected';
+  FakePeer.instances[0].onconnectionstatechange!();
+  const vid = Object.assign(new FakeTrack('video'), { addEventListener() {} });
+  const aud = Object.assign(new FakeTrack('audio'), { addEventListener() {} });
+  await s.media.startScreenShare('720p', async () => new FakeStream([vid, aud]) as unknown as MediaStream);
+  assert.equal(s.media.state.sharing, true);
+  assert.equal(vid.readyState, 'live');
+  s.media.stopScreenShare();
+  assert.equal(s.media.state.sharing, false);
+  assert.equal(vid.readyState, 'ended');
+  assert.equal(aud.readyState, 'ended');
+});

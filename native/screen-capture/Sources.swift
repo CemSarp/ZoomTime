@@ -14,6 +14,10 @@ struct Selection: Codable {
     // a capture is happening. Costs frame rate; the dot may appear since there is no content
     // filter. Degrades gracefully to the stream path when unavailable.
     let stealth: Bool?
+    // When true on pipe transport, capture system media audio via CoreAudio Process Tap
+    // (SLSIsScreenWatcherPresent stays false) while excluding ZoomTime's own process tree.
+    let audio: Bool?
+    let excludePids: [Int32]?
     func validate() throws {
         guard (kind == "display" && ids.count == 1) || (kind == "window" && (1...4).contains(ids.count)),
               Set(ids).count == ids.count, ids.allSatisfy({ $0 > 0 }) else { throw CaptureFailure("Invalid source selection") }
@@ -41,19 +45,59 @@ struct ScreenPermissionFailure: LocalizedError {
 func discover() async throws -> SCShareableContent {
     guard CGPreflightScreenCaptureAccess() else { throw ScreenPermissionFailure() }
     do {
-        return try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
+        // Include windows across all Spaces (including macOS Native Full-Screen Spaces).
+        return try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: false)
     } catch let error as SCStreamError where error.code == .userDeclined {
         throw ScreenPermissionFailure()
     } catch let error as NSError where error.domain == "com.apple.ScreenCaptureKit.SCStreamErrorDomain" && error.code == -3801 {
         throw ScreenPermissionFailure()
     }
 }
+private let excludedWindowBundleIds: Set<String> = [
+    "com.apple.FaceTime",
+    "com.apple.controlcenter",
+    "com.apple.notificationcenterui",
+    "com.apple.dock",
+    "com.apple.WindowManager",
+    "com.apple.loginwindow",
+    "com.apple.Spotlight",
+    "com.apple.TextInputMenuAgent",
+    "com.apple.CursorUIViewService",
+    "com.apple.AutoFillPanel",
+    "com.apple.appkit.xpc.openAndSavePanelService",
+]
 func allowedCaptureApplication(_ identifier: String?) -> Bool { identifier != "com.apple.FaceTime" }
+func isFullScreenWindow(_ window: SCWindow, displays: [SCDisplay]) -> Bool {
+    guard !window.isOnScreen else { return false }
+    return displays.contains { d in
+        window.frame.width >= CGFloat(d.width) - 4 && window.frame.height >= CGFloat(d.height) - 80
+    }
+}
+func isSelectableWindow(_ window: SCWindow) -> Bool {
+    let bundleId = window.owningApplication?.bundleIdentifier
+    guard allowedCaptureApplication(bundleId) else { return false }
+    if let bundleId, excludedWindowBundleIds.contains(bundleId) { return false }
+    guard window.windowLayer == 0, window.frame.width >= 80, window.frame.height >= 80 else { return false }
+    let title = (window.title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    if !title.isEmpty { return true }
+    // Off-screen untitled windows are almost always hidden 500x500 macOS helper/backing windows;
+    // only show untitled windows when on-screen and substantial.
+    return window.isOnScreen && window.frame.width >= 200 && window.frame.height >= 200
+}
 func inventory(_ content: SCShareableContent) -> [String: Any] {
     ["type": "sources", "permission": true,
      "displays": content.displays.map { ["id": $0.displayID, "width": $0.width, "height": $0.height] },
-     "windows": content.windows.filter { allowedCaptureApplication($0.owningApplication?.bundleIdentifier) && $0.windowLayer == 0 && $0.frame.width > 1 && $0.frame.height > 1 }.map {
-         ["id": $0.windowID, "title": $0.title ?? "Untitled window", "application": $0.owningApplication?.applicationName ?? "Application"]
+     "windows": content.windows.filter { isSelectableWindow($0) }.map { w in
+         let title = (w.title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+         let appName = w.owningApplication?.applicationName ?? "Application"
+         let fs = isFullScreenWindow(w, displays: content.displays)
+         return [
+             "id": w.windowID,
+             "title": title.isEmpty ? appName : title,
+             "application": appName,
+             "onScreen": w.isOnScreen,
+             "fullScreen": fs,
+         ]
      }]
 }
 
@@ -243,19 +287,22 @@ final class CapturePipeline {
     private let pngQueue = DispatchQueue(label: "com.cemsarp.zoomtime.capture.png", qos: .utility)
     private let renderer: CompositeFrameRenderer
     private let encoder: VideoEncoder
+    private let transport: Transport
+    private var audioTap: SystemAudioTap?
     private let width: Int
     private let height: Int
     private var sources: [any CaptureSource] = []
     private var activeStealthSources: [StealthSource] = []
     private var layers: [CIImage?] = [], statuses: [String] = [], receivedFrames: [Bool] = []
     private var timer: DispatchSourceTimer?
-    private var generation = 0, nextGeneration = 0, frame = 0, ticksSinceEncode = 0, deduped = 0
+    private var generation = 0, nextGeneration = 0, frame = 0, ticksSinceEncode = 0, deduped = 0, warmupFrames = 0
     private var started = CMClockGetTime(CMClockGetHostTimeClock())
     private var startedPNG = false, wrotePNG = false, reportedError = false
     private var dirty = false
     private var lastBuffer: CVPixelBuffer?
     private let previewPath: String?
     init(transport: Transport, previewPath: String? = nil, width: Int = 1280, height: Int = 720, bitrate: Int = 4_000_000) throws {
+        self.transport = transport
         self.previewPath = previewPath
         self.width = width
         self.height = height
@@ -283,11 +330,23 @@ final class CapturePipeline {
                 let callback: (CIImage?, String) -> Void = { [weak self] image, status in
                     guard let self else { return }
                     if self.generation == nextEpoch {
-                        self.layers[index] = image; self.statuses[index] = status; self.dirty = true
-                        if image != nil { self.receivedFrames[index] = true }
+                        self.statuses[index] = status
+                        if let image {
+                            self.layers[index] = image
+                            self.dirty = true
+                            self.receivedFrames[index] = true
+                        } else if !self.receivedFrames[index] || !status.hasPrefix("stealth:") {
+                            // Never overwrite a live stealth share with solid black on a transient
+                            // nil grab (e.g. Space switch or full-screen animation); hold last frame.
+                            self.layers[index] = nil
+                            self.dirty = true
+                        }
                     } else if self.generation < nextEpoch {
-                        stagedLayers[index] = image; stagedStatuses[index] = status
-                        if image != nil { stagedReceived[index] = true }
+                        stagedStatuses[index] = status
+                        if let image {
+                            stagedLayers[index] = image
+                            stagedReceived[index] = true
+                        }
                     }
                 }
                 let source: any CaptureSource
@@ -327,8 +386,23 @@ final class CapturePipeline {
             lastBuffer = nil
             dirty = stagedReceived.contains(true)
             ticksSinceEncode = 30
+            warmupFrames = 10
         }
         for source in previous { await source.stop() }
+        if selection.audio == true && previewPath == nil {
+            if audioTap == nil {
+                let tap = SystemAudioTap { [weak self] sr, ch, pcm in
+                    try? self?.transport.sendAudio(sampleRate: sr, channels: ch, pcm: pcm)
+                }
+                let (ok, message) = tap.start(excludePids: selection.excludePids ?? [])
+                if ok { audioTap = tap }
+                emit(["type": "audio-status", "active": ok, "sampleRate": tap.sampleRate, "channels": tap.channels, "message": message])
+            }
+        } else if let tap = audioTap {
+            tap.stop()
+            audioTap = nil
+            emit(["type": "audio-status", "active": false, "message": "Media audio off."])
+        }
         if timer == nil {
             started = CMClockGetTime(CMClockGetHostTimeClock())
             let timer = DispatchSource.makeTimerSource(queue: queue)
@@ -351,6 +425,7 @@ final class CapturePipeline {
                         // Release single-source IOSurface/CGImage promptly once composited.
                         if layers.count == 1 { layers[0] = nil }
                         if let previous = lastBuffer,
+                           warmupFrames == 0,
                            ticksSinceEncode < 30,
                            (previewPath == nil || startedPNG),
                            CompositeFrameRenderer.buffersEqual(rendered, previous) {
@@ -363,10 +438,12 @@ final class CapturePipeline {
                             lastBuffer = rendered
                             buffer = rendered
                             shouldEncode = true
+                            if warmupFrames > 0 { warmupFrames -= 1 }
                         }
                     } else {
                         buffer = lastBuffer!
                         shouldEncode = true
+                        if warmupFrames > 0 { warmupFrames -= 1 }
                     }
                     if shouldEncode {
                         try encoder.encode(buffer, time: CMTimeSubtract(CMClockGetTime(CMClockGetHostTimeClock()), started))
@@ -400,6 +477,8 @@ final class CapturePipeline {
         }
     }
     func stop() async throws {
+        audioTap?.stop()
+        audioTap = nil
         queue.sync { timer?.cancel(); timer = nil; generation += 1; activeStealthSources = [] }
         for source in sources { await source.stop() }; sources = []
         pngQueue.sync {}

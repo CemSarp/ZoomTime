@@ -21,22 +21,49 @@ interface PeerOptions {
   changed(): void;
 }
 
-let cachedH264Prefs: RTCRtpCodec[] | null | undefined;
-function preferredVideoCodecs(): RTCRtpCodec[] | null {
-  if (cachedH264Prefs !== undefined) return cachedH264Prefs;
+let cachedCameraPrefs: RTCRtpCodec[] | null | undefined;
+let cachedScreenPrefs: RTCRtpCodec[] | null | undefined;
+function preferredCameraCodecs(): RTCRtpCodec[] | null {
+  if (cachedCameraPrefs !== undefined) return cachedCameraPrefs;
   if (typeof RTCRtpReceiver === 'undefined' || typeof RTCRtpReceiver.getCapabilities !== 'function') {
-    cachedH264Prefs = null;
+    cachedCameraPrefs = null;
     return null;
   }
   const codecs = RTCRtpReceiver.getCapabilities('video')?.codecs;
   const h264 = codecs?.filter((c) => c.mimeType.toLowerCase() === 'video/h264') ?? [];
   if (!codecs?.length || !h264.length) {
-    cachedH264Prefs = null;
+    cachedCameraPrefs = null;
     return null;
   }
   const support = codecs.filter((c) => ['video/rtx', 'video/red', 'video/ulpfec'].includes(c.mimeType.toLowerCase()));
-  cachedH264Prefs = [...h264, ...support, ...codecs.filter((c) => !h264.includes(c) && !support.includes(c))];
-  return cachedH264Prefs;
+  cachedCameraPrefs = [...h264, ...support, ...codecs.filter((c) => !h264.includes(c) && !support.includes(c))];
+  return cachedCameraPrefs;
+}
+// High-resolution screen shares (1080p/1440p) choke to <1 fps on Electron's H.264 Baseline
+// Level 3.1 (42001f) WebRTC encoder. Prefer VP9 (profile-id=0) -> VP8 -> H.264 -> AV1 on the
+// screen transceiver so 1440p streams smoothly at full frame rate with crisp text & movies,
+// while preserving full backward-compatible codec fallback with any peer.
+function preferredScreenCodecs(): RTCRtpCodec[] | null {
+  if (cachedScreenPrefs !== undefined) return cachedScreenPrefs;
+  if (typeof RTCRtpReceiver === 'undefined' || typeof RTCRtpReceiver.getCapabilities !== 'function') {
+    cachedScreenPrefs = null;
+    return null;
+  }
+  const codecs = RTCRtpReceiver.getCapabilities('video')?.codecs;
+  if (!codecs?.length) {
+    cachedScreenPrefs = null;
+    return null;
+  }
+  const vp9 = codecs.filter((c) => c.mimeType.toLowerCase() === 'video/vp9');
+  const vp8 = codecs.filter((c) => c.mimeType.toLowerCase() === 'video/vp8');
+  if (!vp9.length && !vp8.length) {
+    cachedScreenPrefs = preferredCameraCodecs();
+    return cachedScreenPrefs;
+  }
+  const support = codecs.filter((c) => ['video/rtx', 'video/red', 'video/ulpfec'].includes(c.mimeType.toLowerCase()));
+  const primary = [...vp9, ...vp8];
+  cachedScreenPrefs = [...primary, ...support, ...codecs.filter((c) => !primary.includes(c) && !support.includes(c))];
+  return cachedScreenPrefs;
 }
 
 export class MediaPeer {
@@ -172,12 +199,14 @@ export class MediaPeer {
 
   private async attachTracks(): Promise<void> {
     const screen = this.screenTransceiver();
-    const prefs = preferredVideoCodecs();
+    const camPrefs = preferredCameraCodecs();
+    const screenPrefs = preferredScreenCodecs();
     for (const t of this.connection.getTransceivers()) {
       if (this.closed) return;
       t.direction = 'sendrecv';
-      if (t.receiver.track.kind === 'video' && prefs && typeof t.setCodecPreferences === 'function') {
-        try { t.setCodecPreferences(prefs); } catch { /* Keep default codec order. */ }
+      if (t.receiver.track.kind === 'video' && typeof t.setCodecPreferences === 'function') {
+        const prefs = t === screen ? screenPrefs : camPrefs;
+        if (prefs) try { t.setCodecPreferences(prefs); } catch { /* Keep default codec order. */ }
       }
       if (t === screen) continue;
       t.sender.setStreams(this.stream);
@@ -227,11 +256,18 @@ export class MediaPeer {
     return this.serial(() => this.attachTracks(), true);
   }
 
-  replaceMicrophone(track: MediaStreamTrack): Promise<void> {
+  replaceMicrophone(track: MediaStreamTrack, maxBitrate?: number): Promise<void> {
     const op = this.queue.then(async () => {
       if (this.closed) return;
       const sender = this.connection.getTransceivers().find((t) => t.receiver.track.kind === 'audio')?.sender;
-      if (sender && sender.track !== track) await sender.replaceTrack(track);
+      if (!sender) return;
+      if (sender.track !== track) await sender.replaceTrack(track);
+      const parameters = sender.getParameters?.(), encoding = parameters?.encodings?.[0];
+      if (encoding && encoding.maxBitrate !== maxBitrate) {
+        if (maxBitrate === undefined) delete encoding.maxBitrate;
+        else encoding.maxBitrate = maxBitrate;
+        await sender.setParameters(parameters);
+      }
     });
     this.queue = op.catch(() => {});
     return op;

@@ -32,7 +32,10 @@ function join(count: number, operationId = 'ui-operation'): void {
     pairs: members.slice(1).map(id => ({ id: `pair-${id}`, a: id, b: self, offererId: id, generation: 1, phase: 'connecting' })) }; emit();
 }
 const bridge: ZoomTimeBridge = {
-  listCallScreenSources: async () => [{ id: 'screen:1:0', name: 'Fixture screen' }],
+  listCallScreenSources: async () => [
+    { id: 'screen:1:0', name: 'Fixture screen' },
+    { id: 'window:42:0', name: 'Safari — Movie (Full Screen)', fullScreen: true },
+  ],
   chooseCallScreenSource: async () => { record('choose-screen'); },
   readUpdateNotes: async version => {
     record('update-read');
@@ -76,7 +79,7 @@ const bridge: ZoomTimeBridge = {
   discoverScreenSources: async request => { record(request ? 'screen-request' : 'screen-refresh'); return { displays: [{ id: 1, width: 1920, height: 1080 }], windows: [] }; },
   startScreenCapture: async () => { record('screen-start'); capture = { ...capture, active: true, canReveal: true, message: 'Synthetic diagnostic running' }; captureEvent(capture); },
   stopScreenCapture: async () => { record('screen-stop'); capture = { ...capture, active: false, message: 'Screen capture is off.' }; captureEvent(capture); }, revealScreenCapture: async () => { record('screen-reveal'); },
-  startCallScreenCapture: async (sel) => { record(`screen-call-start:${sel.stealth ? 'stealth' : 'native'}`); throw new Error('Fixture native helper timed out'); }, stopCallScreenCapture: async () => { record('screen-call-stop'); }, onCallScreenCaptureState: fn => { callCaptureEvent = fn; return () => {}; }, onScreenFrame: () => () => {},
+  startCallScreenCapture: async (sel) => { record(`screen-call-start:${sel.stealth ? 'stealth' : 'other'}:${sel.audio ? 'audio' : 'noaudio'}`); throw new Error('Fixture native helper timed out'); }, stopCallScreenCapture: async () => { record('screen-call-stop'); }, onCallScreenCaptureState: fn => { callCaptureEvent = fn; return () => {}; }, onScreenFrame: () => () => {}, onScreenAudio: () => () => {},
   checkForUpdates: async () => { record('update-check'); update = { ...update, status: 'available', version: '0.5.1', message: 'Synthetic update available' }; updateEvent(update); },
   downloadUpdate: async () => { record('update-download'); update = { ...update, status: 'ready', message: 'Synthetic update staged' }; updateEvent(update); },
   installUpdate: async () => { record('update-install'); throw Error('Finish your call before restarting.'); }, revealUpdate: async () => { record('update-reveal'); throw Error('Synthetic recovery error'); },
@@ -165,19 +168,26 @@ async function run(): Promise<void> {
   const screenStream = screenCanvas.captureStream();
   navigator.mediaDevices.getDisplayMedia = async () => screenStream;
   click('share-screen');
-  await wait(() => $<HTMLSelectElement>('call-screen-source').options.length === 2, 'Screen picker displays an explicit source choice');
-  assert($<HTMLSelectElement>('share-capture-mode').value === 'stealth', 'Share picker defaults to Invisible (stealth) capture');
+  await wait(() => $<HTMLSelectElement>('call-screen-source').options.length === 3, 'Screen picker displays displays and full-screen windows');
+  assert($<HTMLSelectElement>('share-capture-mode').options.length === 2, 'Share picker offers exactly two capture modes (Stealth and Standard)');
+  assert($<HTMLSelectElement>('share-capture-mode').value === 'stealth', 'Share picker defaults to Stealth capture');
+  assert($<HTMLInputElement>('share-audio-toggle').checked === true, 'Share media audio is enabled by default');
   assert($('confirm-share').disabled, 'Capture cannot start before choosing a source');
   click('open-streaming-browser'); await wait(() => operations.includes('streaming-browser'), 'Streaming browser launch button routes to bridge');
-  assert($('share-drm-hint').hidden, 'DRM hint stays hidden until protected content is detected');
+  assert($('share-drm-hint').hidden, 'DRM hint stays hidden until protected content or a browser window is selected');
   callCaptureEvent({ active: true, busy: false, message: 'Sharing', statistics: { protectedContent: 'detected: DRM' } });
   assert(!$('share-drm-hint').hidden, 'DRM hint appears when call capture reports protected content');
   callCaptureEvent({ active: false, busy: false, message: 'Screen sharing stopped.' });
   assert($('share-drm-hint').hidden, 'DRM hint clears when call capture stops');
+  // Selecting a full-screen window in Standard mode auto-switches to Stealth and shows browser DRM guidance.
+  change('share-capture-mode', 'standard');
+  change('call-screen-source', 'window:42:0');
+  assert($<HTMLSelectElement>('share-capture-mode').value === 'stealth', 'Selecting a full-screen window auto-selects Stealth mode');
+  assert(!$('share-drm-hint').hidden, 'Selecting a browser window surfaces DRM streaming browser tip');
   change('call-screen-source', 'screen:1:0');
   click('confirm-share');
-  await wait(() => operations.includes('screen-call-start:stealth') && $('share-picker-status').textContent?.includes('Fixture native helper timed out'), 'Stealth mode invokes native call capture and surfaces real startup errors without wiping source list');
-  assert($<HTMLSelectElement>('call-screen-source').options.length === 2, 'Transient startup failure preserves source list for quick retry or mode switch');
+  await wait(() => operations.includes('screen-call-start:stealth:audio') && $('share-picker-status').textContent?.includes('Fixture native helper timed out'), 'Stealth mode invokes native call capture with audio and surfaces real startup errors without wiping source list');
+  assert($<HTMLSelectElement>('call-screen-source').options.length === 3, 'Transient startup failure preserves source list for quick retry or mode switch');
   change('share-capture-mode', 'standard');
   click('confirm-share');
   await wait(() => !$<HTMLDialogElement>('share-picker').open && !$('screen-sharing-indicator').hidden, 'Sharing closes the picker and shows an indicator');

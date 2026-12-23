@@ -15,7 +15,11 @@ func check(_ status: OSStatus, _ operation: String) throws {
 
 protocol Transport: AnyObject {
     func send(_ sample: CMSampleBuffer) throws
+    func sendAudio(sampleRate: UInt32, channels: UInt16, pcm: Data) throws
     func close() throws
+}
+extension Transport {
+    func sendAudio(sampleRate: UInt32, channels: UInt16, pcm: Data) throws {}
 }
 
 // Write an Annex-B packet from an encoded H.264 sample into a reusable Data buffer,
@@ -90,14 +94,18 @@ final class LocalFileTransport: Transport {
 
 struct PoolExhaustedError: Error {}
 
-// Streams length-prefixed H.264 frames to file descriptor 3 (inherited at spawn), keeping
+// Streams length-prefixed frames to file descriptor 3 (inherited at spawn), keeping
 // the JSON status channel on stdout untouched. Frame layout:
-//   [u32 big-endian payload size][u8 flags (bit 0 = keyframe)][Annex-B payload]
-// The Electron main process parses these and relays them to the renderer.
+//   [u32 big-endian payload size][u8 flags][payload]
+//   flags bit 0 (0x01): H.264 keyframe (when bit 1 is 0)
+//   flags bit 1 (0x02): PCM audio packet ([u32 sampleRate][u16 channels][u16 reserved][Float32 interleaved])
+// Thread-safe via writeLock so video (outputQueue) and audio (audioPipeQueue) never interleave.
 final class PipeTransport: Transport {
     private let handle: FileHandle
+    private let writeLock = NSLock()
     private var closed = false
     private var packet = Data()
+    private var audioPacket = Data()
     init() throws {
         guard fcntl(3, F_GETFL) != -1 else {
             throw CaptureFailure("Pipe transport requires an open file descriptor 3")
@@ -105,6 +113,7 @@ final class PipeTransport: Transport {
         handle = FileHandle(fileDescriptor: 3, closeOnDealloc: true)
     }
     func send(_ sample: CMSampleBuffer) throws {
+        writeLock.lock(); defer { writeLock.unlock() }
         guard !closed else { throw CaptureFailure("Transport closed") }
         let keyframe = try writeH264AnnexBPacket(sample, into: &packet, reservePrefix: 5)
         let payloadSize = UInt32(clamping: packet.count - 5)
@@ -115,10 +124,34 @@ final class PipeTransport: Transport {
         packet[4] = keyframe ? 1 : 0
         try handle.write(contentsOf: packet)
     }
+    func sendAudio(sampleRate: UInt32, channels: UInt16, pcm: Data) throws {
+        guard !pcm.isEmpty else { return }
+        writeLock.lock(); defer { writeLock.unlock() }
+        guard !closed else { return }
+        let payloadSize = UInt32(clamping: 8 + pcm.count)
+        audioPacket.removeAll(keepingCapacity: true)
+        audioPacket.reserveCapacity(13 + pcm.count)
+        audioPacket.append(UInt8((payloadSize >> 24) & 0xff))
+        audioPacket.append(UInt8((payloadSize >> 16) & 0xff))
+        audioPacket.append(UInt8((payloadSize >> 8) & 0xff))
+        audioPacket.append(UInt8(payloadSize & 0xff))
+        audioPacket.append(0x02)
+        audioPacket.append(UInt8((sampleRate >> 24) & 0xff))
+        audioPacket.append(UInt8((sampleRate >> 16) & 0xff))
+        audioPacket.append(UInt8((sampleRate >> 8) & 0xff))
+        audioPacket.append(UInt8(sampleRate & 0xff))
+        audioPacket.append(UInt8((channels >> 8) & 0xff))
+        audioPacket.append(UInt8(channels & 0xff))
+        audioPacket.append(0)
+        audioPacket.append(0)
+        audioPacket.append(pcm)
+        try handle.write(contentsOf: audioPacket)
+    }
     func close() throws {
         // fsync is meaningless on a pipe (EINVAL), so only mark closed. Writes are
         // unbuffered, and the descriptor is released on deallocation / process exit,
         // which is what gives the reader its end-of-stream.
+        writeLock.lock(); defer { writeLock.unlock() }
         closed = true
     }
 }

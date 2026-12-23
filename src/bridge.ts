@@ -35,6 +35,7 @@ export interface IncomingWidgetAction {
 export interface CallScreenSource {
   id: string;
   name: string;
+  fullScreen?: boolean;
 }
 
 export const IPC_INVOKE = {
@@ -97,6 +98,7 @@ export const IPC_EVENTS = {
   onScreenCaptureState: 'screen:state',
   onCallScreenCaptureState: 'screen:call-state',
   onScreenFrame: 'screen:frame',
+  onScreenAudio: 'screen:audio',
   onUpdateState: 'updates:state',
   onSettings: 'settings:open',
   onState: 'window:state',
@@ -121,6 +123,7 @@ export interface ZoomTimeBridge {
   stopCallScreenCapture(): Promise<void>;
   onCallScreenCaptureState(callback: (state: CallCaptureState) => void): () => void;
   onScreenFrame(callback: (frame: ArrayBuffer, keyframe: boolean) => void): () => void;
+  onScreenAudio(callback: (audio: ArrayBuffer) => void): () => void;
   getUpdateState(): Promise<UpdateState>;
   readUpdateNotes(version: string): Promise<WindowState>;
   checkForUpdates(): Promise<void>;

@@ -53,31 +53,37 @@ SCStream live:       true      <- stream path: flag set
 after stream stop:   false
 ```
 
-## 3. Architecture: three capture methods, one pipeline
+## 3. Architecture: two capture methods, one pipeline
 
-The share picker (**••• → Share screen…**) offers three capture methods:
+The share picker (**••• → Share screen**) offers two capture methods plus a **Share media audio** toggle (on by default):
 
-| Method | Mechanism | Detectability | Frame rate |
-| --- | --- | --- | --- |
-| **Invisible** (default) | Native helper M2: one-shot `CGDisplayCreateImage`/`CGWindowListCreateImage` polling (up to ~30 fps) | Watcher flag stays clear | up to ~30 fps |
-| **Native** | Native helper SCStream with the `StatusIndicator` excluded (M1) | Higher frame rate; some apps may detect | ~30 fps |
-| **Standard** | Chromium `getDisplayMedia` | Recording indicator shown | Browser-managed |
+| Method | Mechanism | Detectability | Full-Screen Spaces | Audio |
+| --- | --- | --- | --- | --- |
+| **Stealth** (default) | Native helper M2: one-shot `CGDisplayCreateImage`/`CGWindowListCreateImage` polling (up to ~30 fps) + CoreAudio Process Tap | Watcher flag stays clear (`SLSIsScreenWatcherPresent == false`) | Supported across all macOS Spaces | 48 kHz stereo system audio (ZoomTime excluded, zero self-echo) |
+| **Standard** | Chromium `getDisplayMedia` | Recording indicator shown | Current Space only | Chromium loopback audio |
 
-All three feed **one** pipeline, so the call engine never knows which method produced the track:
+Both feed **one** pipeline, so the call engine never knows which method produced the video track:
 
 ```
-source (StealthSource | ScreenCaptureSource | getDisplayMedia)
-  → CaptureSource protocol / ScreenShare
+source (StealthSource + SystemAudioTap | getDisplayMedia)
+  → CaptureSource protocol / ScreenShare + PcmAudioPlayer + CallAudioMixer
   → CompositeFrameRenderer (Metal, aspect-fill composite, 1–4 tiles)
   → VideoEncoder (Hardware VTCompressionSession, H.264 Annex-B)
-  → PipeTransport (length-prefixed frames on fd 3)
-  → Electron main relays frames over IPC (Mojo BigBuffer, ~0.032 ms/100 KB frame)
-  → ScreenShare (WebCodecs hardware decode → MediaStreamTrackGenerator direct VideoFrame track, zero canvas; canvas fallback)
-  → existing setScreen path replaces the camera video per peer
+  → PipeTransport (multiplexed length-prefixed video + PCM audio frames on fd 3)
+  → Electron main relays video/audio over IPC (with ZoomTime PIDs excluded from audio tap)
+  → ScreenShare (WebCodecs hardware decode → MediaStreamTrackGenerator direct VideoFrame track)
+  → MediaPeer screen transceiver (VP9 → VP8 → H.264 → AV1 codec order for crisp 1080p/1440p) + CallAudioMixer (128 kbps audio)
 ```
 
-Key implementation points (`native/screen-capture/Sources.swift`, `Pipeline.swift`):
+Key implementation points (`native/screen-capture/Sources.swift`, `Pipeline.swift`, `AudioTap.swift`, `src/screen-audio.ts`, `src/media-peer.ts`):
 
+- **1440p / 1080p WebRTC blank-screen fix (`src/media-peer.ts`, `Sources.swift`, `src/screen-share.ts`, `src/call-view.ts`):**
+  - `MediaPeer` now prefers `VP9 → VP8 → H.264 → AV1` on the screen transceiver (keeping `H.264` preferred for the camera transceiver). Previously forcing H.264 Baseline Level 3.1 (`42001f`) choked `2560×1440` screen shares to ~0.4 fps (1 frame per 2.5 s) and stalled remote video into a dark blank screen; switching the screen transceiver to VP9 delivers full-rate 1440p (61× more encoded frames at 2.8× smaller wire size than VP8).
+  - `CapturePipeline` runs a 10-frame warm-up burst before enabling static-frame deduplication and holds the last good frame on transient `nil` stealth grabs instead of overwriting with black.
+  - `ScreenShare` schedules an 80 ms replay of frame #1 on `MediaStreamTrackGenerator` if no second frame has arrived yet so `replaceTrack` never misses the initial frame on a static screen.
+  - `GroupVideoView` listens to `loadeddata`, `canplay`, `playing`, and `resize` on remote screen `<video>` elements.
+- **Full-Screen macOS Space windows:** `discover()` queries `SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: false)` and `screen:call-sources` merges off-Space full-screen windows (labeled `(Full Screen)`) alongside `desktopCapturer`. Selecting a full-screen window auto-selects Stealth mode.
+- **Stealth-safe, echo-free media audio (`AudioTap.swift`, `src/screen-audio.ts`, `src/media-call.ts`):** macOS 14.2+ `AudioHardwareCreateProcessTap` captures 48 kHz stereo system audio while keeping `SLSIsScreenWatcherPresent == false` (verified on macOS 27.2.1), excluding ZoomTime's own bundle IDs and process PIDs at the HAL level so viewers never hear their own voices echoed back. Audio is multiplexed on fd 3 (`flags & 0x02`) and mixed with the microphone via pure Web Audio (`AudioBufferSourceNode` → `CallAudioMixer`, 100% compatible with strict `default-src 'none'` CSP and `CALL_PROTOCOL_VERSION = 3`). Muting the microphone zeros only `micGain` so shared movie audio keeps playing.
 - **`StealthSource`** is pipelined directly onto `CapturePipeline`'s single 30 Hz (33 ms) tick
   via `triggerPoll()` (plus an immediate initial grab on `start()`), eliminating dual-timer phase
   drift and wasted grabs under encoder backpressure. One capture is in flight at a time (`polling`
@@ -102,10 +108,10 @@ Key implementation points (`native/screen-capture/Sources.swift`, `Pipeline.swif
   `MediaView.onScreenShareStopped` (in `stopScreenShare()` and `media.stop()`), `screen:call-state`
   helper-exit events, WebCodecs fatal errors, `beforeunload`, and main-process call-end cleanup.
 - **The helper is a separate signed binary** (`ZoomTimeCapture`, pinned certificate) that speaks
-  JSON on stdout and length-prefixed H.264 on fd 3 (using a reusable single-allocation packet
-  buffer in `PipeTransport` and an O(N) chunk-queue `PipeFrameReader` in main). `fsync`/`synchronize()`
-  on a pipe returns EINVAL, so the transport only marks closed; the reader sees end-of-stream when
-  the descriptor is released.
+  JSON on stdout and length-prefixed H.264/PCM on fd 3 (using reusable packet buffers in
+  `PipeTransport` with `NSLock` serialization and an O(N) chunk-queue `PipeFrameReader` in main).
+  `fsync`/`synchronize()` on a pipe returns EINVAL, so the transport only marks closed; the reader
+  sees end-of-stream when the descriptor is released.
 
 ## 4. Why one-shot polling is the only stealth path
 

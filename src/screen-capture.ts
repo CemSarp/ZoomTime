@@ -17,12 +17,15 @@ export interface CaptureSelection {
   quality?: ScreenQuality;
   // M2 one-shot capture: poll CGDisplayCreateImage/CGWindowListCreateImage instead of holding
   // an SCStream, so the system screen-watcher flag stays clear and captured apps/websites
-  // cannot observe the capture. Costs frame rate; the recording dot may appear.
+  // cannot observe the capture.
   stealth?: boolean;
+  // Capture system media audio via macOS CoreAudio Process Tap (excluding ZoomTime's own
+  // process tree so participants hear media without echoing their own voices).
+  audio?: boolean;
 }
 export interface CaptureSources {
   displays: { id: number; width: number; height: number }[];
-  windows: { id: number; title: string; application: string }[];
+  windows: { id: number; title: string; application: string; onScreen?: boolean; fullScreen?: boolean }[];
 }
 export interface ScreenCaptureState {
   active: boolean;
@@ -35,6 +38,8 @@ export interface CallCaptureState {
   active: boolean;
   busy: boolean;
   message: string;
+  audioActive?: boolean;
+  audioMessage?: string;
   statistics?: Record<string, unknown>;
 }
 // The helper writes length-prefixed H.264 frames to fd 3. A 1440p keyframe stays well under
@@ -102,7 +107,11 @@ export class PipeFrameReader {
     return out.buffer;
   }
 
-  push(chunk: Buffer, onFrame: (frame: ArrayBuffer, keyframe: boolean) => void): void {
+  push(
+    chunk: Buffer,
+    onFrame: (frame: ArrayBuffer, keyframe: boolean) => void,
+    onAudio?: (audio: ArrayBuffer) => void,
+  ): void {
     if (chunk.length === 0) return;
     this.chunks.push(chunk);
     this.buffered += chunk.length;
@@ -125,7 +134,11 @@ export class PipeFrameReader {
       const flags = this.peekByte(4);
       this.discard(5);
       const frame = this.takeBytes(size);
-      onFrame(frame, (flags & 1) === 1);
+      if ((flags & 2) !== 0) {
+        onAudio?.(frame);
+      } else {
+        onFrame(frame, (flags & 1) === 1);
+      }
     }
   }
 
@@ -140,6 +153,10 @@ const ALLOWED_SELECTION_KEYS = new Set([
   'ids,kind,quality',
   'ids,kind,stealth',
   'ids,kind,quality,stealth',
+  'audio,ids,kind',
+  'audio,ids,kind,quality',
+  'audio,ids,kind,stealth',
+  'audio,ids,kind,quality,stealth',
 ]);
 export function captureSelection(value: unknown): CaptureSelection {
   const selection = value as CaptureSelection;
@@ -155,12 +172,15 @@ export function captureSelection(value: unknown): CaptureSelection {
     selection.quality === '1440p';
   const validStealth =
     selection?.stealth === undefined || typeof selection.stealth === 'boolean';
+  const validAudio =
+    selection?.audio === undefined || typeof selection.audio === 'boolean';
   if (
     !selection ||
     typeof selection !== 'object' ||
     !ALLOWED_SELECTION_KEYS.has(keys) ||
     !validQuality ||
     !validStealth ||
+    !validAudio ||
     !Array.isArray(selection.ids) ||
     new Set(selection.ids).size !== selection.ids.length ||
     !selection.ids.every(
@@ -180,6 +200,7 @@ export function captureSelection(value: unknown): CaptureSelection {
     ids: [...selection.ids],
     ...(selection.quality !== undefined ? { quality: selection.quality } : {}),
     ...(selection.stealth !== undefined ? { stealth: selection.stealth } : {}),
+    ...(selection.audio !== undefined ? { audio: selection.audio } : {}),
   };
 }
 const execute = promisify(execFile);
@@ -513,15 +534,26 @@ export class ScreenCapture {
       this.stopping = null;
     }
   }
-  // Call-session capture: stream the helper's H.264 frames over fd 3 to the renderer, which
-  // decodes them into a MediaStreamTrack. Reuses the diagnostic capture's epoch/child/stop
-  // machinery but keeps its own child, epoch and state. Only one helper runs at a time, and
-  // pipe mode writes no diagnostic files or PNG screenshots to disk.
+  // Call-session capture: stream the helper's H.264 frames (and optional CoreAudio Process
+  // Tap PCM audio chunks) over fd 3 to the renderer, which decodes them into MediaStreamTracks.
+  // Reuses the diagnostic capture's epoch/child/stop machinery but keeps its own child, epoch
+  // and state. Only one helper runs at a time, and pipe mode writes no files to disk.
   async startCallCapture(
     selection: unknown,
     onFrame: (frame: ArrayBuffer, keyframe: boolean) => void,
+    options?: {
+      onAudio?: (audio: ArrayBuffer) => void;
+      excludePids?: number[];
+    },
   ): Promise<void> {
     const validated = captureSelection(selection);
+    const excludePids = options?.excludePids?.filter(
+      (pid) => Number.isInteger(pid) && pid > 0,
+    );
+    const wireSelection =
+      excludePids && excludePids.length > 0
+        ? { ...validated, excludePids }
+        : validated;
     if (this.inUse)
       throw new Error('Stop the local screen capture before sharing.');
     if (this.callStopping) await this.callStopping;
@@ -531,7 +563,7 @@ export class ScreenCapture {
       if (this.callState.busy)
         throw new Error('Wait for the shared source change.');
       this.publishCall({ busy: true });
-      this.callChild.stdin.write(JSON.stringify(validated) + '\n');
+      this.callChild.stdin.write(JSON.stringify(wireSelection) + '\n');
       return;
     }
     this.callPending = true;
@@ -539,13 +571,15 @@ export class ScreenCapture {
     this.publishCall({
       busy: true,
       message: 'Starting screen share…',
+      audioActive: undefined,
+      audioMessage: undefined,
       statistics: undefined,
     });
     try {
       if (epoch !== this.callEpoch) return;
       const child = spawn(
         this.binary,
-        ['capture', JSON.stringify(validated), '-', '--transport=pipe'],
+        ['capture', JSON.stringify(wireSelection), '-', '--transport=pipe'],
         { stdio: ['pipe', 'pipe', 'pipe', 'pipe'] },
       );
       this.callChild = child;
@@ -571,7 +605,7 @@ export class ScreenCapture {
       child.stdio[3]!.on('data', (chunk: Buffer) => {
         if (this.callChild !== child) return;
         try {
-          reader.push(chunk, onFrame);
+          reader.push(chunk, onFrame, options?.onAudio);
         } catch (error) {
           failed = true;
           const message =
@@ -607,6 +641,14 @@ export class ScreenCapture {
               message: 'Sharing your screen with the call.',
             });
             resolveReady();
+          } else if (event.type === 'audio-status') {
+            this.publishCall({
+              audioActive: event.active === true,
+              audioMessage:
+                typeof event.message === 'string'
+                  ? event.message.slice(0, 500)
+                  : undefined,
+            });
           } else if (event.type === 'statistics') {
             this.publishCall({ statistics: event });
           } else if (event.type === 'selection-error') {

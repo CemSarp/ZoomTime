@@ -6,6 +6,7 @@ import { DeviceCheck, type DeviceCheckState } from '../device-check.ts';
 import { MediaCall, type MediaState } from '../media-call.ts';
 import { screenShareConstraints } from '../screen-share-quality.ts';
 import { ScreenShare } from '../screen-share.ts';
+import { PcmAudioPlayer } from '../screen-audio.ts';
 import { desktopSourceToSelection } from '../screen-source.ts';
 import { GroupVideoView } from '../call-view.ts';
 import { emptyCallingState, type CallingState, type NetworkBackendState, type StartCall } from '../calling-state.ts';
@@ -76,12 +77,14 @@ export const shareSources = signal<CallScreenSource[]>([]);
 export const shareSelectedId = signal('');
 export const shareStatus = signal('');
 export const shareStarting = signal(false);
-// How the screen is captured when sharing. 'stealth' (default) uses the native helper's M2
-// one-shot CGDisplayCreateImage polling, which does not set the system screen-watcher flag, so
-// captured apps/websites cannot tell a capture is happening. 'native' uses the helper's SCStream
-// with the recording-dot exclusion. 'standard' is Chromium's getDisplayMedia.
-export type ShareCaptureMode = 'standard' | 'native' | 'stealth';
+// Two screen-sharing modes:
+// - 'stealth' (default): native one-shot CoreGraphics polling + CoreAudio Process Tap media
+//   audio, leaving SLSIsScreenWatcherPresent clear so apps/websites cannot detect sharing,
+//   and supporting macOS Full-Screen windows across all Spaces.
+// - 'standard': Chromium getDisplayMedia picker.
+export type ShareCaptureMode = 'stealth' | 'standard';
 export const shareCaptureMode = signal<ShareCaptureMode>('stealth');
+export const shareAudio = signal(true);
 
 let selectionTouched = false;
 let renamingId: string | null = null;
@@ -435,7 +438,7 @@ export function openShareOrStop(): void {
         shareSources.value = sources;
         shareSelectedId.value = '';
         shareStatus.value = sources.length
-          ? 'Participants in this call can see what you select. Your Mac’s playback audio stays local.'
+          ? 'Choose any display, window, or full-screen app to share with the call.'
           : 'No sources found. Check Screen Recording in System Settings and reopen ZoomTime.';
       });
     } catch (cause) {
@@ -444,12 +447,9 @@ export function openShareOrStop(): void {
   })().catch(reportError);
 }
 
-// Capture the selected source through the native helper: start it with the pipe transport,
-// decode its H.264 frames into a canvas-backed track, and hand that track to the call engine.
-// Teardown is tied to the track's 'ended' event (fired by stopScreenShare and by media.stop on
-// call end), to post-start decoder/helper failures, and to startup failure or a 20 s timeout,
-// so the helper never outlives the share. `stealth` selects the M2 one-shot path.
-async function nativeCapture(id: string, quality: ScreenQuality, stealth: boolean): Promise<MediaStream> {
+// Capture the selected source through the stealth native helper (one-shot CoreGraphics
+// video + optional stealth-safe CoreAudio Process Tap media audio excluding ZoomTime).
+async function stealthCapture(id: string, quality: ScreenQuality, includeAudio: boolean): Promise<MediaStream> {
   const selection = desktopSourceToSelection(id);
   if (!selection) throw new Error('The selected screen or window is unavailable.');
   let resolveTrack!: (track: MediaStreamTrack) => void;
@@ -471,6 +471,16 @@ async function nativeCapture(id: string, quality: ScreenQuality, stealth: boolea
       }
     },
   });
+  let pcmPlayer: PcmAudioPlayer | null = null;
+  let unsubscribeAudio: (() => void) | null = null;
+  if (includeAudio && typeof AudioContext !== 'undefined') {
+    try {
+      pcmPlayer = new PcmAudioPlayer();
+      unsubscribeAudio = window.zoomtime.onScreenAudio((chunk) => pcmPlayer?.push(chunk));
+    } catch {
+      pcmPlayer = null;
+    }
+  }
   const unsubscribe = window.zoomtime.onScreenFrame((frame, keyframe) => screenShare.push(frame, keyframe));
   const cleanup = () => {
     if (cleaned) return;
@@ -480,12 +490,16 @@ async function nativeCapture(id: string, quality: ScreenQuality, stealth: boolea
     timeoutTimer = undefined;
     nativeShareActive = false;
     unsubscribe();
+    unsubscribeAudio?.();
+    unsubscribeAudio = null;
+    pcmPlayer?.stop();
+    pcmPlayer = null;
     screenShare.stop();
     void window.zoomtime.stopCallScreenCapture();
   };
   cleanupNativeShare = cleanup;
   try {
-    await window.zoomtime.startCallScreenCapture({ ...selection, quality, stealth });
+    await window.zoomtime.startCallScreenCapture({ ...selection, quality, stealth: true, audio: Boolean(pcmPlayer) });
     const track = await Promise.race([
       trackReady,
       new Promise<never>((_, reject) => {
@@ -499,7 +513,9 @@ async function nativeCapture(id: string, quality: ScreenQuality, stealth: boolea
     timeoutTimer = undefined;
     nativeShareActive = true;
     track.addEventListener('ended', cleanup, { once: true });
-    return new MediaStream([track]);
+    const tracks: MediaStreamTrack[] = [track];
+    if (pcmPlayer?.track && pcmPlayer.track.readyState === 'live') tracks.push(pcmPlayer.track);
+    return new MediaStream(tracks);
   } catch (error) {
     cleanup();
     throw error;
@@ -508,14 +524,19 @@ async function nativeCapture(id: string, quality: ScreenQuality, stealth: boolea
 
 export function confirmShareSource(): void {
   const id = shareSelectedId.value, quality = preferences.value.screenQuality, picker = byId<HTMLDialogElement>('share-picker');
-  const mode = shareCaptureMode.value;
+  const mode = shareCaptureMode.value, includeAudio = shareAudio.value;
+  const chosen = shareSources.value.find((s) => s.id === id);
   if (!id || mediaState.value.choosingScreen) return;
+  if (mode === 'standard' && chosen?.fullScreen) {
+    shareStatus.value = 'Full-screen apps on another Space require Stealth capture. Switch to Stealth and click Share.';
+    return;
+  }
   batch(() => { shareStarting.value = true; shareStatus.value = 'Starting screen sharing…'; });
   void media.startScreenShare(quality, async (callId) => {
     await window.zoomtime.chooseCallScreenSource(callId, id);
     if (!picker.open || calling.value.call?.id !== callId) throw new Error('Screen sharing cancelled.');
-    if (mode === 'standard') return navigator.mediaDevices.getDisplayMedia(screenShareConstraints(quality));
-    return nativeCapture(id, quality, mode === 'stealth');
+    if (mode === 'standard') return navigator.mediaDevices.getDisplayMedia(screenShareConstraints(quality, includeAudio));
+    return stealthCapture(id, quality, includeAudio);
   }).then(() => { if (picker.open && mediaState.value.sharing) picker.close(); })
     .catch((cause) => {
       if (picker.open) {
@@ -666,6 +687,9 @@ export function bootRenderer(): void {
   window.zoomtime.onScreenCaptureState((s) => { seen.add('capture'); captureState.value = s; });
   window.zoomtime.onCallScreenCaptureState((s) => {
     callCaptureState.value = s;
+    if (s.active && s.audioActive === false && s.audioMessage && shareAudio.value) {
+      showToast(s.audioMessage, 8000);
+    }
     if (!s.active && !s.busy && nativeShareActive && mediaState.value.sharing) {
       nativeShareActive = false;
       media.stopScreenShare(s.message !== 'Screen sharing stopped.' ? s.message : undefined);

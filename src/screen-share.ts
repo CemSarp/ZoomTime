@@ -187,6 +187,9 @@ export class ScreenShare {
   private context: CanvasRenderingContext2D | null = null;
   private stream: MediaStream | null = null;
   private track: MediaStreamTrack | null = null;
+  private firstFramePending = true;
+  private pendingInitialFrame: VideoFrame | null = null;
+  private initialPushTimer: ReturnType<typeof setTimeout> | undefined;
   private lastTimestamp = 0;
   private closed = false;
 
@@ -330,10 +333,47 @@ export class ScreenShare {
         }
       }
       if (this.writer) {
+        if (this.initialPushTimer !== undefined) {
+          clearTimeout(this.initialPushTimer);
+          this.initialPushTimer = undefined;
+          if (this.pendingInitialFrame) {
+            try { if (this.pendingInitialFrame.format !== null) this.pendingInitialFrame.close(); } catch { /* Closed. */ }
+            this.pendingInitialFrame = null;
+          }
+        }
         // Bound GPU VideoFrame queuing if the downstream WebRTC encoder temporarily stalls.
         if (this.writer.desiredSize !== null && this.writer.desiredSize <= 0) {
           videoFrame.close();
           return;
+        }
+        // On the very first frame, RTCRtpSender.replaceTrack() has not attached yet because
+        // onTrack() resolves a promise on the next microtask. Clone the first frame and push
+        // a single replay 80 ms later if no newer frame arrives, guaranteeing instant paint on
+        // static screens without dropping frame #1 on the floor.
+        if (this.pendingInitialFrame === null && typeof videoFrame.clone === 'function' && this.initialPushTimer === undefined && this.lastTimestamp > 0 && !this.canvas) {
+          const isFirst = this.firstFramePending;
+          if (isFirst) {
+            this.firstFramePending = false;
+            try {
+              const replay = videoFrame.clone();
+              this.pendingInitialFrame = replay;
+              this.initialPushTimer = setTimeout(() => {
+                this.initialPushTimer = undefined;
+                const frame = this.pendingInitialFrame;
+                this.pendingInitialFrame = null;
+                if (!frame) return;
+                if (this.closed || !this.writer || (this.writer.desiredSize !== null && this.writer.desiredSize <= 0)) {
+                  try { if (frame.format !== null) frame.close(); } catch { /* Closed. */ }
+                  return;
+                }
+                void this.writer.write(frame).catch(() => {}).finally(() => {
+                  try { if (frame.format !== null) frame.close(); } catch { /* Closed. */ }
+                });
+              }, 80);
+            } catch {
+              // Clone unsupported on fake test frames; primary frame still writes immediately.
+            }
+          }
         }
         void this.writer
           .write(videoFrame)
@@ -402,6 +442,14 @@ export class ScreenShare {
     }
     const writer = this.writer;
     this.writer = null;
+    if (this.initialPushTimer !== undefined) {
+      clearTimeout(this.initialPushTimer);
+      this.initialPushTimer = undefined;
+    }
+    if (this.pendingInitialFrame) {
+      try { if (this.pendingInitialFrame.format !== null) this.pendingInitialFrame.close(); } catch { /* Closed. */ }
+      this.pendingInitialFrame = null;
+    }
     if (writer) {
       void writer.close().catch(() => {});
     }
