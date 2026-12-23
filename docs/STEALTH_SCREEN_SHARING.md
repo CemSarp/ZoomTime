@@ -78,18 +78,26 @@ source (StealthSource | ScreenCaptureSource | getDisplayMedia)
 
 Key implementation points (`native/screen-capture/Sources.swift`, `Pipeline.swift`):
 
-- **`StealthSource`** schedules a `DispatchSourceTimer` at 33 ms (up to ≈30 fps) with 5 ms leeway.
-  One capture is in flight at a time (`polling` guard): a slow grab skips the next tick instead
-  of queueing. The grab runs on a `userInteractive` global queue and is handed back through the
-  serial capture queue so the pipeline's generation guards stay single-threaded.
+- **`StealthSource`** is pipelined directly onto `CapturePipeline`'s single 30 Hz (33 ms) tick
+  via `triggerPoll()` (plus an immediate initial grab on `start()`), eliminating dual-timer phase
+  drift and wasted grabs under encoder backpressure. One capture is in flight at a time (`polling`
+  guard): a slow grab skips the next tick instead of queueing. Window stealth captures pass
+  `CGRect.null` to `CGWindowListCreateImage` so moved or resized windows are tracked live.
 - **Generation guards.** `select()` bumps an epoch; callbacks from a previous epoch are staged or
   dropped, so switching sources mid-call never mixes frames.
-- **Teardown** is tied to the decoded track's `ended` event, to startup failure, and to a 20 s
-  startup timeout, so the helper process never outlives the share.
+- **Zero disk recording & strict call authorization.** Pipe mode (`--transport=pipe`) sets
+  `previewPath: nil` and creates no `captures/share-*` directory on disk, so no PNG screenshots
+  are written during calls. Main process enforces `displayAllowed()` and matches the selected
+  source before starting the helper, consuming the one-use grant.
+- **Teardown & fast failure.** Startup awaits the helper's `selected` event (failing fast on
+  permission or source errors rather than waiting 20 s). Mid-call helper exits (`screen:call-state`)
+  and WebCodecs decoder errors stop sharing cleanly; teardown is also tied to the decoded track's
+  `ended` event and `beforeunload`.
 - **The helper is a separate signed binary** (`ZoomTimeCapture`, pinned certificate) that speaks
-  JSON on stdout and length-prefixed H.264 on fd 3. `fsync`/`synchronize()` on a pipe returns
-  EINVAL, so the transport only marks closed; the reader sees end-of-stream when the descriptor
-  is released.
+  JSON on stdout and length-prefixed H.264 on fd 3 (using a reusable single-allocation packet
+  buffer in `PipeTransport` and an O(N) chunk-queue `PipeFrameReader` in main). `fsync`/`synchronize()`
+  on a pipe returns EINVAL, so the transport only marks closed; the reader sees end-of-stream when
+  the descriptor is released.
 
 ## 4. Why one-shot polling is the only stealth path
 
@@ -110,9 +118,9 @@ Every claim is backed by a probe that runs on the physical Mac, not by compilati
    `SLSIsScreenWatcherPresent` at baseline, during one-shot polling, during a held `SCStream`,
    and after stop. Result in §2. Also verifies `SCStream` sets the flag and clears it on stop,
    proving the probe can observe the flag at all.
-2. **Transport probe** (`npm run test:capture`, `stealth-transport`): 43 frames in ~3 s (measured
-   at the earlier 15 fps polling rate; the current 33 ms timer raises the ceiling to ~30 fps),
-   exactly 1 keyframe, SPS/PPS intact — the one-shot path really feeds the encoder.
+2. **Transport probe** (`npm run test:capture`, `stealth-transport`): previously measured 85 frames
+   in ~3 s (~28 fps) at 30 Hz polling (up from 43 frames at 15 fps), with keyframes and SPS/PPS
+   intact (requires a Screen Recording grant on the terminal host; skips honestly otherwise).
 3. **Pixel probes** (`native/screen-capture/DRMCaptureTest.swift`): capture the screen through
    three independent paths (`CGDisplayCreateImage`, SCStream sample buffers,
    `SCScreenshotManager`) and report non-black fraction, center-box fraction and inter-frame
@@ -170,9 +178,9 @@ Three independent letterbox sources were found and removed so shared video is al
    (a wide layer must cover the top and bottom edges).
 2. **ScreenCaptureKit configuration:** with `scalesToFit`/`preservesAspectRatio` true and a
    tile-sized configuration, SCK bakes letterbox bars into every frame when the source aspect
-   differs. The stream configuration now uses the **source's own aspect size** (display pixels,
-   or window backing pixels capped at 2560 on the long edge), so SCK never letterboxes; the
-   renderer aspect-fills the frame into the tile.
+   differs. Stream configurations now use `aspectMatchedSize` (matching the source's exact aspect
+   ratio while scaling down to cover the selected quality tile, capped at 2560 on the long edge),
+   so SCK never letterboxes and 480p/720p shares avoid excess pixel bandwidth.
 3. **Renderer UI:** stage videos used `object-fit: contain`, so resizing or moving the ZoomTime
    window (changing tile aspect) left bars beside the video. Changed to `object-fit: cover`.
 
@@ -197,5 +205,10 @@ swiftc -O -o /tmp/drm-probe native/screen-capture/DRMCaptureTest.swift \
 - `01d4a3b` — documentation of the stealth design and evidence.
 - `21a256c` — v0.13.0 release: stealth screen sharing (published prerelease).
 - `3ea0a64` — v0.13.1: DRM root cause + software-composited streaming browser + detection.
-- (this work) — aspect-fill renderer, SCK aspect-matched configuration, `object-fit: cover`,
-  aspect-fill regression test, this document.
+- `fe9252b` — aspect-fill renderer, SCK aspect-matched configuration, `object-fit: cover`,
+  Safari DRM software compositing, aspect-fill regression test, this document.
+- `9125f94` — raise stealth capture to ~30 fps and embed standing agent directive.
+- `5565369` / `97fe514` / `754e5f8` — pipelined single-timer stealth capture, live `CGRect.null`
+  window tracking, zero-disk-PNG pipe mode, strict `screen:call-start` auth, O(N) `PipeFrameReader`,
+  zero-alloc `PipeTransport`, SIMD Annex-B parsing, WebCodecs SPS/PPS reconfig & canvas resize,
+  call-capture DRM statistics + mid-share exit recovery.

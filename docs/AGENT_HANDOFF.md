@@ -7,7 +7,7 @@
 > physical acceptance gates and the post-build cleanup policy. See `AGENTS.md` for the full
 > directive and its constraints.
 
-Updated 2026-12-22. Use this guide with the current user request, applicable `AGENTS.md` and live repository and device state. Release and installation authorizations apply to their stated iterations.
+Updated 2026-12-23. Use this guide with the current user request, applicable `AGENTS.md` and live repository and device state. Release and installation authorizations apply to their stated iterations.
 
 ## Start here
 
@@ -17,7 +17,7 @@ Updated 2026-12-22. Use this guide with the current user request, applicable `AG
 
 ## Product and safety boundaries
 
-ZoomTime is an Apple Silicon, macOS 14+ Electron/TypeScript app for one private group of 2–5 named members. One host runs a loopback signaling server and private Tailscale Serve; WebRTC uses a peer mesh with `iceServers: []`. One window and renderer own the call in normal and mini modes. The host app must remain open; the host can leave media while guests continue.
+ZoomTime is an Apple Silicon, macOS 14+ Electron/TypeScript app for one private group of 2–5 named members. One host runs a loopback signaling server and private Tailscale transport (built-in `tsnet` sidecar by default, or system Tailscale Serve); WebRTC uses a peer mesh (`iceServers: []` in system mode, or authenticated loopback-only TURN-UDP bridged over `tsnet` in embedded mode — zero external STUN/TURN). One window and renderer own the call in normal and mini modes. The host app must remain open; the host can leave media while guests continue.
 
 Preserve TLS verification, sandboxing, context isolation, macOS permissions, Keychain-backed pairing and updater checks. Never print or expose invitation tokens, credentials, raw pairing data or LocalAPI credentials. Do not enable Funnel, STUN/TURN, public hosting or recording. Do not send invitations, publish, reset trust or modify live tailnet settings automatically. Any user-authorized live repair must inspect ownership and preserve unrelated services. No project files or system assets may be deleted without explicit approval.
 
@@ -31,13 +31,13 @@ For code changes, the project instructions require focused behavioral tests for 
 | Pairing, persistence & signaling | `src/atomic-store.ts`, `src/pairing.ts`, `src/protocol.ts`, `src/signaling.ts`, `src/coordinator.ts`, `src/calling-service.ts` |
 | Preact UI & privileged bridge | `src/ui/{App,Titlebar,Stage,PeopleCard,Onboarding,CallHistory,SettingsDialog,Dialogs,primitives,store}`, `src/index.css`, `src/bridge.ts`, `src/preload.ts`, `src/main.ts` |
 | WebRTC media & device controller | `src/audio-processing.ts`, `src/media-devices.ts`, `src/media-call.ts`, `src/media-peer.ts`, `src/call-view.ts`, `src/device-check.ts` |
-| In-call screen share & upload budget | `src/main.ts`, `src/security.ts`, `src/media-call.ts`, `src/media-peer.ts`, `src/screen-share-quality.ts`, [capture guide](SCREEN_CAPTURE.md) |
+| In-call & stealth screen share, DRM browser & upload budget | `native/screen-capture/`, `src/screen-capture.ts`, `src/screen-share.ts`, `src/screen-source.ts`, `src/protected-content.ts`, `src/streaming-browser.ts`, `src/screen-share-quality.ts`, `src/main.ts`, `src/security.ts`, [capture guide](SCREEN_CAPTURE.md), [stealth guide](STEALTH_SCREEN_SHARING.md) |
 | Signed updater & release notes | `src/updater/{verify,feed,controller}.ts`, `tests/updater.test.ts`, [update guide](UPDATES.md) |
 | Existing echo design and evidence | [live echo plan](superpowers/plans/2026-10-21-live-speaker-echo.md), [verification](VERIFICATION.md) |
 
 ## Current branch work
 
-`main` (`v0.11.0`) contains the embedded `tsnet` backend (`ZoomTimeNet`), guided onboarding, deep optimizations, and the full streamline refactor (`src/` 15,464 → 8,850 lines, −42.8%) with Preact 11 + `@preact/signals`, direct in-process Host signaling, W3C Perfect Negotiation, and consolidated updater/persistence modules. Call protocol remains v3; stored pairings and invitations remain v2. Start with the [latest handoff](../HANDOFF.md) and [verification evidence](VERIFICATION.md) for local results and physical gates.
+`main` / `verify_performance_bugfix_pass` (`v0.13.1`, unpublished; `v0.13.0` is the latest published prerelease) builds on `v0.11.0` (embedded `tsnet` + Preact UI streamline refactor) and `v0.12.0` (movable/hideable sharer PiP, Cinema Fullscreen, bitrate/bandwidth controls, flush notch widget) with stealth screen sharing (M2 one-shot `CGDisplayCreateImage`/`CGWindowListCreateImage` polling), aspect-fill black-bar removal, software-composited streaming browser / Safari DRM fixes, and the 2026-12-23 verification, bug-fix & performance pass. Call protocol remains v3; stored pairings and invitations remain v2. Start with the [latest handoff](../HANDOFF.md) and [verification evidence](VERIFICATION.md) for local results and physical gates.
 
 ## Open: quiet-room acoustic noise
 

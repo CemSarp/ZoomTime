@@ -9,7 +9,7 @@
 
 ## Share a screen in a call
 
-In v0.9.0, connect to at least one participant, open **••• → Share screen…**, choose a display or window, and select **Share**. The shared screen appears in the sharer’s tile alongside their camera. Use **Pin** to enlarge a participant's tile. Choose **Stop sharing** in the same menu or stop from macOS. Leaving the call also releases the share. The microphone stays in the call and macOS playback audio stays local.
+In v0.9.0+, connect to at least one participant, open **••• → Share screen**, choose a display or window, and select **Share**. The shared screen appears in the sharer’s tile alongside their camera. Use **Pin** to enlarge a participant's tile. Choose **Stop sharing** in the same menu or stop from macOS. Leaving the call also releases the share. The microphone stays in the call and macOS playback audio stays local.
 
 If macOS blocks the share, grant ZoomTime **Screen Recording** in Privacy & Security and reopen it from Applications. If a grant matches an old signature, see the explicit recovery controls in Settings. Protected surfaces can appear black. Local H.264/PNG diagnostics use the separate Swift helper. Everyone in the group needs a build with call protocol v3. Existing encrypted pairing keys are reused.
 
@@ -63,10 +63,12 @@ The one-shot path leaves the flag clear while polling; holding an SCStream sets 
 
 ### Tests
 
-- `npm run test:capture` includes `stealth-transport`: 43 frames in ~3 s (~14 fps), 1 keyframe, SPS/PPS intact.
+- `npm run test:capture` runs synthetic composition (including aspect-fill and `aspectMatchedSize` checks), hardware H.264 encode/decode, slow/failed transport checks, plus `pipe-transport` and `stealth-transport` (when Screen Recording is granted to the terminal host; skipped otherwise).
 - `tests/screen-source.test.ts` covers desktopCapturer id → `CaptureSelection` mapping.
-- `tests/streaming-browser.test.ts` covers browser preference/fallback, the honest no-browser result and protected-content detection.
-- Unit suite 178/178; typecheck and lint clean.
+- `tests/screen-capture.test.ts` covers `PipeFrameReader` multi-chunk framing, framing bounds, zero-disk-footprint pipe startup, fast startup failure propagation, and live DRM statistics forwarding.
+- `tests/screen-share.test.ts` covers SIMD-accelerated Annex-B NAL splitting, AVCC framing, SPS/PPS decoder reconfiguration, canvas resize, and fatal decoder cleanup.
+- `tests/streaming-browser.test.ts` covers browser preference/fallback, Safari restart/error handling, honest no-browser reporting, and protected-content detection.
+- Unit suite: 187/187; `typecheck`, `lint`, and `test:ui` (10/10 groups, 71 static buttons) clean.
 
 ### DRM-protected video appears black — root cause and fix (2026-12-23)
 
@@ -118,8 +120,9 @@ Three independent letterbox sources were removed so shared video is always bar-f
 2. **ScreenCaptureKit configuration** bakes letterbox bars into every frame when the configured
    size's aspect differs from the source's (probe-verified: all four `scalesToFit` /
    `preservesAspectRatio` combinations deliver frames at the configured size). Stream
-   configurations now use the source's own aspect size — display pixels, or window backing pixels
-   capped at 2560 on the long edge — so SCK never letterboxes and the renderer crops instead.
+   configurations now use `aspectMatchedSize` — preserving the source's exact aspect ratio while
+   scaling down to cover the selected quality tile (and capping at 2560 on the long edge) — so
+   SCK never letterboxes and 480p/720p shares avoid excess IOSurface/GPU bandwidth.
 3. **Renderer UI** used `object-fit: contain` on stage videos, so resizing or moving the ZoomTime
    window (changing tile aspect) left bars beside the video. Changed to `object-fit: cover`.
 

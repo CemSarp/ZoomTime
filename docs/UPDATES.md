@@ -1,6 +1,6 @@
 # Update ZoomTime
 
-Release builds are produced on the publisher's Mac and published to GitHub. The testing prerelease is [v0.9.1](https://github.com/CemSarp/ZoomTime/releases/tag/v0.9.1). Native incremental updates support compatible signed releases starting with the [v0.5.0 signing migration](https://github.com/CemSarp/ZoomTime/releases/tag/v0.5.0).
+Release builds are produced on the publisher's Mac and published to GitHub. The latest published testing prerelease is [v0.13.0](https://github.com/CemSarp/ZoomTime/releases/tag/v0.13.0) (`v0.13.1` is in source on the feature branch, unpublished). Native incremental updates support compatible signed releases starting with the [v0.5.0 signing migration](https://github.com/CemSarp/ZoomTime/releases/tag/v0.5.0).
 
 ## Update notifications
 
