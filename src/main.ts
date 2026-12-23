@@ -760,12 +760,16 @@ async function createWindow(): Promise<void> {
   if (preferences.networkMode === 'embedded') void embeddedTailscale.start(0);
   else embeddedTailscale.setSystemMode();
 
-  const [, nativeOutcome] = await Promise.all([window.loadURL(entry), nativeOutcomePromise]);
+  // Overlap Keychain pairing unlock & local signaling startup with renderer load and update receipt check.
+  const [, nativeOutcome] = await Promise.all([
+    window.loadURL(entry),
+    nativeOutcomePromise,
+    calling.initialize().then(() => syncHostListener()),
+  ]);
   if (nativeOutcome) { updates.state = { ...updates.state, message: nativeOutcome }; send('updates:state', updates.state); }
   if (app.isPackaged) {
     const discover = () => { void updates.checkOnFocus(); };
     window.on('focus', discover); discover();
   }
-  await calling.initialize();
   syncHostListener();
 }
