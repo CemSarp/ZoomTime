@@ -18,7 +18,8 @@ import { requireAppleSilicon } from './platform.ts';
 import { decodePreferences } from './preferences.ts';
 import { parseClientMessage, parseInvitation } from './protocol.ts';
 import { clearCustomRingtone, installCustomRingtone, resolveRingtoneFile, RINGTONE_EXTENSIONS, RingtonePlayer } from './ringtone.ts';
-import { ScreenCapture } from './screen-capture.ts';
+import { captureSelection, ScreenCapture } from './screen-capture.ts';
+import { desktopSourceToSelection } from './screen-source.ts';
 import {
   allowCallDisplay, allowCallMedia, assetPath, CALL_PERMISSIONS_POLICY, CONTENT_SECURITY_POLICY,
   isDisplayMediaRequest, isTrustedIpc, isWindowMode, PROBE_PERMISSIONS_POLICY, WIDGET_CONTENT_SECURITY_POLICY,
@@ -343,7 +344,12 @@ async function createWindow(): Promise<void> {
   const nativeOutcomePromise = nativeUpdateOutcome(nativeUpdateRoot, app.getVersion());
   app.once('will-quit', () => { void updates.dispose(); });
 
-  const screenCapture = new ScreenCapture(helperPath('ZoomTimeCapture'), join(userData, 'captures'), (s) => send('screen:state', s));
+  const screenCapture = new ScreenCapture(
+    helperPath('ZoomTimeCapture'),
+    join(userData, 'captures'),
+    (s) => send('screen:state', s),
+    (s) => send('screen:call-state', s),
+  );
   let callSources: { callId: string; entries: Electron.DesktopCapturerSource[] } | null = null;
   let selectedScreen: { callId: string; source: Electron.DesktopCapturerSource; expiresAt: number } | null = null;
   const requireScreenCall = (callId: string) => {
@@ -477,7 +483,14 @@ async function createWindow(): Promise<void> {
   handle('screen:reveal', () => { shell.showItemInFolder(screenCapture.outputPath()); });
   handle('screen:call-start', async (selection) => {
     assertNotInstalling();
-    await screenCapture.startCallCapture(selection, (frame, keyframe) => {
+    const validated = captureSelection(selection);
+    if (!displayAllowed() || !selectedScreen)
+      throw new Error('Choose a screen or window in an active call before sharing.');
+    const expected = desktopSourceToSelection(selectedScreen.source.id);
+    if (!expected || expected.kind !== validated.kind || validated.ids.length !== 1 || validated.ids[0] !== expected.ids[0])
+      throw new Error('The selected screen or window does not match your share choice.');
+    selectedScreen = null;
+    await screenCapture.startCallCapture(validated, (frame, keyframe) => {
       send('screen:frame', frame, keyframe);
     });
   });
@@ -492,7 +505,7 @@ async function createWindow(): Promise<void> {
   handle('updates:check', () => updates.check());
   handle('updates:download', () => updates.download());
   handle('updates:install', () => updates.install(() => {
-    if (!app.isPackaged || calling.inUse || screenCapture.inUse) throw new Error('End all calls, device checks and screen capture before restarting.');
+    if (!app.isPackaged || calling.inUse || screenCapture.inUse || screenCapture.callInUse) throw new Error('End all calls, device checks and screen capture before restarting.');
   }));
   handle('updates:reveal', async () => { shell.showItemInFolder(await updates.verifiedPath()); });
 

@@ -35,11 +35,106 @@ export interface CallCaptureState {
   active: boolean;
   busy: boolean;
   message: string;
+  statistics?: Record<string, unknown>;
 }
 // The helper writes length-prefixed H.264 frames to fd 3. A 1440p keyframe stays well under
 // 16 MiB; the buffer cap guards against a corrupt stream growing without bound.
 const MAX_PIPE_FRAME = 16 * 1024 * 1024;
 const MAX_PIPE_BUFFER = 64 * 1024 * 1024;
+
+// O(N) length-prefixed pipe frame parser: avoids quadratic Buffer.concat copying across
+// multi-chunk HD/QHD keyframes and never pins old chunk backing stores in memory.
+export class PipeFrameReader {
+  private chunks: Buffer[] = [];
+  private headOffset = 0;
+  private buffered = 0;
+  private readonly maxFrame: number;
+  private readonly maxBuffer: number;
+
+  constructor(maxFrame = MAX_PIPE_FRAME, maxBuffer = MAX_PIPE_BUFFER) {
+    this.maxFrame = maxFrame;
+    this.maxBuffer = maxBuffer;
+  }
+
+  private peekByte(index: number): number {
+    let remaining = index + this.headOffset;
+    for (let i = 0; i < this.chunks.length; i++) {
+      const chunk = this.chunks[i];
+      if (remaining < chunk.length) return chunk[remaining];
+      remaining -= chunk.length;
+    }
+    return 0;
+  }
+
+  private discard(count: number): void {
+    let remaining = count;
+    while (remaining > 0 && this.chunks.length > 0) {
+      const head = this.chunks[0];
+      const available = head.length - this.headOffset;
+      if (remaining < available) {
+        this.headOffset += remaining;
+        break;
+      }
+      remaining -= available;
+      this.chunks.shift();
+      this.headOffset = 0;
+    }
+    this.buffered -= count;
+  }
+
+  private takeBytes(count: number): ArrayBuffer {
+    const out = new Uint8Array(count);
+    let written = 0;
+    while (written < count && this.chunks.length > 0) {
+      const head = this.chunks[0];
+      const available = head.length - this.headOffset;
+      const toCopy = Math.min(count - written, available);
+      out.set(head.subarray(this.headOffset, this.headOffset + toCopy), written);
+      written += toCopy;
+      if (toCopy < available) {
+        this.headOffset += toCopy;
+      } else {
+        this.chunks.shift();
+        this.headOffset = 0;
+      }
+    }
+    this.buffered -= count;
+    return out.buffer;
+  }
+
+  push(chunk: Buffer, onFrame: (frame: ArrayBuffer, keyframe: boolean) => void): void {
+    if (chunk.length === 0) return;
+    this.chunks.push(chunk);
+    this.buffered += chunk.length;
+    if (this.buffered > this.maxBuffer) {
+      this.reset();
+      throw new Error('Shared frame stream exceeded its buffer limit.');
+    }
+    while (this.buffered >= 5) {
+      const size =
+        ((this.peekByte(0) << 24) |
+          (this.peekByte(1) << 16) |
+          (this.peekByte(2) << 8) |
+          this.peekByte(3)) >>>
+        0;
+      if (size === 0 || size > this.maxFrame) {
+        this.reset();
+        throw new Error('Shared frame exceeded its size limit.');
+      }
+      if (this.buffered < 5 + size) break;
+      const flags = this.peekByte(4);
+      this.discard(5);
+      const frame = this.takeBytes(size);
+      onFrame(frame, (flags & 1) === 1);
+    }
+  }
+
+  reset(): void {
+    this.chunks = [];
+    this.headOffset = 0;
+    this.buffered = 0;
+  }
+}
 const ALLOWED_SELECTION_KEYS = new Set([
   'ids,kind',
   'ids,kind,quality',
@@ -109,6 +204,7 @@ export class ScreenCapture {
   private permissionRequested = false;
   private currentQuality: ScreenQuality = '720p';
   private callChild: ChildProcessWithoutNullStreams | null = null;
+  private callPending = false;
   private callEpoch = 0;
   private callStopping: Promise<void> | null = null;
   private callChanged: ((state: CallCaptureState) => void) | null;
@@ -132,7 +228,7 @@ export class ScreenCapture {
     return this.pending || this.child !== null;
   }
   get callInUse(): boolean {
-    return this.callChild !== null || this.callStopping !== null;
+    return this.callPending || this.callChild !== null || this.callStopping !== null;
   }
   private publishCall(patch: Partial<CallCaptureState>): void {
     this.callState = { ...this.callState, ...patch };
@@ -419,7 +515,8 @@ export class ScreenCapture {
   }
   // Call-session capture: stream the helper's H.264 frames over fd 3 to the renderer, which
   // decodes them into a MediaStreamTrack. Reuses the diagnostic capture's epoch/child/stop
-  // machinery but keeps its own child, epoch and state. Only one helper runs at a time.
+  // machinery but keeps its own child, epoch and state. Only one helper runs at a time, and
+  // pipe mode writes no diagnostic files or PNG screenshots to disk.
   async startCallCapture(
     selection: unknown,
     onFrame: (frame: ArrayBuffer, keyframe: boolean) => void,
@@ -427,6 +524,9 @@ export class ScreenCapture {
     const validated = captureSelection(selection);
     if (this.inUse)
       throw new Error('Stop the local screen capture before sharing.');
+    if (this.callStopping) await this.callStopping;
+    if (this.callPending)
+      throw new Error('Wait for the shared screen capture to start.');
     if (this.callChild) {
       if (this.callState.busy)
         throw new Error('Wait for the shared source change.');
@@ -434,52 +534,53 @@ export class ScreenCapture {
       this.callChild.stdin.write(JSON.stringify(validated) + '\n');
       return;
     }
+    this.callPending = true;
     const epoch = this.callEpoch;
     this.publishCall({
       busy: true,
       message: 'Starting screen share…',
+      statistics: undefined,
     });
     try {
-      await mkdir(this.root, { recursive: true, mode: 0o700 });
-      const directory = await mkdtemp(join(this.root, 'share-'));
       if (epoch !== this.callEpoch) return;
-      const output = join(directory, 'share.h264');
       const child = spawn(
         this.binary,
-        ['capture', JSON.stringify(validated), output, '--transport=pipe'],
+        ['capture', JSON.stringify(validated), '-', '--transport=pipe'],
         { stdio: ['pipe', 'pipe', 'pipe', 'pipe'] },
       );
       this.callChild = child;
       child.stdin.on('error', () => {});
       let failed = false;
-      // Parse length-prefixed frames from fd 3 and relay each to the renderer. The native
-      // encoder already drops under load, so the pipe will not outrun the consumer.
-      let buf = Buffer.alloc(0);
+      let received = 0;
+      let resolveReady!: () => void;
+      let rejectReady!: (error: Error) => void;
+      let settledReady = false;
+      const ready = new Promise<void>((resolve, reject) => {
+        resolveReady = () => {
+          if (settledReady) return;
+          settledReady = true;
+          resolve();
+        };
+        rejectReady = (error: Error) => {
+          if (settledReady) return;
+          settledReady = true;
+          reject(error);
+        };
+      });
+      const reader = new PipeFrameReader();
       child.stdio[3]!.on('data', (chunk: Buffer) => {
         if (this.callChild !== child) return;
-        buf = Buffer.concat([buf, chunk]);
-        if (buf.length > MAX_PIPE_BUFFER) {
-          buf = Buffer.alloc(0);
-          return;
-        }
-        for (;;) {
-          if (buf.length < 5) break;
-          const size = buf.readUInt32BE(0);
-          if (size > MAX_PIPE_FRAME) {
-            failed = true;
-            buf = Buffer.alloc(0);
-            this.publishCall({ message: 'Shared frame exceeded its size limit.' });
-            void this.stopCallCapture();
-            return;
-          }
-          if (buf.length < 5 + size) break;
-          const flags = buf[4];
-          const frame = buf.buffer.slice(
-            buf.byteOffset + 5,
-            buf.byteOffset + 5 + size,
-          );
-          buf = buf.subarray(5 + size);
-          onFrame(frame, (flags & 1) === 1);
+        try {
+          reader.push(chunk, onFrame);
+        } catch (error) {
+          failed = true;
+          const message =
+            error instanceof Error
+              ? error.message
+              : 'Shared frame stream failed.';
+          this.publishCall({ message });
+          rejectReady(new Error(message));
+          void this.stopCallCapture();
         }
       });
       const lines = createInterface({
@@ -488,27 +589,48 @@ export class ScreenCapture {
       });
       lines.on('line', (line) => {
         if (this.callChild !== child) return;
+        received += Buffer.byteLength(line);
+        if (line.length > 16_384 || received > 16_777_216) {
+          failed = true;
+          const message = 'Capture helper exceeded its status limit.';
+          this.publishCall({ message });
+          rejectReady(new Error(message));
+          void this.stopCallCapture();
+          return;
+        }
         try {
           const event = JSON.parse(line);
-          if (event.type === 'selected')
+          if (event.type === 'selected') {
             this.publishCall({
               active: true,
               busy: false,
               message: 'Sharing your screen with the call.',
             });
-          else if (event.type === 'selection-error')
+            resolveReady();
+          } else if (event.type === 'statistics') {
+            this.publishCall({ statistics: event });
+          } else if (event.type === 'selection-error') {
             this.publishCall({
               busy: false,
               message: String(event.message).slice(0, 1000),
             });
-          else if (event.type === 'error') {
+          } else if (event.type === 'error') {
             failed = true;
-            this.publishCall({ message: String(event.message).slice(0, 1000) });
+            const message =
+              event.reason === 'screen-permission'
+                ? PERMISSION_RECOVERY
+                : String(event.message).slice(0, 1000);
+            this.publishCall({ message });
+            rejectReady(new Error(message));
             void this.stopCallCapture();
+          } else if (event.type === 'stopped') {
+            this.publishCall({ statistics: event });
           }
         } catch {
           failed = true;
-          this.publishCall({ message: 'Invalid capture helper response.' });
+          const message = 'Invalid capture helper response.';
+          this.publishCall({ message });
+          rejectReady(new Error(message));
           void this.stopCallCapture();
         }
       });
@@ -517,38 +639,57 @@ export class ScreenCapture {
       const startup = setTimeout(() => {
         if (this.callChild === child && !this.callState.active) {
           failed = true;
-          this.publishCall({
-            message: 'Screen share timed out. Check macOS permission and retry.',
-          });
+          const message =
+            'Screen share timed out. Check macOS permission and retry.';
+          this.publishCall({ message });
+          rejectReady(new Error(message));
           void this.stopCallCapture();
         }
       }, 15_000);
       child.once('error', () => {
         clearTimeout(startup);
         lines.close();
+        reader.reset();
         failed = true;
+        const message =
+          'Capture helper could not start. Rebuild the native helper for this Mac.';
         if (this.callChild === child) this.callChild = null;
         this.publishCall({
           active: false,
           busy: false,
-          message:
-            'Capture helper could not start. Rebuild the native helper for this Mac.',
+          message,
+          statistics: undefined,
         });
+        rejectReady(new Error(message));
       });
-      child.once('close', () => {
+      child.once('close', (code) => {
         clearTimeout(startup);
         lines.close();
-        if (this.callChild !== child) return;
+        reader.reset();
+        if (this.callChild !== child) {
+          rejectReady(new Error('Screen sharing stopped.'));
+          return;
+        }
         this.callChild = null;
+        const message = failed
+          ? this.callState.message
+          : code !== 0
+            ? 'Screen sharing stopped unexpectedly.'
+            : 'Screen sharing stopped.';
         this.publishCall({
           active: false,
           busy: false,
-          message: failed
-            ? this.callState.message
-            : 'Screen sharing stopped.',
+          message,
+          statistics: undefined,
         });
+        rejectReady(new Error(message));
       });
+      await ready;
+    } catch (error) {
+      await this.stopCallCapture();
+      throw error;
     } finally {
+      this.callPending = false;
       if (!this.callChild) this.publishCall({ busy: false });
     }
   }
@@ -557,17 +698,19 @@ export class ScreenCapture {
     if (this.callStopping) return this.callStopping;
     const child = this.callChild;
     if (!child) {
-      if (this.callState.active || this.callState.busy)
-        this.publishCall({ active: false, busy: false });
+      if (this.callState.active || this.callState.busy || this.callState.statistics)
+        this.publishCall({ active: false, busy: false, statistics: undefined });
       return;
     }
     this.publishCall({ busy: true });
     this.callStopping = new Promise<void>((resolve) => {
       const kill = setTimeout(() => child.kill('SIGKILL'), 5000);
-      child.once('close', () => {
+      const done = () => {
         clearTimeout(kill);
         resolve();
-      });
+      };
+      child.once('close', done);
+      child.once('error', done);
       child.stdin.on('error', () => {});
       child.stdin.end('stop\n');
     });
