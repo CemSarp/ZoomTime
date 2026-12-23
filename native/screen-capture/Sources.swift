@@ -1,6 +1,7 @@
 import Foundation
 import ScreenCaptureKit
 import CoreImage
+import AppKit
 
 struct Selection: Codable {
     let kind: String
@@ -68,10 +69,12 @@ class ScreenCaptureSource: NSObject, SCStreamOutput, SCStreamDelegate, CaptureSo
     private(set) var stream: SCStream!
     let queue: DispatchQueue
     let changed: (CIImage?, String) -> Void
-    init(filter: SCContentFilter, width: Int, height: Int, queue: DispatchQueue, changed: @escaping (CIImage?, String) -> Void) throws {
+    init(filter: SCContentFilter, width: Int, height: Int, aspectWidth: Int? = nil, aspectHeight: Int? = nil, queue: DispatchQueue, changed: @escaping (CIImage?, String) -> Void) throws {
         self.queue = queue; self.changed = changed
         let configuration = SCStreamConfiguration()
-        configuration.width = width; configuration.height = height
+        // Match the source aspect ratio so ScreenCaptureKit never bakes letterbox bars into the
+        // frame; the composite renderer aspect-fills the frame into the tile instead.
+        configuration.width = aspectWidth ?? width; configuration.height = aspectHeight ?? height
         configuration.pixelFormat = kCVPixelFormatType_32BGRA
         configuration.minimumFrameInterval = CMTime(value: 1, timescale: 30)
         configuration.queueDepth = 3; configuration.showsCursor = true
@@ -119,7 +122,8 @@ final class StandardScreenCaptureSource: ScreenCaptureSource {
     init(display: SCDisplay, excludedApplications: [SCRunningApplication], width: Int, height: Int, queue: DispatchQueue, changed: @escaping (CIImage?, String) -> Void) throws {
         self.display = display
         self.excludedApplications = excludedApplications
-        try super.init(filter: SCContentFilter(display: display, excludingApplications: excludedApplications, exceptingWindows: []), width: width, height: height, queue: queue, changed: changed)
+        let aspect = cappedAspectSize(width: display.width, height: display.height)
+        try super.init(filter: SCContentFilter(display: display, excludingApplications: excludedApplications, exceptingWindows: []), width: width, height: height, aspectWidth: aspect.0, aspectHeight: aspect.1, queue: queue, changed: changed)
     }
     // The privacy indicator (StatusIndicator) is a WindowServer-owned window with no owning
     // bundle that appears only once capture is active, so it cannot be excluded from the
@@ -154,8 +158,22 @@ final class StandardScreenCaptureSource: ScreenCaptureSource {
 }
 final class WindowCaptureSource: ScreenCaptureSource {
     init(window: SCWindow, width: Int, height: Int, queue: DispatchQueue, changed: @escaping (CIImage?, String) -> Void) throws {
-        try super.init(filter: SCContentFilter(desktopIndependentWindow: window), width: width, height: height, queue: queue, changed: changed)
+        // Window backing pixels: point frame times the display's backing scale, so the stream
+        // configuration keeps the window's true aspect ratio.
+        let scale = NSScreen.screens.first { $0.frame.contains(window.frame.origin) }?.backingScaleFactor ?? 2
+        let aspect = cappedAspectSize(width: Int(window.frame.width * scale), height: Int(window.frame.height * scale))
+        try super.init(filter: SCContentFilter(desktopIndependentWindow: window), width: width, height: height, aspectWidth: aspect.0, aspectHeight: aspect.1, queue: queue, changed: changed)
     }
+}
+
+// Caps the longest dimension while preserving the aspect ratio, so a huge backing store never
+// allocates a giant stream frame; the composite renderer scales the frame into the tile anyway.
+func cappedAspectSize(width: Int, height: Int, cap: Int = 2560) -> (Int, Int) {
+    guard width > 1, height > 1 else { return (width, height) }
+    let longest = max(width, height)
+    guard longest > cap else { return (width, height) }
+    let scale = Double(cap) / Double(longest)
+    return (max(2, Int(Double(width) * scale) & ~1), max(2, Int(Double(height) * scale) & ~1))
 }
 
 // M2 one-shot capture. Polls CGDisplayCreateImage/CGWindowListCreateImage instead of holding an

@@ -1,4 +1,4 @@
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
@@ -11,30 +11,85 @@ export interface StreamingBrowserLaunch {
   message: string;
 }
 
-// Browsers that can run as a second, software-composited instance. macOS 15+ replaces
-// DRM-tagged video frames with black at the WindowServer compositor for every capture API
-// (ScreenCaptureKit sample buffers carry kCMSampleAttachmentKey_ProtectedContent); a browser
-// composited in software (--disable-gpu) composites video through the ordinary path, so
-// shared capture shows real pixels. Verified on this Mac 2026-12-23 with Netflix playback.
-export const STREAMING_BROWSERS = ['Google Chrome', 'Microsoft Edge', 'Brave Browser', 'Chromium'] as const;
+// Browsers that can run as a software-composited instance. macOS 15+ replaces DRM-tagged video
+// frames with a blank fill at the WindowServer compositor for every capture API (ScreenCaptureKit
+// sample buffers carry a protected-content attachment); a browser composited in software
+// composites video through the ordinary path, so shared capture shows real pixels. Verified on
+// this Mac 2026-12-23: Chromium via --disable-gpu, Safari via WEBKIT_DISABLE_COMPOSITING_MODE=1.
+export const STREAMING_BROWSERS = ['Google Chrome', 'Microsoft Edge', 'Brave Browser', 'Chromium', 'Safari'] as const;
+
+export interface StreamingBrowserDeps {
+  isInstalled: (app: string) => boolean;
+  isRunning: (bundleId: string) => Promise<boolean>;
+  terminate: (bundleId: string) => Promise<void>;
+  spawnSafari: (env: Record<string, string>) => void;
+  openChromium: (app: string, profile: string) => Promise<void>;
+}
+
+const defaultDeps = (): StreamingBrowserDeps => ({
+  isInstalled: (app) => existsSync(join('/Applications', `${app}.app`)),
+  isRunning: async (bundleId) => {
+    const name = bundleId === 'com.apple.Safari' ? 'Safari' : bundleId;
+    try {
+      await execFileAsync('/usr/bin/pgrep', ['-x', name]);
+      return true;
+    } catch {
+      return false;
+    }
+  },
+  terminate: async (bundleId) => {
+    const name = bundleId === 'com.apple.Safari' ? 'Safari' : bundleId;
+    await execFileAsync('/usr/bin/pkill', ['-x', name]);
+    await new Promise((resolve) => setTimeout(resolve, 900));
+  },
+  spawnSafari: (env) => {
+    const child = spawn('/Applications/Safari.app/Contents/MacOS/Safari', [], {
+      detached: true, stdio: 'ignore', env: { ...process.env, ...env },
+    });
+    child.unref();
+  },
+  openChromium: async (app, profile) => {
+    await execFileAsync('/usr/bin/open', ['-na', app, '--args', `--user-data-dir=${profile}`, '--disable-gpu']);
+  },
+});
 
 export function pickStreamingBrowser(isInstalled: (app: string) => boolean): string | null {
   return STREAMING_BROWSERS.find(isInstalled) ?? null;
 }
 
-// Launches an isolated second instance with its own profile under userData so the everyday
-// browser keeps GPU acceleration. The profile persists, so the streaming sign-in happens once.
+// Launches an isolated software-composited browser instance. `target` selects the browser:
+// 'auto' prefers the first installed Chromium-family browser (own persistent profile under
+// userData, everyday browser keeps GPU acceleration); 'safari' restarts the single-instance
+// Safari from its binary with WEBKIT_DISABLE_COMPOSITING_MODE=1 (Safari restores its session,
+// so the streaming sign-in happens once).
 export async function launchStreamingBrowser(
   userData: string,
-  isInstalled: (app: string) => boolean = (app) => existsSync(join('/Applications', `${app}.app`)),
+  target: 'auto' | 'safari' = 'auto',
+  overrides: Partial<StreamingBrowserDeps> = {},
 ): Promise<StreamingBrowserLaunch> {
-  const browser = pickStreamingBrowser(isInstalled);
+  const deps = { ...defaultDeps(), ...overrides };
+  const browser = target === 'safari' ? (deps.isInstalled('Safari') ? 'Safari' : null) : pickStreamingBrowser(deps.isInstalled);
   if (!browser) {
-    return { launched: false, browser: null, message: 'No supported browser found. Install Google Chrome, Microsoft Edge, Brave or Chromium.' };
+    return {
+      launched: false,
+      browser: null,
+      message: target === 'safari'
+        ? 'Safari is not installed.'
+        : 'No supported browser found. Install Google Chrome, Microsoft Edge, Brave, Chromium or Safari.',
+    };
+  }
+  if (browser === 'Safari') {
+    if (await deps.isRunning('com.apple.Safari')) await deps.terminate('com.apple.Safari');
+    deps.spawnSafari({ WEBKIT_DISABLE_COMPOSITING_MODE: '1' });
+    return {
+      launched: true,
+      browser,
+      message: 'Safari restarted with software compositing. Sign in to your streaming service there once, then play the title in that window so shared capture shows real video.',
+    };
   }
   const profile = join(userData, 'stream-browser');
   try {
-    await execFileAsync('/usr/bin/open', ['-na', browser, '--args', `--user-data-dir=${profile}`, '--disable-gpu']);
+    await deps.openChromium(browser, profile);
   } catch (cause) {
     return { launched: false, browser, message: `Could not open ${browser}: ${(cause as Error).message}` };
   }

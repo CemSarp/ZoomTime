@@ -244,11 +244,11 @@ export const statisticsText = computed(() => {
 export const drmProtected = computed(() => protectedContentDetected(captureState.value.statistics));
 
 export const streamingBrowserBusy = signal(false);
-export async function openStreamingBrowser(): Promise<void> {
+export async function openStreamingBrowser(target: 'auto' | 'safari' = 'auto'): Promise<void> {
   if (streamingBrowserBusy.value) return;
   streamingBrowserBusy.value = true;
   try {
-    shareStatus.value = (await window.zoomtime.launchStreamingBrowser()).message;
+    shareStatus.value = (await window.zoomtime.launchStreamingBrowser(target)).message;
   } catch (cause) {
     shareStatus.value = cleanError(cause, 'Could not open the streaming browser.');
   } finally {

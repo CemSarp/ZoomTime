@@ -44,6 +44,16 @@ final class FailedTransport: Transport {
             while !encoder.canAccept { Thread.sleep(forTimeInterval: 0.001) }
             try encoder.encode(buffer, time: CMTime(value: Int64(index), timescale: 30))
         }
+        // Aspect-fill regression: a wide single layer must cover the whole tile edge-to-edge,
+        // leaving no letterbox bars at the top/bottom (the old fit behaviour left black bars).
+        let wide = CIImage(color: CIColor(red: 0, green: 1, blue: 0)).cropped(to: CGRect(x: 0, y: 0, width: 1280, height: 400))
+        let filled = try renderer.render([wide])
+        CVPixelBufferLockBaseAddress(filled, .readOnly)
+        let fp = CVPixelBufferGetBaseAddress(filled)!.assumingMemoryBound(to: UInt8.self)
+        let frow = CVPixelBufferGetBytesPerRow(filled)
+        precondition(fp[10 * frow + 640 * 4 + 1] > 200, "aspect-fill must cover the top edge")
+        precondition(fp[710 * frow + 640 * 4 + 1] > 200, "aspect-fill must cover the bottom edge")
+        CVPixelBufferUnlockBaseAddress(filled, .readOnly)
         try encoder.finish()
         precondition(encoder.hardware, "hardware encoder required")
         precondition(transport.samples.count == 120, "every frame encoded")

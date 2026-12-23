@@ -520,7 +520,7 @@ async function createWindow(): Promise<void> {
 
   // DRM workaround: a software-composited second browser instance whose video frames the
   // WindowServer compositor does not blank, so shared capture shows real protected video.
-  handle('browser:launch-streaming', () => launchStreamingBrowser(userData));
+  handle('browser:launch-streaming', (target) => launchStreamingBrowser(userData, target === 'safari' ? 'safari' : 'auto'));
 
   handle('preferences:set', async (value) => {
     const decoded = decodePreferences(value);

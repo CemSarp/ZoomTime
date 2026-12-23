@@ -78,7 +78,8 @@ export function Dialogs() {
         <p id="share-picker-status" class="hint" role="status">{shareStatus.value}</p>
         <p id="share-drm-hint" class="hint" role="status" hidden={!drmProtected.value}>Protected (DRM) video detected: macOS blanks protected video for every screen-capture API. Open the streaming browser and play the title there so participants see real video.</p>
         <div class="dialog-actions">
-          <button id="open-streaming-browser" type="button" disabled={streamingBrowserBusy.value} onClick={() => { void openStreamingBrowser(); }}>Open streaming browser</button>
+          <button id="open-streaming-browser" type="button" disabled={streamingBrowserBusy.value} onClick={() => { void openStreamingBrowser('auto'); }}>Open streaming browser</button>
+          <button id="open-safari-streaming" type="button" disabled={streamingBrowserBusy.value} onClick={() => { void openStreamingBrowser('safari'); }}>Restart Safari (software compositing)</button>
         </div>
         <button id="confirm-share" class="primary" type="button" disabled={!shareSelectedId.value || shareStarting.value || Boolean(mediaState.value.choosingScreen)} onClick={confirmShareSource}>Share</button>
       </dialog>

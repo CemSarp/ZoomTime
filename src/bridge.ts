@@ -166,5 +166,5 @@ export interface ZoomTimeBridge {
   logoutNetworkBackend(): Promise<NetworkBackendState>;
   getIceConfig(): Promise<LoopbackIceConfig>;
   onNetworkBackendState(callback: (state: NetworkBackendState) => void): () => void;
-  launchStreamingBrowser(): Promise<StreamingBrowserLaunch>;
+  launchStreamingBrowser(target?: 'auto' | 'safari'): Promise<StreamingBrowserLaunch>;
 }

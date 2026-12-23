@@ -90,6 +90,31 @@ derives the flag from helper statistics and the share picker explains the black 
 offers the streaming browser. GPU-composited browsers remain blanked by the platform — disclosed,
 not fixable from inside ZoomTime.
 
+**Safari (FairPlay) — measured 2026-12-23.** Safari's protected media path has no `--disable-gpu`
+equivalent, but launching the Safari binary with `WEBKIT_DISABLE_COMPOSITING_MODE=1` composites in
+software and FairPlay video becomes capturable: verified on this Mac by capturing Netflix playback
+in Safari (full-color video region, DOM overlays and video both captured) where the default
+launch captured a black video plane. Because Safari is single-instance, the share picker's
+**Restart Safari (software compositing)** button terminates a running Safari and relaunches it
+from its binary with that environment variable; Safari restores its session, so the streaming
+sign-in happens once.
+
+### Black bars at the sides — fixed (2026-12-23)
+
+Three independent letterbox sources were removed so shared video is always bar-free:
+
+1. **Composite renderer** (`CompositeFrameRenderer.render`) used fit (`min`) scaling, which
+   pillarboxed a 1.547-aspect display into a 16:9 tile. It now aspect-fills (`max`, center crop)
+   and the render bounds clip the overflow; a regression assertion in `Tests.swift` requires a
+   wide layer to cover the top and bottom edges.
+2. **ScreenCaptureKit configuration** bakes letterbox bars into every frame when the configured
+   size's aspect differs from the source's (probe-verified: all four `scalesToFit` /
+   `preservesAspectRatio` combinations deliver frames at the configured size). Stream
+   configurations now use the source's own aspect size — display pixels, or window backing pixels
+   capped at 2560 on the long edge — so SCK never letterboxes and the renderer crops instead.
+3. **Renderer UI** used `object-fit: contain` on stage videos, so resizing or moving the ZoomTime
+   window (changing tile aspect) left bars beside the video. Changed to `object-fit: cover`.
+
 ## Historical local diagnostic implementation
 
 Implementation date: 2026-10-17. Runtime: macOS 26.6.2 (25G83), arm64. Toolchain: Xcode 27.1 (27A9275), SDK 27.0, Swift 6.4, deployment target macOS 14. This is unpublished work on top of ZoomTime 0.3.4. No release, installed-app replacement, invitation or tailnet change was performed.

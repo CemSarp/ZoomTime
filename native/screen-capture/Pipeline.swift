@@ -188,7 +188,10 @@ final class CompositeFrameRenderer {
         let w = bounds.width / CGFloat(columns), h = bounds.height / CGFloat(rows)
         for (index, layer) in layers.enumerated() {
             guard let layer, !layer.extent.isEmpty, !layer.extent.isInfinite else { continue }
-            let scale = min(w / layer.extent.width, h / layer.extent.height)
+            // Aspect-fill (center crop): the layer covers the whole tile so no letterbox bars
+            // ever appear at the sides or top/bottom, whatever the source aspect ratio is.
+            // Overflow is clipped by the render bounds below.
+            let scale = max(w / layer.extent.width, h / layer.extent.height)
             let x = CGFloat(index % columns) * w + (w - layer.extent.width * scale) / 2
             let y = bounds.height - CGFloat(index / columns + 1) * h + (h - layer.extent.height * scale) / 2
             let transform = CGAffineTransform(a: scale, b: 0, c: 0, d: scale, tx: x - layer.extent.minX * scale, ty: y - layer.extent.minY * scale)
