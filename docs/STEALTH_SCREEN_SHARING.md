@@ -71,8 +71,8 @@ source (StealthSource | ScreenCaptureSource | getDisplayMedia)
   → CompositeFrameRenderer (Metal, aspect-fill composite, 1–4 tiles)
   → VideoEncoder (Hardware VTCompressionSession, H.264 Annex-B)
   → PipeTransport (length-prefixed frames on fd 3)
-  → Electron main relays frames over IPC
-  → ScreenShare (WebCodecs decode → canvas-backed MediaStreamTrack)
+  → Electron main relays frames over IPC (Mojo BigBuffer, ~0.032 ms/100 KB frame)
+  → ScreenShare (WebCodecs hardware decode → MediaStreamTrackGenerator direct VideoFrame track, zero canvas; canvas fallback)
   → existing setScreen path replaces the camera video per peer
 ```
 
@@ -89,10 +89,18 @@ Key implementation points (`native/screen-capture/Sources.swift`, `Pipeline.swif
   `previewPath: nil` and creates no `captures/share-*` directory on disk, so no PNG screenshots
   are written during calls. Main process enforces `displayAllowed()` and matches the selected
   source before starting the helper, consuming the one-use grant.
-- **Teardown & fast failure.** Startup awaits the helper's `selected` event (failing fast on
-  permission or source errors rather than waiting 20 s). Mid-call helper exits (`screen:call-state`)
-  and WebCodecs decoder errors stop sharing cleanly; teardown is also tied to the decoded track's
-  `ended` event and `beforeunload`.
+- **Static-screen deduplication.** After Metal composition, `CapturePipeline.tick()` compares
+  the rendered `CVPixelBuffer` against `lastBuffer` in Apple Silicon unified memory
+  (`CompositeFrameRenderer.buffersEqual`, center-row probe first: ~0.9 µs on moving video,
+  ~74 µs on static frames). Pixel-identical frames skip `VTCompressionSessionEncodeFrame`,
+  pipe relay, IPC, WebCodecs decode and WebRTC re-encode until the 1 fps keepalive (~96.7%
+  reduction on static screens while preserving 100% pixel accuracy for 1–2 px UI/cursor moves).
+- **Zero-canvas `VideoFrame` delivery & clean teardown.** `ScreenShare` feeds hardware-decoded
+  NV12 `VideoFrame`s directly into `MediaStreamTrackGenerator` → `RTCRtpSender` (eliminating
+  `<canvas>` blit, NV12→RGBA→NV12 conversion, and readback, with automatic canvas fallback).
+  Because programmatic `track.stop()` does not emit `'ended'`, teardown is wired explicitly via
+  `MediaView.onScreenShareStopped` (in `stopScreenShare()` and `media.stop()`), `screen:call-state`
+  helper-exit events, WebCodecs fatal errors, `beforeunload`, and main-process call-end cleanup.
 - **The helper is a separate signed binary** (`ZoomTimeCapture`, pinned certificate) that speaks
   JSON on stdout and length-prefixed H.264 on fd 3 (using a reusable single-allocation packet
   buffer in `PipeTransport` and an O(N) chunk-queue `PipeFrameReader` in main). `fsync`/`synchronize()`
@@ -212,3 +220,7 @@ swiftc -O -o /tmp/drm-probe native/screen-capture/DRMCaptureTest.swift \
   window tracking, zero-disk-PNG pipe mode, strict `screen:call-start` auth, O(N) `PipeFrameReader`,
   zero-alloc `PipeTransport`, SIMD Annex-B parsing, WebCodecs SPS/PPS reconfig & canvas resize,
   call-capture DRM statistics + mid-share exit recovery.
+- `23f10c7` / `9dc61e0` / `d0f50e2` (`perf/stealth-zero-copy`) — unified-memory static-frame
+  deduplication, zero-canvas `MediaStreamTrackGenerator` `VideoFrame` pipeline, programmatic
+  `track.stop()` zombie-helper teardown fix, parallelized `calling.initialize()` cold start,
+  and production bundle/startup profiling.

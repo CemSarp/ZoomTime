@@ -37,7 +37,7 @@ For code changes, the project instructions require focused behavioral tests for 
 
 ## Current branch work
 
-`main` / `verify_performance_bugfix_pass` (`v0.13.1`, unpublished; `v0.13.0` is the latest published prerelease) builds on `v0.11.0` (embedded `tsnet` + Preact UI streamline refactor) and `v0.12.0` (movable/hideable sharer PiP, Cinema Fullscreen, bitrate/bandwidth controls, flush notch widget) with stealth screen sharing (M2 one-shot `CGDisplayCreateImage`/`CGWindowListCreateImage` polling), aspect-fill black-bar removal, software-composited streaming browser / Safari DRM fixes, and the 2026-12-23 verification, bug-fix & performance pass. Call protocol remains v3; stored pairings and invitations remain v2. Start with the [latest handoff](../HANDOFF.md) and [verification evidence](VERIFICATION.md) for local results and physical gates.
+`perf/stealth-zero-copy` (`v0.13.1`, local signed build installed at `/Applications/ZoomTime.app`, unpublished; `v0.13.0` is the latest published prerelease; old `refactor/streamline` and `tailscale-backend` branches closed) builds on `v0.11.0`–`v0.13.0` with stealth screen sharing (M2 one-shot `CGDisplayCreateImage`/`CGWindowListCreateImage` polling), unified-memory static-frame deduplication, zero-canvas `MediaStreamTrackGenerator` `VideoFrame` delivery, aspect-fill black-bar removal, software-composited streaming browser / Safari DRM fixes, and parallelized cold startup. Call protocol remains v3; stored pairings and invitations remain v2. Start with the [latest handoff](../HANDOFF.md) and [verification evidence](VERIFICATION.md) for local results and physical gates.
 
 ## Open: quiet-room acoustic noise
 

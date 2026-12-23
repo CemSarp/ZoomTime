@@ -68,7 +68,7 @@ The one-shot path leaves the flag clear while polling; holding an SCStream sets 
 - `tests/screen-capture.test.ts` covers `PipeFrameReader` multi-chunk framing, framing bounds, zero-disk-footprint pipe startup, fast startup failure propagation, and live DRM statistics forwarding.
 - `tests/screen-share.test.ts` covers SIMD-accelerated Annex-B NAL splitting, AVCC framing, SPS/PPS decoder reconfiguration, canvas resize, and fatal decoder cleanup.
 - `tests/streaming-browser.test.ts` covers browser preference/fallback, Safari restart/error handling, honest no-browser reporting, and protected-content detection.
-- Unit suite: 187/187; `typecheck`, `lint`, and `test:ui` (10/10 groups, 71 static buttons) clean.
+- Unit suite: 189/189; `typecheck`, `lint`, and `test:ui` (10/10 groups, 71 static buttons) clean.
 
 ### DRM-protected video appears black — root cause and fix (2026-12-23)
 
