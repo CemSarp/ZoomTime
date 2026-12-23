@@ -10,7 +10,8 @@ const swiftCommon = ['-swift-version', '5', '-parse-as-library', '-O', '-target'
 
 // 1) Synthetic composition + hardware encode/decode test (no display required).
 execFileSync('xcrun', ['swiftc', ...swiftCommon,
-  'native/screen-capture/Pipeline.swift', 'native/screen-capture/Sources.swift', 'native/screen-capture/Tests.swift',
+  'native/screen-capture/Pipeline.swift', 'native/screen-capture/AudioTap.swift', 'native/screen-capture/Sources.swift', 'native/screen-capture/Tests.swift',
+  '-framework', 'CoreAudio', '-framework', 'AudioToolbox',
   '-o', join(run, 'capture-tests')], { stdio: 'inherit' });
 const result = execFileSync(join(run, 'capture-tests'), [join(run, 'synthetic.h264')], { encoding: 'utf8' });
 writeFileSync(join(run, 'result.json'), result, { mode: 0o600 });
@@ -21,8 +22,8 @@ console.log(result.trim());
 //    Degrades to "skipped" when no display or no Screen Recording grant is available.
 const helper = join(run, 'ZoomTimeCapture-pipe');
 execFileSync('xcrun', ['swiftc', ...swiftCommon,
-  'native/screen-capture/Pipeline.swift', 'native/screen-capture/Sources.swift', 'native/screen-capture/Probe.swift',
-  'native/screen-capture/Main.swift', '-o', helper], { stdio: 'inherit' });
+  'native/screen-capture/Pipeline.swift', 'native/screen-capture/AudioTap.swift', 'native/screen-capture/Sources.swift', 'native/screen-capture/Probe.swift',
+  'native/screen-capture/Main.swift', '-framework', 'CoreAudio', '-framework', 'AudioToolbox', '-o', helper], { stdio: 'inherit' });
 
 function pipeTest(selection, testName) {
   return new Promise((resolveTest) => {

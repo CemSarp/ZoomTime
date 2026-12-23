@@ -69,8 +69,7 @@ export function allowCallDisplay(
     authorized &&
     isTrustedIpc(url, expected, mainFrame) &&
     request.userGesture &&
-    request.videoRequested &&
-    !request.audioRequested
+    request.videoRequested
   );
 }
 export function allowCallMedia(

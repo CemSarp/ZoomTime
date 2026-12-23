@@ -46,6 +46,18 @@ test('the Safari target without a running Safari skips termination', async () =>
   assert.equal(terminated, 0);
 });
 
+test('the Safari target reports spawn or termination failure honestly without throwing', async () => {
+  const result = await launchStreamingBrowser('/tmp/zt-test-userdata', 'safari', {
+    isInstalled: (app) => app === 'Safari',
+    isRunning: async () => true,
+    terminate: async () => { throw new Error('pkill denied'); },
+    spawnSafari: () => {},
+  });
+  assert.equal(result.launched, false);
+  assert.equal(result.browser, 'Safari');
+  assert.match(result.message, /Could not restart Safari/);
+});
+
 test('the auto target opens a Chromium-family browser with its own profile', async () => {
   const opened: [string, string][] = [];
   const result = await launchStreamingBrowser('/tmp/zt-test-userdata', 'auto', {

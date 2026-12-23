@@ -26,9 +26,8 @@ export interface StreamingBrowserDeps {
   openChromium: (app: string, profile: string) => Promise<void>;
 }
 
-const defaultDeps = (): StreamingBrowserDeps => ({
-  isInstalled: (app) => existsSync(join('/Applications', `${app}.app`)),
-  isRunning: async (bundleId) => {
+const defaultDeps = (): StreamingBrowserDeps => {
+  const isRunning = async (bundleId: string) => {
     const name = bundleId === 'com.apple.Safari' ? 'Safari' : bundleId;
     try {
       await execFileAsync('/usr/bin/pgrep', ['-x', name]);
@@ -36,22 +35,34 @@ const defaultDeps = (): StreamingBrowserDeps => ({
     } catch {
       return false;
     }
-  },
-  terminate: async (bundleId) => {
-    const name = bundleId === 'com.apple.Safari' ? 'Safari' : bundleId;
-    await execFileAsync('/usr/bin/pkill', ['-x', name]);
-    await new Promise((resolve) => setTimeout(resolve, 900));
-  },
-  spawnSafari: (env) => {
-    const child = spawn('/Applications/Safari.app/Contents/MacOS/Safari', [], {
-      detached: true, stdio: 'ignore', env: { ...process.env, ...env },
-    });
-    child.unref();
-  },
-  openChromium: async (app, profile) => {
-    await execFileAsync('/usr/bin/open', ['-na', app, '--args', `--user-data-dir=${profile}`, '--disable-gpu']);
-  },
-});
+  };
+  return {
+    isInstalled: (app) => existsSync(join('/Applications', `${app}.app`)),
+    isRunning,
+    terminate: async (bundleId) => {
+      const name = bundleId === 'com.apple.Safari' ? 'Safari' : bundleId;
+      try {
+        await execFileAsync('/usr/bin/pkill', ['-x', name]);
+      } catch {
+        // Process may already have exited between isRunning and pkill.
+      }
+      const deadline = Date.now() + 3000;
+      while (Date.now() < deadline && (await isRunning(bundleId))) {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+    },
+    spawnSafari: (env) => {
+      const child = spawn('/Applications/Safari.app/Contents/MacOS/Safari', [], {
+        detached: true, stdio: 'ignore', env: { ...process.env, ...env },
+      });
+      child.on('error', () => {});
+      child.unref();
+    },
+    openChromium: async (app, profile) => {
+      await execFileAsync('/usr/bin/open', ['-na', app, '--args', `--user-data-dir=${profile}`, '--disable-gpu']);
+    },
+  };
+};
 
 export function pickStreamingBrowser(isInstalled: (app: string) => boolean): string | null {
   return STREAMING_BROWSERS.find(isInstalled) ?? null;
@@ -79,8 +90,12 @@ export async function launchStreamingBrowser(
     };
   }
   if (browser === 'Safari') {
-    if (await deps.isRunning('com.apple.Safari')) await deps.terminate('com.apple.Safari');
-    deps.spawnSafari({ WEBKIT_DISABLE_COMPOSITING_MODE: '1' });
+    try {
+      if (await deps.isRunning('com.apple.Safari')) await deps.terminate('com.apple.Safari');
+      deps.spawnSafari({ WEBKIT_DISABLE_COMPOSITING_MODE: '1' });
+    } catch (cause) {
+      return { launched: false, browser, message: `Could not restart Safari: ${(cause as Error).message}` };
+    }
     return {
       launched: true,
       browser,

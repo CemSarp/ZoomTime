@@ -12,13 +12,47 @@ test('capture selection validates ids, count and exclusive display/window modes'
   }
   assert.deepEqual(module.captureSelection({ kind: 'display', ids: [1] }), { kind: 'display', ids: [1] });
   assert.deepEqual(module.captureSelection({ kind: 'window', ids: [1, 2] }), { kind: 'window', ids: [1, 2] });
+  assert.deepEqual(module.captureSelection({ kind: 'display', ids: [1], stealth: true, audio: true }), { kind: 'display', ids: [1], stealth: true, audio: true });
+  assert.throws(() => module.captureSelection({ kind: 'display', ids: [1], audio: 'yes' }));
+  assert.throws(() => module.captureSelection({ kind: 'display', ids: [1], excludePids: [123] }));
   for (const quality of ['480p', '720p', '1080p', '1440p'] as const) {
     assert.deepEqual(module.captureSelection({ kind: 'display', ids: [1], quality }), { kind: 'display', ids: [1], quality });
   }
   assert.throws(() => module.captureSelection({ kind: 'display', ids: [1], quality: '4k' }));
 });
 
-import { ScreenCapture } from '../src/screen-capture.ts';
+test('PipeFrameReader demultiplexes H.264 video frames and PCM audio packets cleanly', () => {
+  const reader = new PipeFrameReader();
+  const videos: { bytes: number[]; keyframe: boolean }[] = [];
+  const audios: number[][] = [];
+  const pack = (flags: number, bytes: number[]) => {
+    const out = Buffer.alloc(5 + bytes.length);
+    out.writeUInt32BE(bytes.length, 0);
+    out.writeUInt8(flags, 4);
+    Buffer.from(bytes).copy(out, 5);
+    return out;
+  };
+  const stream = Buffer.concat([
+    pack(1, [0, 0, 0, 1, 0x67]),
+    pack(2, [0, 0, 0xbb, 0x80, 0, 2, 0, 0, 1, 2, 3, 4]),
+    pack(0, [0, 0, 0, 1, 0x61]),
+  ]);
+  // Push in uneven 3-byte chunks to verify cross-chunk reassembly.
+  for (let i = 0; i < stream.length; i += 3) {
+    reader.push(
+      stream.subarray(i, Math.min(stream.length, i + 3)),
+      (frame, kf) => videos.push({ bytes: [...new Uint8Array(frame)], keyframe: kf }),
+      (audio) => audios.push([...new Uint8Array(audio)]),
+    );
+  }
+  assert.deepEqual(videos, [
+    { bytes: [0, 0, 0, 1, 0x67], keyframe: true },
+    { bytes: [0, 0, 0, 1, 0x61], keyframe: false },
+  ]);
+  assert.deepEqual(audios, [[0, 0, 0xbb, 0x80, 0, 2, 0, 0, 1, 2, 3, 4]]);
+});
+
+import { PipeFrameReader, ScreenCapture } from '../src/screen-capture.ts';
 import { mkdtemp, mkdir, writeFile, stat } from 'node:fs/promises';
 import { resolve, join } from 'node:path';
 import { existsSync, readFileSync } from 'node:fs';
@@ -45,8 +79,6 @@ else if (process.argv[2] === 'discover') {
   send({displays: [{id:1,width:1280,height:720}],windows: []});
 } else {
   const pipe = process.argv[5] === '--transport=pipe';
-  if (!pipe) fs.writeFileSync(process.argv[4], 'fixture only', {flag:'wx'});
-  send({type:'selected'});
   const writeFrame = (flags, payload) => {
     const header = Buffer.alloc(5);
     header.writeUInt32BE(payload.length, 0);
@@ -54,8 +86,22 @@ else if (process.argv[2] === 'discover') {
     try { fs.writeSync(3, Buffer.concat([header, payload])); } catch {}
   };
   if (pipe) {
-    writeFrame(1, Buffer.from([0,0,0,1,0x67,0x42,0x00]));
-    writeFrame(0, Buffer.from([0,0,0,1,0x61,0x10]));
+    if (JSON.parse(process.argv[3]).ids[0] === 86) {
+      send({type:'error',reason:'screen-permission',message:'denied'});
+      process.exit(1);
+    }
+    if (JSON.parse(process.argv[3]).ids[0] === 87) {
+      send({type:'selected'});
+      send({type:'statistics',sources:['complete: protected'],protectedContent:'detected: DRM-protected video regions may appear black'});
+      writeFrame(1, Buffer.from([0,0,0,1,0x67,0x42,0x00]));
+    } else {
+      send({type:'selected'});
+      writeFrame(1, Buffer.from([0,0,0,1,0x67,0x42,0x00]));
+      writeFrame(0, Buffer.from([0,0,0,1,0x61,0x10]));
+    }
+  } else {
+    fs.writeFileSync(process.argv[4], 'fixture only', {flag:'wx'});
+    send({type:'selected'});
   }
   if (JSON.parse(process.argv[3]).ids[0]===88) send({type:'error',message:'Output write failed'});
   require('node:readline').createInterface({input:process.stdin}).on('line', line => {
@@ -276,4 +322,49 @@ test('resetPermission is refused while a call share is active', async () => {
   await assert.rejects(service.resetPermission(async () => {}), /Stop screen capture/);
   await service.stopCallCapture();
   assert.equal(service.callInUse, false);
+});
+
+test('PipeFrameReader parses split multi-chunk headers/payloads and rejects zero-size or oversized frames', () => {
+  const reader = new PipeFrameReader(16, 32);
+  const out: { bytes: number[]; keyframe: boolean }[] = [];
+  const makeFrame = (flags: number, payload: number[]) => {
+    const h = Buffer.alloc(5);
+    h.writeUInt32BE(payload.length, 0);
+    h.writeUInt8(flags, 4);
+    return Buffer.concat([h, Buffer.from(payload)]);
+  };
+  const stream = Buffer.concat([makeFrame(1, [10, 20, 30, 40]), makeFrame(0, [50, 60])]);
+  // Feed byte-by-byte to exercise every header/payload chunk boundary.
+  for (let i = 0; i < stream.length; i++) {
+    reader.push(stream.subarray(i, i + 1), (buf, keyframe) => {
+      out.push({ bytes: [...new Uint8Array(buf)], keyframe });
+    });
+  }
+  assert.deepEqual(out, [
+    { bytes: [10, 20, 30, 40], keyframe: true },
+    { bytes: [50, 60], keyframe: false },
+  ]);
+  assert.throws(() => reader.push(makeFrame(0, []), () => {}), /size limit/);
+  assert.throws(() => reader.push(makeFrame(0, Array.from({ length: 17 }, () => 1)), () => {}), /size limit/);
+  assert.throws(() => reader.push(Buffer.alloc(33, 1), () => {}), /buffer limit/);
+});
+
+test('call capture fails fast on startup permission error, creates no share directory on disk, and forwards DRM statistics', async () => {
+  const { root, binary } = await fixture();
+  const states: { active: boolean; statistics?: Record<string, unknown> }[] = [];
+  const service = new ScreenCapture(binary, join(root, 'captures'), () => {}, (s) => states.push(s));
+  await assert.rejects(
+    service.startCallCapture({ kind: 'display', ids: [86] }, () => {}),
+    /Screen Recording is not authorized/,
+  );
+  assert.equal(service.callInUse, false);
+  await assert.rejects(stat(join(root, 'captures')), { code: 'ENOENT' });
+
+  await service.startCallCapture({ kind: 'display', ids: [87] }, () => {});
+  await until(() => Boolean(service.callState.statistics));
+  assert.equal((service.callState.statistics as { protectedContent?: string }).protectedContent?.startsWith('detected'), true);
+  assert.ok(states.some((s) => Boolean(s.statistics)));
+  await assert.rejects(stat(join(root, 'captures')), { code: 'ENOENT' });
+  await service.stopCallCapture();
+  assert.equal(service.callState.statistics, undefined);
 });

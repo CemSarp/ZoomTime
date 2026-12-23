@@ -2,7 +2,8 @@ import { useRef } from 'preact/hooks';
 import {
   applyWindow, byId, confirmModal, confirmShareSource, drmProtected, handleRenameClosed, media,
   mediaState, openSettings, openStreamingBrowser, preferences, resolveConfirm, runQuiet, setupBusy,
-  shareCaptureMode, shareSelectedId, shareSources, shareStarting, shareStatus, streamingBrowserBusy, submitRename, uiError, updateState,
+  shareAudio, shareCaptureMode, shareSelectedId, shareSources, shareStarting, shareStatus,
+  streamingBrowserBusy, submitRename, uiError, updateState,
 } from './store.ts';
 import type { ShareCaptureMode } from './store.ts';
 
@@ -11,6 +12,10 @@ export function Dialogs() {
   const confirm = confirmModal.value, upd = updateState.value, sources = shareSources.value;
   const screens = sources.filter((s) => s.id.startsWith('screen:'));
   const windows = sources.filter((s) => !s.id.startsWith('screen:'));
+  const selectedSource = sources.find((s) => s.id === shareSelectedId.value);
+  const browserSelected = Boolean(
+    selectedSource && /chrome|safari|edge|brave|firefox|arc|netflix|disney|prime|hbo|max|apple tv/i.test(selectedSource.name),
+  );
 
   return (
     <>
@@ -63,20 +68,31 @@ export function Dialogs() {
           <button id="cancel-share-picker" type="button" onClick={() => byId<HTMLDialogElement>('share-picker').close()}>Cancel</button>
         </div>
         <label for="call-screen-source">Screen or window</label>
-        <select id="call-screen-source" value={shareSelectedId.value} disabled={shareStarting.value} onChange={(e) => { shareSelectedId.value = e.currentTarget.value; }}>
+        <select id="call-screen-source" value={shareSelectedId.value} disabled={shareStarting.value} onChange={(e) => {
+          shareSelectedId.value = e.currentTarget.value;
+          const next = sources.find((s) => s.id === e.currentTarget.value);
+          if (next?.fullScreen && shareCaptureMode.value !== 'stealth') shareCaptureMode.value = 'stealth';
+        }}>
           {sources.length > 0 && <option value="">Select a screen or window</option>}
           {screens.length > 0 && <optgroup label="Displays">{screens.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}</optgroup>}
           {windows.length > 0 && <optgroup label="Windows">{windows.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}</optgroup>}
         </select>
         <label for="share-capture-mode">Capture method</label>
         <select id="share-capture-mode" value={shareCaptureMode.value} disabled={shareStarting.value} onChange={(e) => { shareCaptureMode.value = e.currentTarget.value as ShareCaptureMode; }}>
-          <option value="stealth">Invisible (apps can't tell)</option>
-          <option value="native">Native (higher frame rate)</option>
+          <option value="stealth">Stealth (apps can’t detect)</option>
           <option value="standard">Standard (Chromium)</option>
         </select>
-        <p class="hint">{shareCaptureMode.value === 'stealth' ? 'Captured apps and websites cannot detect the screen sharing. Lower frame rate; the screen-recording indicator may still appear.' : shareCaptureMode.value === 'native' ? 'Uses the native helper with the recording indicator hidden. Higher frame rate, but some apps may detect the capture.' : 'Uses the browser screen-capture picker. Most compatible, but the recording indicator is shown.'}</p>
+        <p class="hint">{shareCaptureMode.value === 'stealth' ? 'Captured apps and websites cannot detect screen sharing (up to 30 fps) and full-screen windows are supported.' : 'Uses Chromium’s built-in screen capture. Most compatible, but macOS marks the capture active.'}</p>
+        <label class="toggle" for="share-audio-toggle">
+          <input
+            id="share-audio-toggle" type="checkbox" checked={shareAudio.value} disabled={shareStarting.value}
+            onChange={(e) => { shareAudio.value = e.currentTarget.checked; }}
+          />
+          Share media audio
+        </label>
+        <p class="hint">Participants hear your movie, browser, or app audio without echoing their own voices.</p>
         <p id="share-picker-status" class="hint" role="status">{shareStatus.value}</p>
-        <p id="share-drm-hint" class="hint" role="status" hidden={!drmProtected.value}>Protected (DRM) video detected: macOS blanks protected video for every screen-capture API. Open the streaming browser and play the title there so participants see real video.</p>
+        <p id="share-drm-hint" class="hint" role="status" hidden={!drmProtected.value && !browserSelected}>Watching Netflix, Disney+, or Prime? macOS blanks DRM video in standard GPU browsers — play the title in the streaming browser below so participants see full video.</p>
         <div class="dialog-actions">
           <button id="open-streaming-browser" type="button" disabled={streamingBrowserBusy.value} onClick={() => { void openStreamingBrowser('auto'); }}>Open streaming browser</button>
           <button id="open-safari-streaming" type="button" disabled={streamingBrowserBusy.value} onClick={() => { void openStreamingBrowser('safari'); }}>Restart Safari (software compositing)</button>

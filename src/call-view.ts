@@ -315,6 +315,9 @@ export class GroupVideoView {
     screen.muted = true;
     screen.hidden = true;
     screen.addEventListener('loadeddata', this.changed);
+    screen.addEventListener('canplay', this.changed);
+    screen.addEventListener('playing', this.changed);
+    screen.addEventListener('resize', this.changed);
     tile.root.append(screen);
     tile.screen = screen;
     return screen;
@@ -328,6 +331,9 @@ export class GroupVideoView {
       tile.video.srcObject = null;
       if (tile.screen) {
         tile.screen.removeEventListener('loadeddata', this.changed);
+        tile.screen.removeEventListener('canplay', this.changed);
+        tile.screen.removeEventListener('playing', this.changed);
+        tile.screen.removeEventListener('resize', this.changed);
         tile.screen.pause?.();
         tile.screen.srcObject = null;
       }
@@ -392,7 +398,7 @@ export class GroupVideoView {
       if (tile.screen) {
         if (tile.screen.hidden === screenReady) tile.screen.hidden = !screenReady;
         if (!sharing) tile.screen.pause?.();
-        else if (tile.screen.paused) void tile.screen.play?.().catch(() => {});
+        else if (tile.screen.paused) void tile.screen.play?.().then(() => this.changed()).catch(() => {});
         setAttr(tile.screen, 'aria-label', `${name}’s shared screen`);
       }
       const sharingState = String(screenReady);

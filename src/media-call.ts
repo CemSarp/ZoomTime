@@ -5,6 +5,9 @@ import { cameraBitrate, shareBitrates, type BitrateLimits } from './screen-share
 import type { CallingState, CaptureAction, LoopbackIceConfig, StartCall } from './calling-state.ts';
 import { MediaPeer, type MediaPeerState } from './media-peer.ts';
 import { stopStream, swapStreamMicrophone } from './media-devices.ts';
+import { CallAudioMixer } from './screen-audio.ts';
+
+const MEDIA_AUDIO_BITRATE = 128_000;
 
 export interface MediaState {
   capturing: boolean;
@@ -32,6 +35,7 @@ export interface MediaView {
   remote(id: string): HTMLVideoElement;
   remoteScreen?(id: string): HTMLVideoElement;
   removeRemote(id: string): void;
+  onScreenShareStopped?(): void;
   changed(state: MediaState): void;
 }
 const initial = (): MediaState => ({
@@ -51,7 +55,8 @@ export class MediaCall {
   private speakerEchoReduction = false;
   private quality: VideoQuality = '720p';
   private bitrateLimits: BitrateLimits = {};
-  private screen: { track: MediaStreamTrack; quality: ScreenQuality } | null = null;
+  private screen: { track: MediaStreamTrack; audioTrack?: MediaStreamTrack; quality: ScreenQuality } | null = null;
+  private audioMixer: CallAudioMixer | null = null;
   private screenRequest = 0;
   private qualityBusy = false;
   private detailedStats = true;
@@ -67,6 +72,7 @@ export class MediaCall {
     this.bridge = bridge;
     this.view = view;
     navigator.mediaDevices.addEventListener('devicechange', () => {
+      if (!this.stream) return;
       clearTimeout(this.deviceTimer);
       this.deviceTimer = setTimeout(() => { this.deviceTimer = undefined; this.checkDevices(); }, 250);
     });
@@ -123,10 +129,18 @@ export class MediaCall {
         authorize: () => this.bridge.authorizeCapture({ action: 'devices', callId }),
         onRetiring: (s) => { this.retiringStream = s; },
         apply: async (mic) => {
+          if (this.audioMixer) {
+            this.audioMixer.replaceMic(mic);
+            return;
+          }
           const res = await Promise.allSettled([...this.peers.values()].map((p) => p.replaceMicrophone(mic)));
           if (res.some((r) => r.status === 'rejected')) throw new Error('Speaker echo sender replacement failed.');
         },
         rollback: async (orig) => {
+          if (this.audioMixer) {
+            this.audioMixer.replaceMic(orig);
+            return;
+          }
           const res = await Promise.allSettled([...this.peers.values()].map((p) => p.replaceMicrophone(orig)));
           if (res.some((r) => r.status === 'rejected')) throw new Error('Rollback failed');
         },
@@ -151,7 +165,13 @@ export class MediaCall {
   }
 
   private changed(): void {
-    const states = [...this.peers.values()].map((p) => p.state);
+    const peers: Record<string, MediaPeerState> = {};
+    const states: MediaPeerState[] = [];
+    for (const [id, peer] of this.peers) {
+      const s = peer.state;
+      peers[id] = s;
+      states.push(s);
+    }
     if (states.length) {
       const connected = states.filter((p) => p.connection === 'connected' && !p.stale).length;
       this.value.connection = connected === states.length ? 'connected' : connected ? 'degraded' : states.every((p) => p.connection === 'failed') ? 'failed' : 'connecting';
@@ -168,15 +188,16 @@ export class MediaCall {
       cameraReceiveKbps: sum('cameraReceiveKbps'), screenReceiveKbps: sum('screenReceiveKbps'),
       screenWidth: this.screen?.track.getSettings().width ?? 0, screenHeight: this.screen?.track.getSettings().height ?? 0,
     };
-    this.view.changed(this.state);
+    this.view.changed({ ...this.value, stats: { ...this.value.stats }, peers });
   }
 
   private mediaStatus(): void {
     const call = this.latest?.call, own = call?.members.find((m) => m.id === this.latest?.selfId);
     if (call && this.stream && own?.status === 'joined') {
+      const hasSharedAudio = Boolean(this.audioMixer && this.screen?.audioTrack?.readyState === 'live');
       void this.bridge.sendSignal({
         v: CALL_PROTOCOL_VERSION, type: 'media', callId: call.id,
-        audio: !this.value.muted && this.stream.getAudioTracks().some((t) => t.readyState === 'live'),
+        audio: hasSharedAudio || (!this.value.muted && this.stream.getAudioTracks().some((t) => t.readyState === 'live')),
         video: this.value.cameraOn, ...(this.value.sharing ? { screen: true } : {}),
       }).catch(() => {});
     }
@@ -189,7 +210,8 @@ export class MediaCall {
     const call = state.call, own = call?.members.find((m) => m.id === state.selfId);
     if (!call || !this.stream || own?.status !== 'joined') { this.changed(); return; }
     if (own.operationId === this.operationId) { clearTimeout(this.requestTimer); this.requestTimer = undefined; }
-    const audio = !this.value.muted && this.stream.getAudioTracks().some((t) => t.readyState === 'live');
+    const hasSharedAudio = Boolean(this.audioMixer && this.screen?.audioTrack?.readyState === 'live');
+    const audio = hasSharedAudio || (!this.value.muted && this.stream.getAudioTracks().some((t) => t.readyState === 'live'));
     if (own.media.audio !== audio || own.media.video !== this.value.cameraOn || !!own.media.screen !== !!this.value.sharing) this.mediaStatus();
     const active = call.pairs.filter((p) => p.a === state.selfId || p.b === state.selfId);
     for (const [id, peer] of this.peers) {
@@ -330,7 +352,13 @@ export class MediaCall {
   toggleMute(): void {
     if (!this.stream) return;
     this.value.muted = !this.value.muted;
-    for (const track of this.stream.getAudioTracks()) track.enabled = !this.value.muted;
+    if (this.audioMixer) {
+      // Keep raw mic enabled into Web Audio mixer so mute only zeroes micGain while
+      // shared movie/app media audio continues uninterrupted for remote viewers.
+      this.audioMixer.setMuted(this.value.muted);
+    } else {
+      for (const track of this.stream.getAudioTracks()) track.enabled = !this.value.muted;
+    }
     this.mediaStatus();
     this.changed();
   }
@@ -347,11 +375,33 @@ export class MediaCall {
       ...shareBitrates(this.screen.quality, camQuality, peers.length, this.bitrateLimits),
     };
     const camLimit = cameraBitrate(camQuality, peers.length, this.bitrateLimits);
+    const mixedAudio = this.audioMixer?.track;
+    const rawMic = this.stream?.getAudioTracks().find((t) => t.readyState === 'live');
     for (const peer of peers) {
       void peer.setScreen(sharing, camLimit).catch(() => {
         if (this.screen?.track === sharing?.track && sharing)
           this.stopScreenShare('Screen sharing could not start on every connection. Try a lower screen quality.');
       });
+      if (mixedAudio && mixedAudio.readyState === 'live') {
+        void peer.replaceMicrophone(mixedAudio, MEDIA_AUDIO_BITRATE).catch(() => {});
+      } else if (rawMic) {
+        void peer.replaceMicrophone(rawMic).catch(() => {});
+      }
+    }
+  }
+
+  private teardownAudioMixer(): void {
+    const hadMixer = this.audioMixer !== null;
+    if (this.audioMixer) {
+      this.audioMixer.stop();
+      this.audioMixer = null;
+    }
+    if (this.screen?.audioTrack) {
+      this.screen.audioTrack.stop();
+      this.screen = { ...this.screen, audioTrack: undefined };
+    }
+    if (hadMixer && this.stream) {
+      for (const track of this.stream.getAudioTracks()) track.enabled = !this.value.muted;
     }
   }
 
@@ -369,16 +419,36 @@ export class MediaCall {
     try {
       acquired = await capture(call.id);
       if (request !== this.screenRequest) return;
-      const track = acquired.getVideoTracks()[0];
-      if (!track || track.readyState !== 'live' || acquired.getTracks().length !== 1) throw new Error('No screen video was available.');
+      const videoTracks = acquired.getVideoTracks();
+      const audioTracks = acquired.getAudioTracks();
+      const track = videoTracks[0];
+      if (!track || track.readyState !== 'live' || videoTracks.length !== 1 || audioTracks.length > 1) {
+        throw new Error('No screen video was available.');
+      }
+      const screenAudio = audioTracks[0]?.readyState === 'live' ? audioTracks[0] : undefined;
       track.contentHint = 'detail';
       track.addEventListener('ended', () => { if (this.screen?.track === track) this.stopScreenShare(); }, { once: true });
-      this.screen = { track, quality };
+      if (screenAudio) {
+        const mic = this.stream.getAudioTracks().find((t) => t.readyState === 'live');
+        if (mic && typeof AudioContext !== 'undefined') {
+          try {
+            // Keep mic enabled into the mixer; mixer.setMuted handles mic mute cleanly.
+            mic.enabled = true;
+            this.audioMixer = new CallAudioMixer(mic, screenAudio, this.value.muted);
+          } catch {
+            screenAudio.stop();
+          }
+        } else {
+          screenAudio.stop();
+        }
+      }
+      this.screen = { track, audioTrack: this.audioMixer ? screenAudio : undefined, quality };
       acquired = undefined;
       this.value.sharing = true;
       this.syncScreen();
       this.mediaStatus();
     } catch (error) {
+      this.teardownAudioMixer();
       if (request === this.screenRequest) throw error;
     } finally {
       stopStream(acquired);
@@ -387,12 +457,15 @@ export class MediaCall {
   }
 
   stopScreenShare(message?: string): void {
+    const hadShare = Boolean(this.screen || this.value.choosingScreen || this.value.sharing);
     this.screenRequest++;
+    this.teardownAudioMixer();
     this.screen?.track.stop();
     this.screen = null;
     this.value.choosingScreen = false;
     this.value.sharing = false;
     this.value.screenError = message;
+    if (hadShare) this.view.onScreenShareStopped?.();
     this.syncScreen();
     this.mediaStatus();
     this.changed();
@@ -448,11 +521,12 @@ export class MediaCall {
       if (!this.valid(epoch)) return;
       const mic = acquired.getAudioTracks()[0];
       if (!mic) throw new Error('No microphone');
-      for (const track of acquired.getAudioTracks()) track.enabled = !this.value.muted;
+      for (const track of acquired.getAudioTracks()) track.enabled = this.audioMixer ? true : !this.value.muted;
       previous = this.stream;
       this.retiringStream = previous;
       this.stream = acquired;
       acquired = null;
+      if (this.audioMixer) this.audioMixer.replaceMic(mic);
       await this.replaceAll(this.stream);
       if (!this.valid(epoch)) return;
       this.value.speakerEcho = speakerEchoStatus(mic, echo);
@@ -491,7 +565,10 @@ export class MediaCall {
     if (this.latest?.call) this.latest = { ...this.latest, call: null };
     for (const [id, peer] of this.peers) { peer.close(); this.view.removeRemote(id); }
     this.peers.clear();
+    const hadShare = Boolean(this.screen || this.value.choosingScreen || this.value.sharing);
+    this.teardownAudioMixer();
     this.screen?.track.stop(); this.screen = null;
+    if (hadShare) this.view.onScreenShareStopped?.();
     stopStream(this.stream); this.stream = null;
     stopStream(this.retiringStream); this.retiringStream = null;
     this.iceConfig = undefined; this.wantedCamera = false; this.operationId = null;

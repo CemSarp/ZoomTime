@@ -193,3 +193,71 @@ test('explicit stop reason is preserved when handleState subsequently observes c
   s.media.handleState(ended);
   assert.equal(s.media.state.error, 'Signaling recovery exceeded 30 seconds. Call ended.');
 });
+test('re-enabling detailed stats after an idle gap resets bitrate baseline instead of reporting a stale spike', async context => {
+  context.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'] });
+  const s = await setup(context, 2), peer = FakePeer.instances[0];
+  peer.connectionState = 'connected'; peer.onconnectionstatechange!();
+  peer.report.set('out', { type: 'outbound-rtp', kind: 'video', bytesSent: 100_000 });
+  context.mock.timers.tick(500); await drain();
+  s.media.setDetailedStats(false);
+  peer.report.set('out', { type: 'outbound-rtp', kind: 'video', bytesSent: 10_100_000 });
+  context.mock.timers.tick(10_000); await drain();
+  // First sample after re-enabling detailed stats establishes baseline (0 kbps), not a 10s spike.
+  s.media.setDetailedStats(true); await drain();
+  assert.equal(s.media.state.peers[id(2)].stats.sendKbps, 0);
+  // Next 500 ms tick reports exact instantaneous rate: 62_500 bytes / 0.5 s = 1000 kbps.
+  peer.report.set('out', { type: 'outbound-rtp', kind: 'video', bytesSent: 10_162_500 });
+  context.mock.timers.tick(500); await drain();
+  assert.equal(s.media.state.peers[id(2)].stats.sendKbps, 1000);
+});
+test('stopping screen share or ending call invokes onScreenShareStopped even when track.stop does not fire ended', async context => {
+  const env = mediaEnvironment(context);
+  let stoppedCount = 0;
+  const signals: ClientMessage[] = [];
+  const media = new MediaCall(
+    { authorizeCapture: async () => {}, releaseCapture: async () => {}, sendSignal: async m => { signals.push(m); } },
+    {
+      local: env.local as unknown as HTMLVideoElement,
+      remote: memberId => {
+        if (!env.remotes.has(memberId)) env.remotes.set(memberId, new FakeVideo());
+        return env.remotes.get(memberId)! as unknown as HTMLVideoElement;
+      },
+      removeRemote: memberId => { env.remotes.delete(memberId); },
+      onScreenShareStopped: () => { stoppedCount += 1; },
+      changed: () => {},
+    },
+  );
+  context.after(() => media.stop());
+  const initial = snapshot(2, id(101)); initial.call = null; initial.busy = false; media.handleState(initial);
+  await media.start({ action: 'call', targetIds: [id(2)] });
+  const req = signals.find(m => m.type === 'request')!;
+  media.handleState(snapshot(2, (req as Extract<ClientMessage, { type: 'request' }>).operationId));
+  await drain();
+  FakePeer.instances[0].connectionState = 'connected';
+  FakePeer.instances[0].onconnectionstatechange!();
+
+  // FakeTrack.stop() does not fire 'ended', matching Chromium's programmatic track.stop() spec.
+  const screenTrack = () => Object.assign(new FakeTrack('video'), { addEventListener() {} });
+  await media.startScreenShare('720p', async () => new FakeStream([screenTrack()]) as unknown as MediaStream);
+  media.stopScreenShare();
+  assert.equal(stoppedCount, 1);
+
+  await media.startScreenShare('720p', async () => new FakeStream([screenTrack()]) as unknown as MediaStream);
+  media.stop();
+  assert.equal(stoppedCount, 2);
+});
+
+test('startScreenShare accepts an optional shared media audio track and cleans up when stopped', async context => {
+  const s = await setup(context, 2);
+  FakePeer.instances[0].connectionState = 'connected';
+  FakePeer.instances[0].onconnectionstatechange!();
+  const vid = Object.assign(new FakeTrack('video'), { addEventListener() {} });
+  const aud = Object.assign(new FakeTrack('audio'), { addEventListener() {} });
+  await s.media.startScreenShare('720p', async () => new FakeStream([vid, aud]) as unknown as MediaStream);
+  assert.equal(s.media.state.sharing, true);
+  assert.equal(vid.readyState, 'live');
+  s.media.stopScreenShare();
+  assert.equal(s.media.state.sharing, false);
+  assert.equal(vid.readyState, 'ended');
+  assert.equal(aud.readyState, 'ended');
+});

@@ -125,7 +125,8 @@ body[data-online='true'] .connection-status {
 #notification-notes-body { white-space: pre-wrap; overflow-wrap: anywhere; }
 #notification-notes { max-height: min(320px, 45vh); overflow-y: auto; }
 @media (max-width: 720px) { #notification-label { display: none; } }
-#call-screen-source { display: block; width: 100%; max-width: 100%; margin: 8px 0; }
+#call-screen-source, #share-capture-mode { display: block; width: 100%; max-width: 100%; margin: 8px 0; }
+#share-picker .dialog-actions { margin-top: 10px; justify-content: flex-start; flex-wrap: wrap; }
 #confirm-share { margin-top: 10px; }
 
 /* Workspace & Stage */

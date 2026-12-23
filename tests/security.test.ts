@@ -26,7 +26,7 @@ test('IPC accepts only the two supported modes', () => {
   assert.equal(isWindowMode('normal'), true);
   for (const input of [true, null, {}, 'fullScreen', ['mini']]) assert.equal(isWindowMode(input), false);
 });
-test('in-call display capture requires the main frame, source authorization and a video-only gesture', () => {
+test('in-call display capture requires the main frame, source authorization and a video gesture', () => {
   const display = { userGesture: true, videoRequested: true, audioRequested: false };
   assert.match(CALL_PERMISSIONS_POLICY, /display-capture=\(self\)/);
   assert.match(PROBE_PERMISSIONS_POLICY, /display-capture=\(\)/);
@@ -34,11 +34,12 @@ test('in-call display capture requires the main frame, source authorization and 
   assert.equal(isDisplayMediaRequest('media', ['audio', 'video']), false);
   assert.equal(isDisplayMediaRequest('media', undefined), false);
   assert.equal(allowCallDisplay(expected, expected, true, true, display), true);
+  assert.equal(allowCallDisplay(expected, expected, true, true, { ...display, audioRequested: true }), true);
   assert.equal(allowCallDisplay(expected, expected, false, true, display), false);
   assert.equal(allowCallDisplay(expected, expected, true, false, display), false);
   assert.equal(allowCallDisplay('zoomtime://app/incoming_widget/index.html', expected, true, true, display), false);
   assert.equal(allowCallDisplay(expected, expected, true, true, { ...display, userGesture: false }), false);
-  assert.equal(allowCallDisplay(expected, expected, true, true, { ...display, audioRequested: true }), false);
+  assert.equal(allowCallDisplay(expected, expected, true, true, { ...display, videoRequested: false }), false);
 });
 test('the packaged scheme serves only explicitly bundled assets', () => {
   assert.equal(assetPath(expected), 'main_window/index.html');
