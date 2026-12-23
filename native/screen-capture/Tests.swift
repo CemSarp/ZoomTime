@@ -64,6 +64,12 @@ final class FailedTransport: Transport {
         precondition(fp[710 * frow + 640 * 4 + 1] > 200, "aspect-fill must cover the bottom edge")
         CVPixelBufferUnlockBaseAddress(filled, .readOnly)
         try encoder.finish()
+        // Static-screen deduplication: identical rendered frames must match; even a 2x2 pixel change inside the visible crop must differ.
+        let filledCopy = try renderer.render([wide])
+        precondition(CompositeFrameRenderer.buffersEqual(filled, filledCopy), "identical rendered frames must deduplicate")
+        let changedDot = CIImage(color: CIColor(red: 1, green: 1, blue: 1)).cropped(to: CGRect(x: 640, y: 200, width: 2, height: 2))
+        let withDot = try renderer.render([changedDot.composited(over: wide)])
+        precondition(!CompositeFrameRenderer.buffersEqual(filled, withDot), "small UI/cursor change must not be deduplicated away")
         precondition(encoder.hardware, "hardware encoder required")
         precondition(transport.samples.count == 120, "every frame encoded")
         let sample = transport.samples[0]

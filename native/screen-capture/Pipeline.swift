@@ -164,6 +164,32 @@ final class CompositeFrameRenderer {
         context.render(image, to: buffer!, bounds: bounds, colorSpace: colorSpace)
         return buffer!
     }
+    // Exact unified-memory pixel comparison between two BGRA CVPixelBuffers. Probes the center
+    // row first so moving video exits in ~1 µs, while static frames confirm pixel identity in
+    // ~75 µs and allow StealthSource to skip H.264 encode, pipe relay, WebCodecs decode and WebRTC.
+    static func buffersEqual(_ a: CVPixelBuffer, _ b: CVPixelBuffer) -> Bool {
+        let ah = CVPixelBufferGetHeight(a), bh = CVPixelBufferGetHeight(b)
+        let aw = CVPixelBufferGetWidth(a), bw = CVPixelBufferGetWidth(b)
+        guard ah == bh, aw == bw, ah > 0, aw > 0 else { return false }
+        CVPixelBufferLockBaseAddress(a, .readOnly)
+        CVPixelBufferLockBaseAddress(b, .readOnly)
+        defer {
+            CVPixelBufferUnlockBaseAddress(b, .readOnly)
+            CVPixelBufferUnlockBaseAddress(a, .readOnly)
+        }
+        guard let pa = CVPixelBufferGetBaseAddress(a), let pb = CVPixelBufferGetBaseAddress(b) else { return false }
+        let rowA = CVPixelBufferGetBytesPerRow(a), rowB = CVPixelBufferGetBytesPerRow(b)
+        let lineBytes = aw * 4
+        let mid = ah / 2
+        if memcmp(pa + mid * rowA, pb + mid * rowB, lineBytes) != 0 { return false }
+        if rowA == rowB && rowA == lineBytes {
+            return memcmp(pa, pb, ah * lineBytes) == 0
+        }
+        for y in 0..<ah where y != mid {
+            if memcmp(pa + y * rowA, pb + y * rowB, lineBytes) != 0 { return false }
+        }
+        return true
+    }
     func writePNG(_ buffer: CVPixelBuffer, path: String) throws {
         // Exclusive creation preserves previous captures, even when a path is reused accidentally.
         guard let data = context.pngRepresentation(of: CIImage(cvPixelBuffer: buffer), format: .BGRA8, colorSpace: colorSpace) else {

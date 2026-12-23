@@ -249,7 +249,7 @@ final class CapturePipeline {
     private var activeStealthSources: [StealthSource] = []
     private var layers: [CIImage?] = [], statuses: [String] = [], receivedFrames: [Bool] = []
     private var timer: DispatchSourceTimer?
-    private var generation = 0, nextGeneration = 0, frame = 0, ticksSinceEncode = 0
+    private var generation = 0, nextGeneration = 0, frame = 0, ticksSinceEncode = 0, deduped = 0
     private var started = CMClockGetTime(CMClockGetHostTimeClock())
     private var startedPNG = false, wrotePNG = false, reportedError = false
     private var dirty = false
@@ -343,23 +343,41 @@ final class CapturePipeline {
             let hasFrame = receivedFrames.contains(true)
             if hasFrame && (dirty || ticksSinceEncode >= 30) {
                 if encoder.canAccept {
+                    let shouldEncode: Bool
                     let buffer: CVPixelBuffer
                     if dirty || lastBuffer == nil {
-                        buffer = try renderer.render(layers)
-                        lastBuffer = buffer; dirty = false
-                        // Release single-source IOSurface promptly once composited.
+                        let rendered = try renderer.render(layers)
+                        dirty = false
+                        // Release single-source IOSurface/CGImage promptly once composited.
                         if layers.count == 1 { layers[0] = nil }
+                        if let previous = lastBuffer,
+                           ticksSinceEncode < 30,
+                           (previewPath == nil || startedPNG),
+                           CompositeFrameRenderer.buffersEqual(rendered, previous) {
+                            // Static frame: skip VideoToolbox encode/pipe/WebCodecs until 1 fps keepalive.
+                            deduped += 1
+                            ticksSinceEncode += 1
+                            shouldEncode = false
+                            buffer = previous
+                        } else {
+                            lastBuffer = rendered
+                            buffer = rendered
+                            shouldEncode = true
+                        }
                     } else {
                         buffer = lastBuffer!
+                        shouldEncode = true
                     }
-                    try encoder.encode(buffer, time: CMTimeSubtract(CMClockGetTime(CMClockGetHostTimeClock()), started))
-                    ticksSinceEncode = 0
-                    if let previewPath, !startedPNG && receivedFrames.allSatisfy({ $0 }) {
-                        startedPNG = true
-                        let pngPath = previewPath + ".png"
-                        pngQueue.async { [renderer, weak self] in
-                            if (try? renderer.writePNG(buffer, path: pngPath)) != nil {
-                                self?.queue.async { self?.wrotePNG = true }
+                    if shouldEncode {
+                        try encoder.encode(buffer, time: CMTimeSubtract(CMClockGetTime(CMClockGetHostTimeClock()), started))
+                        ticksSinceEncode = 0
+                        if let previewPath, !startedPNG && receivedFrames.allSatisfy({ $0 }) {
+                            startedPNG = true
+                            let pngPath = previewPath + ".png"
+                            pngQueue.async { [renderer, weak self] in
+                                if (try? renderer.writePNG(buffer, path: pngPath)) != nil {
+                                    self?.queue.async { self?.wrotePNG = true }
+                                }
                             }
                         }
                     }
@@ -373,7 +391,7 @@ final class CapturePipeline {
             frame += 1
             if frame % 30 == 0 {
                 let protectedDetected = statuses.contains { $0.hasSuffix(": protected") }
-                emit(["type": "statistics", "encoder": encoder.statistics, "sources": statuses, "protectedContent": protectedDetected ? "detected: DRM-protected video regions may appear black to participants unless the source browser composites in software" : "none-detected"])
+                emit(["type": "statistics", "encoder": encoder.statistics, "deduped": deduped, "sources": statuses, "protectedContent": protectedDetected ? "detected: DRM-protected video regions may appear black to participants unless the source browser composites in software" : "none-detected"])
             }
         } catch is PoolExhaustedError {
             encoder.noteDroppedFrame()
