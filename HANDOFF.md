@@ -7,9 +7,9 @@
 > physical acceptance gates and the post-build cleanup policy. See `AGENTS.md` for the full
 > directive and its constraints.
 
-## Stealth blank-screen fix, 2-mode share picker, Full-Screen Space windows & stealth media audio (v0.13.1, local build) — 2026-12-23
+## Stealth blank-screen fix, 2-mode share picker, Full-Screen Space windows & stealth media audio (v0.13.1 prerelease) — 2026-12-23
 
-Branch `perf/stealth-zero-copy`. Signed `arm64` build installed locally to `/Applications/ZoomTime.app` for user two-Mac testing (previous bundle archived under `~/Library/Application Support/ZoomTime Rollback/`; `~/Library/Application Support/ZoomTime/` untouched; **no GitHub release published**).
+Merged from `perf/stealth-zero-copy` into `main` via PR and published as signed `arm64` prerelease `v0.13.1` with a verified `0.13.0 → 0.13.1` incremental delta; `/Applications/ZoomTime.app` updated cleanly (previous bundle archived under `~/Library/Application Support/ZoomTime Rollback/`; `~/Library/Application Support/ZoomTime/` untouched; disposable `out/` and `.webpack/` cleaned up).
 
 - **Release-blocker root cause & fix (remote viewer dark blank screen during Stealth share):**
   - **Root cause #1 (1440p/1080p H.264 Level 3.1 WebRTC choke):** `MediaPeer.preferredVideoCodecs()` forced `video/H264` (`profile-level-id=42001f`, Baseline Level 3.1) onto the screen transceiver. Benchmarked in Electron 44: at `2560×1440` (`screenQuality: '1440p'`), `H264 42001f` encoded only **1 frame in 2.5 s** (~0.4 fps — stalling remote screens into a dark blank screen on real connections), whereas **`VP9` (`profile-id=0`)** encoded **61 frames at 2560×1440 in 34 KB** (61× more frames, 2.8× smaller than VP8). Split `MediaPeer` into `preferredCameraCodecs()` (H.264 first for camera battery) and `preferredScreenCodecs()` (`VP9 → VP8 → H.264 → AV1` for screen sharing).

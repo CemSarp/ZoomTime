@@ -7,9 +7,9 @@
 A tiny, private video-call window that floats over your full-screen movie,<br>
 so your private group can watch together and still see each other — with **built-in Tailscale** and zero extra apps to launch.
 
-[![Release](https://img.shields.io/badge/release-v0.10.1_prerelease-ff6b6b?style=for-the-badge&logo=github)](https://github.com/CemSarp/ZoomTime/releases/tag/v0.10.1)
+[![Release](https://img.shields.io/badge/release-v0.13.1_prerelease-ff6b6b?style=for-the-badge&logo=github)](https://github.com/CemSarp/ZoomTime/releases/tag/v0.13.1)
 [![macOS](https://img.shields.io/badge/macOS-14%2B-000000?style=for-the-badge&logo=apple&logoColor=white)](#-get-it)
-[![Apple Silicon](https://img.shields.io/badge/Apple_Silicon-arm64-a259ff?style=for-the-badge)](https://github.com/CemSarp/ZoomTime/releases/download/v0.10.1/ZoomTime-darwin-arm64-0.10.1.zip)
+[![Apple Silicon](https://img.shields.io/badge/Apple_Silicon-arm64-a259ff?style=for-the-badge)](https://github.com/CemSarp/ZoomTime/releases/download/v0.13.1/ZoomTime-darwin-arm64-0.13.1.zip)
 
 [![Electron](https://img.shields.io/badge/Electron-44-47848F?style=flat-square&logo=electron&logoColor=white)](https://www.electronjs.org/)
 [![TypeScript](https://img.shields.io/badge/TypeScript-6-3178C6?style=flat-square&logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
@@ -23,8 +23,8 @@ so your private group can watch together and still see each other — with **bui
 
 </div>
 
-> **v0.10.1 testing prerelease:** Built-in Tailscale (`tsnet` — connects automatically when ZoomTime opens, zero telemetry, no separate `Tailscale.app` required, interoperable with system Tailscale), guided first-time onboarding, deep performance & reliability hardening (hardware H.264 preference, `max-bundle`, instant wake recovery, dirty-frame capture), polished spacing and themed confirmation dialogs, in-call keyboard shortcuts (`M` / `V` / `⌘⇧S`), live call duration, and in-call partner screen sharing. Apple Silicon and macOS 14 or later are required. [Release notes](docs/releases/v0.10.1.md).
-> **Updates:** Signed incremental downloads with a verified full fallback. v0.10.0 users can update in-app via the titlebar bell or **Settings → Check for updates**. Download and restart always require your action. [Update guide](docs/UPDATES.md).
+> **v0.13.1 testing prerelease:** Built-in Tailscale (`tsnet`), **Stealth screen sharing** up to 1440p/30 fps (VP9 screen codec, watcher flag stays clear, zero black bars, macOS Full-Screen Space window discovery), **stealth-safe echo-free media audio** via CoreAudio Process Tap, software-composited DRM streaming browser & Safari support, draggable/hideable sharer camera PiP, Cinema Call Fullscreen (`F`), static-frame deduplication, and zero-canvas `VideoFrame` delivery. Apple Silicon and macOS 14+ required (macOS 14.2+ for stealth media audio). [Release notes](docs/releases/v0.13.1.md).
+> **Updates:** Signed incremental downloads with a verified full fallback. v0.13.0 users can update in-app via the titlebar bell or **Settings → Check for updates**. Download and restart always require your action. [Update guide](docs/UPDATES.md).
 > **Physical acceptance remains pending:** real multi-Mac/network calls over built-in `tsnet` and built-in ↔ system interop, first-time browser sign-in, acoustics, permission continuity, Safari/full-screen overlays, rapid Spaces/Dock behavior, and long-session performance. Local automated checks do not establish these gates. [Acceptance matrix](docs/superpowers/plans/2026-10-17-group-calling-acceptance.md).
 
 ---
@@ -283,10 +283,10 @@ flowchart LR
 
 | Your Mac (Apple menu → About This Mac) | Download |
 | --- | --- |
-| 🍏 Apple chip (M1, M2, M3, M4, M5…) | **[ZoomTime for Apple Silicon (arm64)](https://github.com/CemSarp/ZoomTime/releases/download/v0.10.1/ZoomTime-darwin-arm64-0.10.1.zip)** |
+| 🍏 Apple chip (M1, M2, M3, M4, M5…) | **[ZoomTime for Apple Silicon (arm64)](https://github.com/CemSarp/ZoomTime/releases/download/v0.13.1/ZoomTime-darwin-arm64-0.13.1.zip)** |
 | Intel processor / Rosetta | **Deprecated.** No future builds or updates; old releases remain in GitHub history. |
 
-Requires **Apple Silicon (arm64), macOS 14 or later**. You don't need Node, Xcode, Tailscale.app, or any developer tools. [All release files and checksums →](https://github.com/CemSarp/ZoomTime/releases/tag/v0.10.1)
+Requires **Apple Silicon (arm64), macOS 14 or later** (macOS 14.2+ for stealth media audio). You don't need Node, Xcode, Tailscale.app, or any developer tools. [All release files and checksums →](https://github.com/CemSarp/ZoomTime/releases/tag/v0.13.1)
 
 > [!NOTE]
 > This is a free, private build. It isn't notarized by Apple, so macOS may ask you to approve it once. Use [Apple's per-app "Open Anyway" steps](https://support.apple.com/en-gb/102445) for the build you downloaded. Never turn Gatekeeper off.
@@ -342,7 +342,7 @@ flowchart LR
 ## 🗺️ Current status
 
 > [!IMPORTANT]
-> **v0.10.1 is a prerelease.** Local automated checks do not establish physical acceptance. Real-world checks still pending: first-time browser sign-in and two-Mac / two-network calls over built-in `tsnet` (and built-in ↔ system Tailscale interop), 3–5 peer CPU/battery profiling, quiet-room acoustic testing, confirming Screen Recording grant recovery after TCC reset on a user-launched signed copy, Safari overlay / rapid Spaces reliability, incremental update installation across two Macs, and a three-hour movie session. ZoomTime uses zero public STUN/TURN or cloud media servers (built-in mode routes strictly through a loopback-only bridge into your private Tailscale network, which may use Tailscale’s encrypted DERP relay when direct UDP is blocked). See [release acceptance](docs/ACCEPTANCE.md).
+> **v0.13.1 is a prerelease.** Local automated checks do not establish physical acceptance. Real-world checks still pending: multi-Mac / two-network stealth video + media audio matrix across DRM streaming services, 3–5 peer CPU/battery profiling, quiet-room acoustic testing, Screen Recording & System Audio TCC continuity across signed updates, Safari overlay / rapid Spaces reliability, incremental update installation across two Macs, and a three-hour movie session. ZoomTime uses zero public STUN/TURN or cloud media servers (built-in mode routes strictly through a loopback-only bridge into your private Tailscale network, which may use Tailscale’s encrypted DERP relay when direct UDP is blocked). See [release acceptance](docs/ACCEPTANCE.md).
 
 ### 🙅 What ZoomTime intentionally doesn't do
 
@@ -360,7 +360,8 @@ No chat · no playback sync · no call recording · no analytics or telemetry ·
 | 🏛️ | [Architecture and reasons](docs/ARCHITECTURE.md) | Every design decision and why it was made |
 | ✅ | [Release acceptance](docs/ACCEPTANCE.md) | Real-world tests that must pass before a full release |
 | 🧪 | [Verification](docs/VERIFICATION.md) | Automated and packaged test evidence |
-| 📝 | [Release notes v0.10.1](docs/releases/v0.10.1.md) | What's in the current prerelease |
+| 📝 | [Release notes v0.13.1](docs/releases/v0.13.1.md) | What's in the current prerelease |
+| 🕶️ | [Stealth screen sharing](docs/STEALTH_SCREEN_SHARING.md) | How stealth capture, Full-Screen Spaces, media audio & DRM browser work |
 | 🤝 | [Handoff](HANDOFF.md) | Current project status for maintainers |
 | 🤖 | [Agent handoff](docs/AGENT_HANDOFF.md) | Cross-agent orientation and open investigations |
 
