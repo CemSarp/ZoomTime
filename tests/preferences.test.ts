@@ -4,9 +4,9 @@ import * as preferences from '../src/preferences.ts';
 
 test('untrusted preferences normalize and quality requests remain adaptable', () => {
   assert.deepEqual(preferences.decodePreferences({ mirror: false, miniSelf: true, quality: '1080p', previewSize: 35 }),
-    { mirror: false, miniSelf: true, quality: '1080p', screenQuality: '720p', bandwidthLimitKbps: 0, cameraBitrateKbps: 0, screenBitrateKbps: 0, previewSize: 35, normalAlwaysOnTop: false, miniAlwaysOnTop: true, speakerEchoReduction: false, outputVolume: 100, theme: 'system', ringtone: true, ringtoneName: null, networkMode: 'embedded' });
+    { mirror: false, miniSelf: true, quality: '1080p', screenQuality: '720p', screenContentType: 'video', screenShowCursor: true, screenShareAudio: true, mediaAudioVolume: 85, screenViewerFit: 'fit', bandwidthLimitKbps: 0, cameraBitrateKbps: 0, screenBitrateKbps: 0, previewSize: 35, normalAlwaysOnTop: false, miniAlwaysOnTop: true, speakerEchoReduction: false, outputVolume: 100, theme: 'system', ringtone: true, ringtoneName: null, networkMode: 'embedded' });
   assert.deepEqual(preferences.decodePreferences({ mirror: 'yes', miniSelf: 1, quality: '4k', previewSize: Infinity }),
-    { mirror: true, miniSelf: false, quality: '720p', screenQuality: '720p', bandwidthLimitKbps: 0, cameraBitrateKbps: 0, screenBitrateKbps: 0, previewSize: 24, normalAlwaysOnTop: false, miniAlwaysOnTop: true, speakerEchoReduction: false, outputVolume: 100, theme: 'system', ringtone: true, ringtoneName: null, networkMode: 'embedded' });
+    { mirror: true, miniSelf: false, quality: '720p', screenQuality: '720p', screenContentType: 'video', screenShowCursor: true, screenShareAudio: true, mediaAudioVolume: 85, screenViewerFit: 'fit', bandwidthLimitKbps: 0, cameraBitrateKbps: 0, screenBitrateKbps: 0, previewSize: 24, normalAlwaysOnTop: false, miniAlwaysOnTop: true, speakerEchoReduction: false, outputVolume: 100, theme: 'system', ringtone: true, ringtoneName: null, networkMode: 'embedded' });
   assert.equal(preferences.decodePreferences({ previewSize: 100 }).previewSize, 45);
   assert.deepEqual(preferences.videoConstraints('1080p'), { width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 30, max: 30 } });
   assert.deepEqual(preferences.videoConstraints('360p'), { width: { ideal: 640 }, height: { ideal: 360 }, frameRate: { ideal: 24, max: 24 } });
@@ -77,4 +77,26 @@ test('bitrate and bandwidth limit preferences default to adaptive/auto and clamp
   assert.equal(invalid.bandwidthLimitKbps, 0);
   assert.equal(invalid.cameraBitrateKbps, 0);
   assert.equal(invalid.screenBitrateKbps, 0);
+});
+
+test('stealth screen share preferences default cleanly and clamp/validate values', () => {
+  const def = preferences.decodePreferences(null);
+  assert.equal(def.screenContentType, 'video');
+  assert.equal(def.screenShowCursor, true);
+  assert.equal(def.screenShareAudio, true);
+  assert.equal(def.mediaAudioVolume, 85);
+  assert.equal(def.screenViewerFit, 'fit');
+  const custom = preferences.decodePreferences({
+    screenContentType: 'text', screenShowCursor: false, screenShareAudio: false,
+    mediaAudioVolume: 42, screenViewerFit: 'fill',
+  });
+  assert.equal(custom.screenContentType, 'text');
+  assert.equal(custom.screenShowCursor, false);
+  assert.equal(custom.screenShareAudio, false);
+  assert.equal(custom.mediaAudioVolume, 42);
+  assert.equal(custom.screenViewerFit, 'fill');
+  assert.equal(preferences.decodePreferences({ mediaAudioVolume: -20 }).mediaAudioVolume, 0);
+  assert.equal(preferences.decodePreferences({ mediaAudioVolume: 500 }).mediaAudioVolume, 100);
+  assert.equal(preferences.decodePreferences({ screenContentType: 'cinema', screenViewerFit: 'stretch' }).screenContentType, 'video');
+  assert.equal(preferences.decodePreferences({ screenViewerFit: 'stretch' }).screenViewerFit, 'fit');
 });

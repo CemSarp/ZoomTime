@@ -25,6 +25,7 @@ export function assetPath(url: string): string | null {
       'main_window/index.html',
       'main_window/index.js',
       'main_window/index.css',
+      'main_window/pcm-worklet.js',
       'incoming_widget/index.html',
       'incoming_widget/index.js',
       'incoming_widget/index.css',

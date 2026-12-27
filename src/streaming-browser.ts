@@ -59,7 +59,15 @@ const defaultDeps = (): StreamingBrowserDeps => {
       child.unref();
     },
     openChromium: async (app, profile) => {
-      await execFileAsync('/usr/bin/open', ['-na', app, '--args', `--user-data-dir=${profile}`, '--disable-gpu']);
+      await execFileAsync('/usr/bin/open', [
+        '-na',
+        app,
+        '--args',
+        `--user-data-dir=${profile}`,
+        '--disable-gpu',
+        '--no-first-run',
+        '--no-default-browser-check',
+      ]);
     },
   };
 };

@@ -19,6 +19,13 @@ export const rendererConfig = (_env: unknown, argv: { mode?: string } = {}): Con
               : 'main_window/index.css',
         },
       },
+      {
+        test: /\.worklet\.js$/,
+        type: 'asset/resource',
+        generator: {
+          filename: 'main_window/pcm-worklet.js',
+        },
+      },
     ],
   },
   plugins,

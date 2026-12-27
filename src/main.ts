@@ -362,9 +362,12 @@ async function createWindow(): Promise<void> {
     name: string;
     desktopSource?: Electron.DesktopCapturerSource;
     fullScreen?: boolean;
+    thumbnail?: { width: number; height: number; rgba: Uint8Array };
   }
   let callSources: { callId: string; entries: CallSourceEntry[] } | null = null;
   let selectedScreen: { callId: string; source: CallSourceEntry; expiresAt: number } | null = null;
+  let activeCallSelection: import('./screen-capture.ts').CaptureSelection | null = null;
+  const zoomTimePids = () => [...new Set([process.pid, ...app.getAppMetrics().map((m) => m.pid)])];
   const requireScreenCall = (callId: string) => {
     calling.authorizeCapture({ action: 'screen', callId });
     if (screenCapture.inUse) throw new Error('Stop the local screen capture in Settings before sharing.');
@@ -461,7 +464,7 @@ async function createWindow(): Promise<void> {
     if (perm === 'denied' || perm === 'restricted') throw new Error('Allow ZoomTime in System Settings → Privacy & Security → Screen Recording, then reopen the app.');
     callSources = null; selectedScreen = null;
     const [desktopEntries, nativeSources] = await Promise.all([
-      desktopCapturer.getSources({ types: ['screen', 'window'], thumbnailSize: { width: 0, height: 0 } }),
+      desktopCapturer.getSources({ types: ['screen', 'window'], thumbnailSize: { width: 224, height: 126 } }),
       screenCapture.inUse ? Promise.resolve(null) : screenCapture.discover(false).catch(() => null),
     ]);
     if (window.isDestroyed()) throw new Error('Window closed.');
@@ -474,16 +477,35 @@ async function createWindow(): Promise<void> {
         if (w.fullScreen) fullScreenById.set(w.id, true);
       }
     }
+    let thumbCount = 0;
+    const extractThumbnail = (img: Electron.NativeImage): { width: number; height: number; rgba: Uint8Array } | undefined => {
+      if (thumbCount >= 24 || img.isEmpty()) return undefined;
+      const sz = img.getSize();
+      if (sz.width < 2 || sz.height < 2) return undefined;
+      const bgra = img.toBitmap();
+      if (bgra.length < sz.width * sz.height * 4) return undefined;
+      const rgba = new Uint8Array(sz.width * sz.height * 4);
+      for (let i = 0; i < rgba.length; i += 4) {
+        rgba[i] = bgra[i + 2];
+        rgba[i + 1] = bgra[i + 1];
+        rgba[i + 2] = bgra[i];
+        rgba[i + 3] = bgra[i + 3];
+      }
+      thumbCount += 1;
+      return { width: sz.width, height: sz.height, rgba };
+    };
     for (const e of desktopEntries) {
       if (e.name.toLowerCase().includes('facetime')) continue;
       const parsed = desktopSourceToSelection(e.id);
       if (parsed?.kind === 'window') seenWindowIds.add(parsed.ids[0]);
       const isFs = parsed?.kind === 'window' && fullScreenById.get(parsed.ids[0]) === true;
+      const thumbnail = extractThumbnail(e.thumbnail);
       entries.push({
         id: e.id,
         name: isFs && !e.name.includes('(Full Screen)') ? `${e.name} (Full Screen)` : e.name,
         desktopSource: e,
         ...(isFs ? { fullScreen: true } : {}),
+        ...(thumbnail ? { thumbnail } : {}),
       });
     }
     // Append macOS Full-Screen / other-Space windows discovered by ScreenCaptureKit that
@@ -504,7 +526,12 @@ async function createWindow(): Promise<void> {
     }
     const bounded = entries.slice(0, 250);
     callSources = { callId, entries: bounded };
-    return bounded.map(({ id, name, fullScreen }) => ({ id, name, ...(fullScreen ? { fullScreen } : {}) }));
+    return bounded.map(({ id, name, fullScreen, thumbnail }) => ({
+      id,
+      name,
+      ...(fullScreen ? { fullScreen } : {}),
+      ...(thumbnail ? { thumbnail } : {}),
+    }));
   });
   handle('screen:call-source', (callId, id) => {
     if (typeof callId !== 'string' || typeof id !== 'string' || callSources?.callId !== callId) throw new Error('Choose a screen or window again.');
@@ -515,6 +542,11 @@ async function createWindow(): Promise<void> {
   });
   handle('screen:state', () => screenCapture.state);
   handle('screen:settings', () => screenCapture.openPermissionSettings(() => shell.openExternal('x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture')));
+  handle('screen:audio-settings', async () => {
+    await shell.openExternal('x-apple.systempreferences:com.apple.preference.security?Privacy_AudioCapture').catch(() =>
+      shell.openExternal('x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture'),
+    );
+  });
   handle('screen:reset-permission', async () => {
     if (calling.localInUse) throw new Error('Finish the call or device check before resetting Screen Recording.');
     assertNotInstalling();
@@ -541,21 +573,67 @@ async function createWindow(): Promise<void> {
     if (!expected || expected.kind !== validated.kind || validated.ids.length !== 1 || validated.ids[0] !== expected.ids[0])
       throw new Error('The selected screen or window does not match your share choice.');
     selectedScreen = null;
-    const excludePids = validated.audio
-      ? [...new Set([process.pid, ...app.getAppMetrics().map((m) => m.pid)])]
-      : undefined;
+    // Always pass ZoomTime PIDs so Stealth display capture excludes ZoomTime's floating Mini
+    // window (zero hall-of-mirrors) AND CoreAudio Process Tap excludes ZoomTime voices.
+    const excludePids = zoomTimePids();
+    activeCallSelection = validated;
     await screenCapture.startCallCapture(
       validated,
       (frame, keyframe) => {
         send('screen:frame', frame, keyframe);
       },
       {
-        onAudio: validated.audio ? (chunk) => send('screen:audio', chunk) : undefined,
+        onAudio: (chunk) => send('screen:audio', chunk),
         excludePids,
       },
     );
   });
-  handle('screen:call-stop', () => screenCapture.stopCallCapture());
+  handle('screen:call-update', async (value) => {
+    assertNotInstalling();
+    if (!value || typeof value !== 'object') throw new Error('Invalid live share update.');
+    const update = value as Record<string, unknown>;
+    if (!screenCapture.callVideoActive) return;
+    if (typeof update.audio === 'boolean') {
+      if (activeCallSelection) activeCallSelection = { ...activeCallSelection, audio: update.audio };
+      screenCapture.setCallCaptureAudio(update.audio, zoomTimePids());
+    }
+    if (typeof update.showCursor === 'boolean') {
+      if (activeCallSelection) activeCallSelection = { ...activeCallSelection, showCursor: update.showCursor };
+      screenCapture.setCallCaptureCursor(update.showCursor);
+    }
+    if (
+      update.quality === '480p' ||
+      update.quality === '720p' ||
+      update.quality === '1080p' ||
+      update.quality === '1440p'
+    ) {
+      if (activeCallSelection && activeCallSelection.quality !== update.quality) {
+        activeCallSelection = { ...activeCallSelection, quality: update.quality };
+        await screenCapture.startCallCapture(
+          activeCallSelection,
+          (frame, keyframe) => {
+            send('screen:frame', frame, keyframe);
+          },
+          {
+            onAudio: (chunk) => send('screen:audio', chunk),
+            excludePids: zoomTimePids(),
+          },
+        );
+      }
+    }
+  });
+  handle('screen:call-audio-start', async () => {
+    assertNotInstalling();
+    const callId = calling.state.call?.id;
+    if (!callId) return { active: false, message: 'Join a call before sharing audio.' };
+    requireScreenCall(callId);
+    return screenCapture.startAudioOnlyCapture((chunk) => send('screen:audio', chunk), zoomTimePids());
+  });
+  handle('screen:call-audio-stop', () => screenCapture.stopAudioOnlyCapture());
+  handle('screen:call-stop', () => {
+    activeCallSelection = null;
+    return screenCapture.stopCallCapture();
+  });
 
   handle('updates:state', () => updates.state);
   handle('updates:read-notes', (version) => {

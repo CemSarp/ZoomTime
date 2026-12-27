@@ -59,7 +59,7 @@ const bridge: ZoomTimeBridge = {
   authorizeCapture: async () => { record('capture-authorize'); }, releaseCapture: async () => { record('capture-release'); },
   sendSignal: async message => { record(message.type); if (message.type === 'request' || message.type === 'accept') join(2, message.operationId);
     if (message.type === 'hangup' || message.type === 'cancel' || message.type === 'reject') { calling.call = null; emit(); } },
-  openScreenCaptureSettings: async () => { record('screen-settings'); }, resetScreenCapturePermission: async () => { record('screen-reset'); }, testIncomingRing: async () => { record('incoming-test'); },
+  openScreenCaptureSettings: async () => { record('screen-settings'); }, openAudioCaptureSettings: async () => { record('audio-settings'); }, resetScreenCapturePermission: async () => { record('screen-reset'); }, testIncomingRing: async () => { record('incoming-test'); },
   launchStreamingBrowser: async () => { record('streaming-browser'); return { launched: true, browser: 'Google Chrome', message: 'Fixture streaming browser.' }; },
   chooseRingtone: async () => { record('ringtone-choose'); state.preferences = { ...state.preferences, ringtoneName: 'custom.mp3' }; windowEvent(state); return { ...state }; },
   resetRingtone: async () => { record('ringtone-reset'); state.preferences = { ...state.preferences, ringtoneName: null }; windowEvent(state); return { ...state }; },
@@ -79,7 +79,12 @@ const bridge: ZoomTimeBridge = {
   discoverScreenSources: async request => { record(request ? 'screen-request' : 'screen-refresh'); return { displays: [{ id: 1, width: 1920, height: 1080 }], windows: [] }; },
   startScreenCapture: async () => { record('screen-start'); capture = { ...capture, active: true, canReveal: true, message: 'Synthetic diagnostic running' }; captureEvent(capture); },
   stopScreenCapture: async () => { record('screen-stop'); capture = { ...capture, active: false, message: 'Screen capture is off.' }; captureEvent(capture); }, revealScreenCapture: async () => { record('screen-reveal'); },
-  startCallScreenCapture: async (sel) => { record(`screen-call-start:${sel.stealth ? 'stealth' : 'other'}:${sel.audio ? 'audio' : 'noaudio'}`); throw new Error('Fixture native helper timed out'); }, stopCallScreenCapture: async () => { record('screen-call-stop'); }, onCallScreenCaptureState: fn => { callCaptureEvent = fn; return () => {}; }, onScreenFrame: () => () => {}, onScreenAudio: () => () => {},
+  startCallScreenCapture: async (sel) => { record(`screen-call-start:${sel.stealth ? 'stealth' : 'other'}:${sel.audio ? 'audio' : 'noaudio'}`); throw new Error('Fixture native helper timed out'); },
+  updateCallScreenCapture: async (upd) => { record(`screen-call-update:${Object.keys(upd).sort().join(',')}`); },
+  stopCallScreenCapture: async () => { record('screen-call-stop'); },
+  startCallMediaAudio: async () => { record('screen-audio-start'); return { active: false, message: 'Fixture audio tap unavailable' }; },
+  stopCallMediaAudio: async () => { record('screen-audio-stop'); },
+  onCallScreenCaptureState: fn => { callCaptureEvent = fn; return () => {}; }, onScreenFrame: () => () => {}, onScreenAudio: () => () => {},
   checkForUpdates: async () => { record('update-check'); update = { ...update, status: 'available', version: '0.5.1', message: 'Synthetic update available' }; updateEvent(update); },
   downloadUpdate: async () => { record('update-download'); update = { ...update, status: 'ready', message: 'Synthetic update staged' }; updateEvent(update); },
   installUpdate: async () => { record('update-install'); throw Error('Finish your call before restarting.'); }, revealUpdate: async () => { record('update-reveal'); throw Error('Synthetic recovery error'); },
@@ -97,7 +102,7 @@ const settleTheme = async (theme: 'light' | 'dark') => {
 async function run(): Promise<void> {
   await import('../src/renderer.ts'); await wait(() => document.body.dataset.mode === 'normal', 'Renderer initialized');
   assert($('mini-people').hidden, 'Unpaired People action hidden'); assert($('mini-mute').disabled && $('mini-camera').disabled, 'No capture controls before a call');
-  assert(document.querySelectorAll('button').length === 71, `Audit every static button (got ${document.querySelectorAll('button').length})`);
+  assert(document.querySelectorAll('button').length === 79, `Audit every static button (got ${document.querySelectorAll('button').length})`);
   assert(
     [...document.querySelectorAll('button')].every((b) => !/(\.\.\.|…)$/.test(b.textContent?.trim() ?? '')),
     'Action button labels must not end with trailing ellipses',
@@ -106,7 +111,7 @@ async function run(): Promise<void> {
   await settleTheme('light'); await window.uiHarness.snapshot('onboarding-light');
   await settleTheme('dark'); await window.uiHarness.snapshot('onboarding-dark');
   await settleTheme('light');
-  pass('71 static button handlers inventoried with clean labels; unpaired disabled actions');
+  pass('79 static button handlers inventoried with clean labels; unpaired disabled actions');
   click('host'); await wait(() => !document.querySelector('#contacts button:disabled'), 'Host setup completes');
   assert($('retry').hidden, 'Online retry is redundant'); assert($('add-member').disabled, 'Capacity disables add');
   await settleTheme('light'); await window.uiHarness.snapshot('paired-light');
@@ -196,6 +201,10 @@ async function run(): Promise<void> {
   assert($('screen-sharing-indicator').hidden && screenStream.getVideoTracks()[0].readyState === 'ended', 'Stop sharing releases the screen');
   calling.call!.members.find(m => m.id !== self)!.media.screen = true; emit();
   assert(!$('toggle-share-camera').hidden, 'Remote screen share exposes Hide sharer camera toggle');
+  assert(!$('toggle-screen-fit').hidden, 'Remote screen share exposes Fit/Fill framing toggle');
+  assert($('remote-grid').dataset.screenFit === 'fit', 'Shared screen defaults to Fit (no cropped subtitles or edges)');
+  click('toggle-screen-fit'); await wait(() => $('remote-grid').dataset.screenFit === 'fill', 'Fill screen toggle switches remote screen framing');
+  click('toggle-screen-fit'); await wait(() => $('remote-grid').dataset.screenFit === 'fit', 'Fit screen toggle restores full screen framing');
   click('toggle-share-camera'); assert($('remote-grid').dataset.hideShareCamera === 'true' && $('toggle-share-camera').textContent === 'Show sharer camera', 'Hide sharer camera toggles grid state');
   click('toggle-share-camera'); assert($('remote-grid').dataset.hideShareCamera === 'false', 'Show sharer camera restores PiP');
   calling.call!.members.find(m => m.id !== self)!.media.screen = false; emit();

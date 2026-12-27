@@ -1,6 +1,6 @@
 import { CALL_PROTOCOL_VERSION, type ClientMessage, type ServerMessage } from './protocol.ts';
 import { appliedAudioProcessing, microphoneConstraints, speakerEchoStatus, type SpeakerEchoStatus } from './audio-processing.ts';
-import { videoConstraints, type ScreenQuality, type VideoQuality } from './preferences.ts';
+import { videoConstraints, type ScreenContentType, type ScreenQuality, type VideoQuality } from './preferences.ts';
 import { cameraBitrate, shareBitrates, type BitrateLimits } from './screen-share-quality.ts';
 import type { CallingState, CaptureAction, LoopbackIceConfig, StartCall } from './calling-state.ts';
 import { MediaPeer, type MediaPeerState } from './media-peer.ts';
@@ -8,6 +8,12 @@ import { stopStream, swapStreamMicrophone } from './media-devices.ts';
 import { CallAudioMixer } from './screen-audio.ts';
 
 const MEDIA_AUDIO_BITRATE = 128_000;
+
+export interface StartScreenShareOptions {
+  contentType?: ScreenContentType;
+  directPcmAudio?: boolean | (() => boolean);
+  mediaVolume?: number;
+}
 
 export interface MediaState {
   capturing: boolean;
@@ -54,8 +60,10 @@ export class MediaCall {
   private wantedCamera = false;
   private speakerEchoReduction = false;
   private quality: VideoQuality = '720p';
+  private screenContentType: ScreenContentType = 'video';
+  private mediaAudioVolume = 85;
   private bitrateLimits: BitrateLimits = {};
-  private screen: { track: MediaStreamTrack; audioTrack?: MediaStreamTrack; quality: ScreenQuality } | null = null;
+  private screen: { track: MediaStreamTrack; audioTrack?: MediaStreamTrack; directPcm?: boolean; quality: ScreenQuality } | null = null;
   private audioMixer: CallAudioMixer | null = null;
   private screenRequest = 0;
   private qualityBusy = false;
@@ -99,6 +107,53 @@ export class MediaCall {
     if (!this.screen || this.screen.quality === quality) return;
     this.screen = { ...this.screen, quality };
     this.syncScreen();
+  }
+
+  setScreenContentType(contentType: ScreenContentType): void {
+    this.screenContentType = contentType;
+    if (!this.screen) return;
+    this.screen.track.contentHint = contentType === 'video' ? 'motion' : 'detail';
+    this.syncScreen();
+  }
+
+  setMediaAudioVolume(percent: number): void {
+    this.mediaAudioVolume = Math.max(0, Math.min(100, Math.round(percent)));
+    this.audioMixer?.setMediaVolume(this.mediaAudioVolume);
+  }
+
+  pushScreenAudio(chunk: ArrayBuffer): void {
+    this.audioMixer?.pushPcm(chunk);
+  }
+
+  // Toggle shared media audio live without interrupting the active screen video track.
+  setScreenAudioEnabled(enabled: boolean): void {
+    if (!this.screen || !this.stream) return;
+    if (enabled) {
+      if (this.audioMixer) {
+        this.audioMixer.setMediaEnabled(true);
+      } else {
+        const mic = this.stream.getAudioTracks().find((t) => t.readyState === 'live');
+        if (mic && typeof AudioContext !== 'undefined') {
+          try {
+            mic.enabled = true;
+            this.audioMixer = new CallAudioMixer(mic, {
+              muted: this.value.muted,
+              directPcm: true,
+              mediaVolume: this.mediaAudioVolume,
+              mediaEnabled: true,
+            });
+            this.screen = { ...this.screen, directPcm: true };
+          } catch {
+            /* Keep raw mic if AudioContext unavailable. */
+          }
+        }
+      }
+    } else if (this.audioMixer) {
+      this.audioMixer.setMediaEnabled(false);
+    }
+    this.syncScreen();
+    this.mediaStatus();
+    this.changed();
   }
 
   setBitrateLimits(limits: BitrateLimits): void {
@@ -179,6 +234,8 @@ export class MediaCall {
     } else this.value.stale = false;
     const cap = this.stream?.getVideoTracks()[0]?.getSettings();
     const sum = (k: string) => states.reduce((acc, p) => acc + Number(p.stats[k] ?? 0), 0);
+    const maxNum = (k: string) => states.reduce((acc, p) => Math.max(acc, Number(p.stats[k] ?? 0)), 0);
+    const firstCodec = states.map((p) => p.stats.screenCodec).find((c) => typeof c === 'string' && c.length > 0);
     this.value.stats = {
       captureWidth: cap?.width ?? 0, captureHeight: cap?.height ?? 0, captureFps: Math.round(cap?.frameRate ?? 0),
       ...appliedAudioProcessing(this.stream?.getAudioTracks()[0]), peers: states.length,
@@ -186,15 +243,24 @@ export class MediaCall {
       sendKbps: sum('sendKbps'), receiveKbps: sum('receiveKbps'),
       cameraSendKbps: sum('cameraSendKbps'), screenSendKbps: sum('screenSendKbps'),
       cameraReceiveKbps: sum('cameraReceiveKbps'), screenReceiveKbps: sum('screenReceiveKbps'),
-      screenWidth: this.screen?.track.getSettings().width ?? 0, screenHeight: this.screen?.track.getSettings().height ?? 0,
+      screenWidth: maxNum('screenSendWidth') || (this.screen?.track.getSettings().width ?? 0),
+      screenHeight: maxNum('screenSendHeight') || (this.screen?.track.getSettings().height ?? 0),
+      screenFps: maxNum('screenFps'),
+      ...(firstCodec ? { screenCodec: firstCodec } : {}),
     };
     this.view.changed({ ...this.value, stats: { ...this.value.stats }, peers });
+  }
+
+  private hasActiveSharedAudio(): boolean {
+    if (!this.audioMixer || !this.audioMixer.hasMediaInput) return false;
+    if (this.screen?.directPcm) return true;
+    return this.screen?.audioTrack?.readyState === 'live';
   }
 
   private mediaStatus(): void {
     const call = this.latest?.call, own = call?.members.find((m) => m.id === this.latest?.selfId);
     if (call && this.stream && own?.status === 'joined') {
-      const hasSharedAudio = Boolean(this.audioMixer && this.screen?.audioTrack?.readyState === 'live');
+      const hasSharedAudio = this.hasActiveSharedAudio();
       void this.bridge.sendSignal({
         v: CALL_PROTOCOL_VERSION, type: 'media', callId: call.id,
         audio: hasSharedAudio || (!this.value.muted && this.stream.getAudioTracks().some((t) => t.readyState === 'live')),
@@ -210,7 +276,7 @@ export class MediaCall {
     const call = state.call, own = call?.members.find((m) => m.id === state.selfId);
     if (!call || !this.stream || own?.status !== 'joined') { this.changed(); return; }
     if (own.operationId === this.operationId) { clearTimeout(this.requestTimer); this.requestTimer = undefined; }
-    const hasSharedAudio = Boolean(this.audioMixer && this.screen?.audioTrack?.readyState === 'live');
+    const hasSharedAudio = this.hasActiveSharedAudio();
     const audio = hasSharedAudio || (!this.value.muted && this.stream.getAudioTracks().some((t) => t.readyState === 'live'));
     if (own.media.audio !== audio || own.media.video !== this.value.cameraOn || !!own.media.screen !== !!this.value.sharing) this.mediaStatus();
     const active = call.pairs.filter((p) => p.a === state.selfId || p.b === state.selfId);
@@ -370,12 +436,14 @@ export class MediaCall {
   private syncScreen(): void {
     const peers = [...this.peers.values()].filter((p) => p.state.connection !== 'failed');
     const camQuality = this.value.cameraOn ? this.quality : null;
+    const degradation: RTCDegradationPreference = this.screenContentType === 'video' ? 'balanced' : 'maintain-resolution';
     const sharing = this.screen && {
       track: this.screen.track,
+      degradation,
       ...shareBitrates(this.screen.quality, camQuality, peers.length, this.bitrateLimits),
     };
     const camLimit = cameraBitrate(camQuality, peers.length, this.bitrateLimits);
-    const mixedAudio = this.audioMixer?.track;
+    const mixedAudio = this.audioMixer?.hasMediaInput ? this.audioMixer.track : undefined;
     const rawMic = this.stream?.getAudioTracks().find((t) => t.readyState === 'live');
     for (const peer of peers) {
       void peer.setScreen(sharing, camLimit).catch(() => {
@@ -405,13 +473,19 @@ export class MediaCall {
     }
   }
 
-  async startScreenShare(quality: ScreenQuality, capture: (callId: string) => Promise<MediaStream>): Promise<void> {
+  async startScreenShare(
+    quality: ScreenQuality,
+    capture: (callId: string) => Promise<MediaStream>,
+    options?: StartScreenShareOptions,
+  ): Promise<void> {
     const call = this.latest?.call;
     if (this.screen || this.value.choosingScreen || !this.stream || !call ||
       !call.members.some((m) => m.id === this.latest?.selfId && m.status === 'joined') ||
       ![...this.peers.values()].some((p) => p.state.connection === 'connected'))
       throw new Error('Connect to someone in the call before sharing your screen.');
     const request = ++this.screenRequest;
+    if (options?.contentType) this.screenContentType = options.contentType;
+    if (options?.mediaVolume !== undefined) this.mediaAudioVolume = Math.max(0, Math.min(100, Math.round(options.mediaVolume)));
     this.value.choosingScreen = true;
     this.value.screenError = undefined;
     this.changed();
@@ -426,23 +500,37 @@ export class MediaCall {
         throw new Error('No screen video was available.');
       }
       const screenAudio = audioTracks[0]?.readyState === 'live' ? audioTracks[0] : undefined;
-      track.contentHint = 'detail';
+      const wantsDirectPcm = typeof options?.directPcmAudio === 'function'
+        ? options.directPcmAudio()
+        : Boolean(options?.directPcmAudio);
+      const useDirectPcm = Boolean(wantsDirectPcm && !screenAudio);
+      track.contentHint = this.screenContentType === 'video' ? 'motion' : 'detail';
       track.addEventListener('ended', () => { if (this.screen?.track === track) this.stopScreenShare(); }, { once: true });
-      if (screenAudio) {
+      if (screenAudio || useDirectPcm) {
         const mic = this.stream.getAudioTracks().find((t) => t.readyState === 'live');
         if (mic && typeof AudioContext !== 'undefined') {
           try {
-            // Keep mic enabled into the mixer; mixer.setMuted handles mic mute cleanly.
+            // Keep mic enabled into the single-context mixer; mixer.setMuted handles mic mute cleanly.
             mic.enabled = true;
-            this.audioMixer = new CallAudioMixer(mic, screenAudio, this.value.muted);
+            this.audioMixer = new CallAudioMixer(mic, {
+              muted: this.value.muted,
+              mediaVolume: this.mediaAudioVolume,
+              mediaEnabled: true,
+              ...(useDirectPcm ? { directPcm: true } : { mediaTrack: screenAudio }),
+            });
           } catch {
-            screenAudio.stop();
+            screenAudio?.stop();
           }
         } else {
-          screenAudio.stop();
+          screenAudio?.stop();
         }
       }
-      this.screen = { track, audioTrack: this.audioMixer ? screenAudio : undefined, quality };
+      this.screen = {
+        track,
+        audioTrack: this.audioMixer && !useDirectPcm ? screenAudio : undefined,
+        directPcm: Boolean(this.audioMixer && useDirectPcm),
+        quality,
+      };
       acquired = undefined;
       this.value.sharing = true;
       this.syncScreen();

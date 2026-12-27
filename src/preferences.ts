@@ -1,5 +1,7 @@
 export type VideoQuality = '360p' | '720p' | '1080p';
 export type ScreenQuality = '480p' | '720p' | '1080p' | '1440p';
+export type ScreenContentType = 'video' | 'text';
+export type ScreenViewerFit = 'fit' | 'fill';
 export type ThemePreference = 'system' | 'light' | 'dark';
 export type NetworkMode = 'embedded' | 'system';
 export interface Preferences {
@@ -8,6 +10,11 @@ export interface Preferences {
   miniSelf: boolean;
   quality: VideoQuality;
   screenQuality: ScreenQuality;
+  screenContentType: ScreenContentType;
+  screenShowCursor: boolean;
+  screenShareAudio: boolean;
+  mediaAudioVolume: number;
+  screenViewerFit: ScreenViewerFit;
   bandwidthLimitKbps: number;
   cameraBitrateKbps: number;
   screenBitrateKbps: number;
@@ -65,6 +72,16 @@ export function decodePreferences(value: unknown): Preferences {
       p.screenQuality === '1440p'
         ? p.screenQuality
         : '720p',
+    screenContentType: p.screenContentType === 'text' ? 'text' : 'video',
+    screenShowCursor:
+      typeof p.screenShowCursor === 'boolean' ? p.screenShowCursor : true,
+    screenShareAudio:
+      typeof p.screenShareAudio === 'boolean' ? p.screenShareAudio : true,
+    mediaAudioVolume:
+      typeof p.mediaAudioVolume === 'number' && Number.isFinite(p.mediaAudioVolume)
+        ? Math.round(Math.min(100, Math.max(0, p.mediaAudioVolume)))
+        : 85,
+    screenViewerFit: p.screenViewerFit === 'fill' ? 'fill' : 'fit',
     bandwidthLimitKbps: decodeBitrate(p.bandwidthLimitKbps, 500, 50_000),
     cameraBitrateKbps: decodeBitrate(p.cameraBitrateKbps, 150, 10_000),
     screenBitrateKbps: decodeBitrate(p.screenBitrateKbps, 300, 25_000),

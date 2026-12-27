@@ -32,10 +32,21 @@ export interface IncomingWidgetAction {
   callId: string;
   invitationId: string;
 }
+export interface CallScreenThumbnail {
+  width: number;
+  height: number;
+  rgba: Uint8Array;
+}
 export interface CallScreenSource {
   id: string;
   name: string;
   fullScreen?: boolean;
+  thumbnail?: CallScreenThumbnail;
+}
+export interface CallScreenUpdate {
+  audio?: boolean;
+  showCursor?: boolean;
+  quality?: import('./preferences.ts').ScreenQuality;
 }
 
 export const IPC_INVOKE = {
@@ -43,13 +54,17 @@ export const IPC_INVOKE = {
   chooseCallScreenSource: 'screen:call-source',
   getScreenCaptureState: 'screen:state',
   openScreenCaptureSettings: 'screen:settings',
+  openAudioCaptureSettings: 'screen:audio-settings',
   resetScreenCapturePermission: 'screen:reset-permission',
   discoverScreenSources: 'screen:discover',
   startScreenCapture: 'screen:start',
   stopScreenCapture: 'screen:stop',
   revealScreenCapture: 'screen:reveal',
   startCallScreenCapture: 'screen:call-start',
+  updateCallScreenCapture: 'screen:call-update',
   stopCallScreenCapture: 'screen:call-stop',
+  startCallMediaAudio: 'screen:call-audio-start',
+  stopCallMediaAudio: 'screen:call-audio-stop',
   getUpdateState: 'updates:state',
   readUpdateNotes: 'updates:read-notes',
   checkForUpdates: 'updates:check',
@@ -113,6 +128,7 @@ export interface ZoomTimeBridge {
   chooseCallScreenSource(callId: string, id: string): Promise<void>;
   getScreenCaptureState(): Promise<ScreenCaptureState>;
   openScreenCaptureSettings(): Promise<void>;
+  openAudioCaptureSettings(): Promise<void>;
   resetScreenCapturePermission(): Promise<void>;
   discoverScreenSources(requestPermission: boolean): Promise<CaptureSources>;
   startScreenCapture(selection: CaptureSelection): Promise<void>;
@@ -120,7 +136,10 @@ export interface ZoomTimeBridge {
   revealScreenCapture(): Promise<void>;
   onScreenCaptureState(callback: (state: ScreenCaptureState) => void): () => void;
   startCallScreenCapture(selection: CaptureSelection): Promise<void>;
+  updateCallScreenCapture(update: CallScreenUpdate): Promise<void>;
   stopCallScreenCapture(): Promise<void>;
+  startCallMediaAudio(): Promise<{ active: boolean; message: string }>;
+  stopCallMediaAudio(): Promise<void>;
   onCallScreenCaptureState(callback: (state: CallCaptureState) => void): () => void;
   onScreenFrame(callback: (frame: ArrayBuffer, keyframe: boolean) => void): () => void;
   onScreenAudio(callback: (audio: ArrayBuffer) => void): () => void;

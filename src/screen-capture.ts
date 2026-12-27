@@ -15,13 +15,16 @@ export interface CaptureSelection {
   kind: 'display' | 'window';
   ids: number[];
   quality?: ScreenQuality;
-  // M2 one-shot capture: poll CGDisplayCreateImage/CGWindowListCreateImage instead of holding
-  // an SCStream, so the system screen-watcher flag stays clear and captured apps/websites
-  // cannot observe the capture.
+  // M2 one-shot capture: poll CoreGraphics images instead of holding an SCStream,
+  // so SLSIsScreenWatcherPresent stays clear and captured apps/websites cannot observe capture.
   stealth?: boolean;
   // Capture system media audio via macOS CoreAudio Process Tap (excluding ZoomTime's own
   // process tree so participants hear media without echoing their own voices).
   audio?: boolean;
+  // Composite an auto-hiding crisp cursor in stealth mode (default true).
+  showCursor?: boolean;
+  // Exclude ZoomTime's own windows + StatusIndicator from display stealth grabs (default true).
+  excludeSelf?: boolean;
 }
 export interface CaptureSources {
   displays: { id: number; width: number; height: number }[];
@@ -38,6 +41,8 @@ export interface CallCaptureState {
   active: boolean;
   busy: boolean;
   message: string;
+  paused?: boolean;
+  endedReason?: string;
   audioActive?: boolean;
   audioMessage?: string;
   statistics?: Record<string, unknown>;
@@ -148,22 +153,23 @@ export class PipeFrameReader {
     this.buffered = 0;
   }
 }
-const ALLOWED_SELECTION_KEYS = new Set([
-  'ids,kind',
-  'ids,kind,quality',
-  'ids,kind,stealth',
-  'ids,kind,quality,stealth',
-  'audio,ids,kind',
-  'audio,ids,kind,quality',
-  'audio,ids,kind,stealth',
-  'audio,ids,kind,quality,stealth',
+
+const VALID_SELECTION_KEYS = new Set([
+  'kind',
+  'ids',
+  'quality',
+  'stealth',
+  'audio',
+  'showCursor',
+  'excludeSelf',
 ]);
 export function captureSelection(value: unknown): CaptureSelection {
   const selection = value as CaptureSelection;
   const keys =
     selection && typeof selection === 'object'
-      ? Object.keys(selection).sort().join(',')
-      : '';
+      ? Object.keys(selection)
+      : [];
+  const allKnownKeys = keys.length >= 2 && keys.every((k) => VALID_SELECTION_KEYS.has(k));
   const validQuality =
     selection?.quality === undefined ||
     selection.quality === '480p' ||
@@ -174,13 +180,19 @@ export function captureSelection(value: unknown): CaptureSelection {
     selection?.stealth === undefined || typeof selection.stealth === 'boolean';
   const validAudio =
     selection?.audio === undefined || typeof selection.audio === 'boolean';
+  const validCursor =
+    selection?.showCursor === undefined || typeof selection.showCursor === 'boolean';
+  const validExcludeSelf =
+    selection?.excludeSelf === undefined || typeof selection.excludeSelf === 'boolean';
   if (
     !selection ||
     typeof selection !== 'object' ||
-    !ALLOWED_SELECTION_KEYS.has(keys) ||
+    !allKnownKeys ||
     !validQuality ||
     !validStealth ||
     !validAudio ||
+    !validCursor ||
+    !validExcludeSelf ||
     !Array.isArray(selection.ids) ||
     new Set(selection.ids).size !== selection.ids.length ||
     !selection.ids.every(
@@ -201,6 +213,8 @@ export function captureSelection(value: unknown): CaptureSelection {
     ...(selection.quality !== undefined ? { quality: selection.quality } : {}),
     ...(selection.stealth !== undefined ? { stealth: selection.stealth } : {}),
     ...(selection.audio !== undefined ? { audio: selection.audio } : {}),
+    ...(selection.showCursor !== undefined ? { showCursor: selection.showCursor } : {}),
+    ...(selection.excludeSelf !== undefined ? { excludeSelf: selection.excludeSelf } : {}),
   };
 }
 const execute = promisify(execFile);
@@ -229,6 +243,8 @@ export class ScreenCapture {
   private callEpoch = 0;
   private callStopping: Promise<void> | null = null;
   private callChanged: ((state: CallCaptureState) => void) | null;
+  private audioOnlyChild: ChildProcessWithoutNullStreams | null = null;
+  private audioOnlyStopping: Promise<void> | null = null;
   callState: CallCaptureState = {
     active: false,
     busy: false,
@@ -249,7 +265,16 @@ export class ScreenCapture {
     return this.pending || this.child !== null;
   }
   get callInUse(): boolean {
-    return this.callPending || this.callChild !== null || this.callStopping !== null;
+    return (
+      this.callPending ||
+      this.callChild !== null ||
+      this.callStopping !== null ||
+      this.audioOnlyChild !== null ||
+      this.audioOnlyStopping !== null
+    );
+  }
+  get callVideoActive(): boolean {
+    return this.callChild !== null && this.callState.active;
   }
   private publishCall(patch: Partial<CallCaptureState>): void {
     this.callState = { ...this.callState, ...patch };
@@ -277,7 +302,7 @@ export class ScreenCapture {
         },
       ),
   ): Promise<void> {
-    if (this.pending || this.child || this.callChild)
+    if (this.pending || this.child || this.callChild || this.audioOnlyChild)
       throw new Error('Stop screen capture before resetting permission.');
     this.pending = true;
     this.publish({ busy: true });
@@ -534,10 +559,28 @@ export class ScreenCapture {
       this.stopping = null;
     }
   }
+
+  // Live control commands for an already-running call capture helper (zero video interruption).
+  setCallCaptureAudio(enabled: boolean, excludePids: number[] = []): boolean {
+    if (!this.callChild || !this.callState.active) return false;
+    const cleanPids = excludePids.filter((pid) => Number.isInteger(pid) && pid > 0);
+    this.callChild.stdin.write(
+      JSON.stringify({ type: 'set-audio', audio: enabled, excludePids: cleanPids }) + '\n',
+    );
+    return true;
+  }
+
+  setCallCaptureCursor(showCursor: boolean): boolean {
+    if (!this.callChild || !this.callState.active) return false;
+    this.callChild.stdin.write(
+      JSON.stringify({ type: 'set-cursor', showCursor }) + '\n',
+    );
+    return true;
+  }
+
   // Call-session capture: stream the helper's H.264 frames (and optional CoreAudio Process
-  // Tap PCM audio chunks) over fd 3 to the renderer, which decodes them into MediaStreamTracks.
-  // Reuses the diagnostic capture's epoch/child/stop machinery but keeps its own child, epoch
-  // and state. Only one helper runs at a time, and pipe mode writes no files to disk.
+  // Tap PCM audio chunks) over fd 3 to the renderer. Supports hot-switching source/quality
+  // without restarting the helper or dropping WebRTC.
   async startCallCapture(
     selection: unknown,
     onFrame: (frame: ArrayBuffer, keyframe: boolean) => void,
@@ -556,13 +599,14 @@ export class ScreenCapture {
         : validated;
     if (this.inUse)
       throw new Error('Stop the local screen capture before sharing.');
+    if (this.audioOnlyChild) await this.stopAudioOnlyCapture();
     if (this.callStopping) await this.callStopping;
     if (this.callPending)
       throw new Error('Wait for the shared screen capture to start.');
     if (this.callChild) {
       if (this.callState.busy)
         throw new Error('Wait for the shared source change.');
-      this.publishCall({ busy: true });
+      this.publishCall({ busy: true, paused: false, endedReason: undefined });
       this.callChild.stdin.write(JSON.stringify(wireSelection) + '\n');
       return;
     }
@@ -570,6 +614,8 @@ export class ScreenCapture {
     const epoch = this.callEpoch;
     this.publishCall({
       busy: true,
+      paused: false,
+      endedReason: undefined,
       message: 'Starting screen share…',
       audioActive: undefined,
       audioMessage: undefined,
@@ -638,6 +684,8 @@ export class ScreenCapture {
             this.publishCall({
               active: true,
               busy: false,
+              paused: false,
+              endedReason: undefined,
               message: 'Sharing your screen with the call.',
             });
             resolveReady();
@@ -649,6 +697,24 @@ export class ScreenCapture {
                   ? event.message.slice(0, 500)
                   : undefined,
             });
+          } else if (event.type === 'source-paused') {
+            this.publishCall({
+              paused: true,
+              message: String(event.message ?? 'Shared window is minimized.').slice(0, 500),
+            });
+          } else if (event.type === 'source-resumed') {
+            this.publishCall({
+              paused: false,
+              message: 'Sharing your screen with the call.',
+            });
+          } else if (event.type === 'source-ended') {
+            failed = true;
+            const message = String(event.message ?? 'The shared window was closed.').slice(0, 500);
+            this.publishCall({
+              endedReason: typeof event.reason === 'string' ? event.reason : 'source-ended',
+              message,
+            });
+            void this.stopCallCapture();
           } else if (event.type === 'statistics') {
             this.publishCall({ statistics: event });
           } else if (event.type === 'selection-error') {
@@ -676,7 +742,6 @@ export class ScreenCapture {
           void this.stopCallCapture();
         }
       });
-      // Do not log native diagnostics; stdout is the bounded structured status channel.
       child.stderr.resume();
       const startup = setTimeout(() => {
         if (this.callChild === child && !this.callState.active) {
@@ -699,6 +764,7 @@ export class ScreenCapture {
         this.publishCall({
           active: false,
           busy: false,
+          paused: false,
           message,
           statistics: undefined,
         });
@@ -721,6 +787,7 @@ export class ScreenCapture {
         this.publishCall({
           active: false,
           busy: false,
+          paused: false,
           message,
           statistics: undefined,
         });
@@ -735,13 +802,109 @@ export class ScreenCapture {
       if (!this.callChild) this.publishCall({ busy: false });
     }
   }
+
+  // Standalone stealth-safe CoreAudio Process Tap for Standard (Chromium) mode so Standard
+  // shares get echo-free stereo media audio without Chromium's echoing system loopback.
+  async startAudioOnlyCapture(
+    onAudio: (audio: ArrayBuffer) => void,
+    excludePids: number[] = [],
+  ): Promise<{ active: boolean; message: string }> {
+    await this.stopAudioOnlyCapture();
+    if (this.callChild || this.inUse) {
+      return { active: false, message: 'Audio tap unavailable while native capture is running.' };
+    }
+    const cleanPids = excludePids.filter((pid) => Number.isInteger(pid) && pid > 0);
+    const child = spawn(
+      this.binary,
+      ['audio-only', JSON.stringify({ type: 'set-audio', audio: true, excludePids: cleanPids })],
+      { stdio: ['pipe', 'pipe', 'pipe', 'pipe'] },
+    );
+    this.audioOnlyChild = child;
+    child.stdin.on('error', () => {});
+    const reader = new PipeFrameReader();
+    child.stdio[3]!.on('data', (chunk: Buffer) => {
+      if (this.audioOnlyChild !== child) return;
+      try {
+        reader.push(chunk, () => {}, onAudio);
+      } catch {
+        void this.stopAudioOnlyCapture();
+      }
+    });
+    const lines = createInterface({ input: child.stdout, crlfDelay: Infinity });
+    child.stderr.resume();
+
+    return new Promise<{ active: boolean; message: string }>((resolve) => {
+      let settled = false;
+      const done = (res: { active: boolean; message: string }) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timeout);
+        resolve(res);
+      };
+      const timeout = setTimeout(() => {
+        void this.stopAudioOnlyCapture();
+        done({ active: false, message: 'Media audio tap timed out.' });
+      }, 5000);
+      lines.on('line', (line) => {
+        if (this.audioOnlyChild !== child) return;
+        try {
+          const event = JSON.parse(line);
+          if (event.type === 'audio-status') {
+            const active = event.active === true;
+            const message = typeof event.message === 'string' ? event.message.slice(0, 500) : '';
+            this.publishCall({ audioActive: active, audioMessage: message });
+            done({ active, message });
+          }
+        } catch {
+          /* Ignore malformed line. */
+        }
+      });
+      child.once('error', () => {
+        lines.close();
+        reader.reset();
+        if (this.audioOnlyChild === child) this.audioOnlyChild = null;
+        done({ active: false, message: 'Media audio helper could not start.' });
+      });
+      child.once('close', () => {
+        lines.close();
+        reader.reset();
+        if (this.audioOnlyChild === child) this.audioOnlyChild = null;
+        done({ active: false, message: 'Media audio tap stopped.' });
+      });
+    });
+  }
+
+  async stopAudioOnlyCapture(): Promise<void> {
+    if (this.audioOnlyStopping) return this.audioOnlyStopping;
+    const child = this.audioOnlyChild;
+    if (!child) return;
+    this.audioOnlyStopping = new Promise<void>((resolve) => {
+      const kill = setTimeout(() => child.kill('SIGKILL'), 3000);
+      const done = () => {
+        clearTimeout(kill);
+        if (this.audioOnlyChild === child) this.audioOnlyChild = null;
+        resolve();
+      };
+      child.once('close', done);
+      child.once('error', done);
+      child.stdin.on('error', () => {});
+      child.stdin.end('stop\n');
+    });
+    try {
+      await this.audioOnlyStopping;
+    } finally {
+      this.audioOnlyStopping = null;
+    }
+  }
+
   async stopCallCapture(): Promise<void> {
     this.callEpoch += 1;
+    await this.stopAudioOnlyCapture();
     if (this.callStopping) return this.callStopping;
     const child = this.callChild;
     if (!child) {
-      if (this.callState.active || this.callState.busy || this.callState.statistics)
-        this.publishCall({ active: false, busy: false, statistics: undefined });
+      if (this.callState.active || this.callState.busy || this.callState.statistics || this.callState.paused)
+        this.publishCall({ active: false, busy: false, paused: false, endedReason: undefined, statistics: undefined });
       return;
     }
     this.publishCall({ busy: true });
