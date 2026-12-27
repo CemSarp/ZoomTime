@@ -52,7 +52,7 @@ const config: ForgeConfig = {
     appCopyright: 'Private ZoomTime prototype',
     extendInfo: { LSMinimumSystemVersion: '14.0', ElectronSquirrelPreventDowngrades: true,
       NSScreenCaptureUsageDescription: 'ZoomTime captures the screen or window you choose to share in a call or use in a local diagnostic.',
-      NSAudioCaptureUsageDescription: 'ZoomTime uses Mac playback as a reference for optional speaker echo reduction during a call or device check. Playback is not recorded or sent.',
+      NSAudioCaptureUsageDescription: 'ZoomTime uses Mac playback for optional speaker echo reduction and optional media audio when you explicitly share your screen. Playback is never recorded.',
       NSCameraUsageDescription: 'ZoomTime uses your camera when you start or accept a private call, or explicitly start a local camera and microphone check.',
       NSMicrophoneUsageDescription: 'ZoomTime uses your microphone when you start or accept a private call, or explicitly start a local camera and microphone check.' },
     osxSign: {
