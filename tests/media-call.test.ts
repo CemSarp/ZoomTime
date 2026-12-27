@@ -263,7 +263,7 @@ test('startScreenShare accepts an optional shared media audio track and cleans u
   assert.equal(aud.readyState, 'ended');
 });
 
-test('tuneSessionDescription enables stereo Opus and adds screen-only start bitrate without touching camera video', () => {
+test('tuneSessionDescription enables stereo Opus and keeps BUNDLE-consistent start bitrate on VP9/AV1 while leaving H.264 untouched', () => {
   const sampleSdp = [
     'v=0',
     'm=audio 9 UDP/TLS/RTP/SAVPF 111',
@@ -273,6 +273,7 @@ test('tuneSessionDescription enables stereo Opus and adds screen-only start bitr
     'a=rtpmap:98 VP9/90000',
     'a=fmtp:98 profile-id=0',
     'a=rtpmap:96 H264/90000',
+    'a=fmtp:96 profile-level-id=42e01f',
     'm=video 9 UDP/TLS/RTP/SAVPF 98 45',
     'a=rtpmap:98 VP9/90000',
     'a=fmtp:98 profile-id=0',
@@ -283,9 +284,9 @@ test('tuneSessionDescription enables stereo Opus and adds screen-only start bitr
   assert.equal(sections.length, 4);
   // Audio section has stereo=1;sprop-stereo=1;maxaveragebitrate=128000
   assert.match(sections[1], /a=fmtp:111 minptime=10;useinbandfec=1;stereo=1;sprop-stereo=1;maxaveragebitrate=128000/);
-  // Camera video section (#0) stays untouched
-  assert.doesNotMatch(sections[2], /x-google-start-bitrate/);
-  // Screen video section (#1) gets x-google-start-bitrate=2500 on both VP9 and AV1
+  // Bundled VP9 PT 98 has identical fmtp in BOTH m=video sections (RFC 8843 BUNDLE compliance), H.264 stays untouched
+  assert.match(sections[2], /a=fmtp:98 profile-id=0;x-google-start-bitrate=2500/);
+  assert.match(sections[2], /a=fmtp:96 profile-level-id=42e01f\r?$/m);
   assert.match(sections[3], /a=fmtp:98 profile-id=0;x-google-start-bitrate=2500/);
   assert.match(sections[3], /a=fmtp:45 x-google-start-bitrate=2500/);
   // Idempotent when applied twice

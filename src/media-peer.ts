@@ -29,8 +29,9 @@ export interface SdpTuningOptions {
 // Pure SDP tuning (zero protocol version bump, 100% backward compatible):
 // 1. Audio section: enables true stereo Opus (`stereo=1;sprop-stereo=1;maxaveragebitrate=128000`)
 //    so shared movies/music keep full L/R separation instead of collapsing to mono speech.
-// 2. Second video section (screen transceiver only; camera stays untouched): adds
-//    `x-google-start-bitrate` on VP9/AV1 so 1080p/1440p shares start crisp from second 1
+// 2. Video sections (consistent across all bundled m=video sections per RFC 8843 max-bundle
+//    so payload types never collide): adds `x-google-start-bitrate` on VP9/AV1 (used by the
+//    screen transceiver; camera uses H.264) so 1080p/1440p shares start crisp from second 1
 //    instead of ramping up from 300 kbps / 640x360.
 export function tuneSessionDescription(sdp: string, opts: SdpTuningOptions = {}): string {
   if (!sdp || !sdp.includes('m=')) return sdp;
@@ -42,7 +43,6 @@ export function tuneSessionDescription(sdp: string, opts: SdpTuningOptions = {})
     else sections[sections.length - 1].push(line);
   }
 
-  let videoIndex = 0;
   for (let s = 0; s < sections.length; s++) {
     const sec = sections[s];
     const header = sec[0] ?? '';
@@ -73,9 +73,8 @@ export function tuneSessionDescription(sdp: string, opts: SdpTuningOptions = {})
         }
       }
     } else if (header.startsWith('m=video ')) {
-      const idx = videoIndex++;
       const startKbps = opts.screenStartBitrateKbps ?? 0;
-      if (idx === 1 && startKbps > 0) {
+      if (startKbps > 0) {
         const targetPts: string[] = [];
         for (const line of sec) {
           const m = /^a=rtpmap:(\d+)\s+(?:VP9|AV1)\/90000/i.exec(line);
