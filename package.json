@@ -32,6 +32,7 @@
     "test:signing": "node scripts/test-signing.mjs",
     "setup:delta-tool": "node scripts/setup-delta-tool.mjs",
     "make:update": "node scripts/make-update.mjs",
+    "make:update:all": "node scripts/make-update.mjs out/ZoomTime-darwin-arm64/ZoomTime.app --from-github --since 0.10.0",
     "test:native-update": "node scripts/test-native-update.mjs"
   },
   "devDependencies": {

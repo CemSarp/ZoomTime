@@ -7,6 +7,22 @@
 > physical acceptance gates and the post-build cleanup policy. See `AGENTS.md` for the full
 > directive and its constraints.
 
+## Multi-base signed incremental deltas back to v0.10.0 — 2026-12-27
+
+Branch `updater/multi-base-deltas` (branched off `main` `104a21d`; unpublished until explicitly requested).
+
+- **Root constraint audited across `v0.10.0`–`v0.13.1`:** Every already-shipped client strictly whitelists the exact 8 keys inside `ZoomTime-native-arm64-<V>.json`'s `updateTo` object (supporting only one `delta`), so adding new keys there would break older clients.
+- **Backward-compatible multi-base delta architecture (`src/updater/{feed,controller}.ts`):**
+  - Preserves `ZoomTime-native-arm64-<V>.json` + `.sig` unchanged (pointing to the immediately preceding base) so every already-shipped `v0.5.0`–`v0.13.1` client updates cleanly (via delta if on the newest prior base, or verified full-ZIP fallback otherwise).
+  - Adds an optional companion signed manifest **`ZoomTime-deltas-arm64-<V>.json`** + **`ZoomTime-deltas-arm64-<V>.json.sig`** (strict schema `1`, detached `codesign` signature pinned to `build/signing-policy.json`, cross-bound to `version`, `full.sha256`, and `full.size`). Updated and future clients verify this manifest whenever the primary feed's single delta does not match their installed version, enabling direct incremental skip-upgrades across arbitrary prior bases back to `v0.10.0`.
+  - Sets a 10-minute response socket timeout on `startNativeBroker` so slow full-ZIP fallbacks never drop mid-transfer.
+- **Automated future-release producer (`scripts/make-update.mjs`, `npm run make:update:all`):**
+  - `produceUpdate()` accepts multiple previous bundles, generates & byte-for-byte `treeDigest` + `codesign` verifies Sparkle v4 LZMA deltas for each base, signs both manifests, and records all bases in `build-manifest.json` + `SHA256SUMS`.
+  - `--from-github --since 0.10.0` (`npm run make:update:all`) automatically fetches, SHA-256-verifies, extracts, and signature-verifies every published GitHub release from `v0.10.0` onward so every future release ships verified multi-base deltas in one command.
+- **Empirical verification (2026-12-27):**
+  - Real Sparkle v4 LZMA deltas verified against published `v0.10.0`–`v0.13.0` → `v0.13.1`: `0.10.0` (`1,018 KB`), `0.10.1` (`172 KB`), `0.11.0` (`140 KB`), `0.12.0` (`134 KB`), `0.13.0` (`123 KB`) vs `135 MB` full ZIP — all 5 passed full byte-for-byte `treeDigest` + pinned `codesign` reconstruction.
+  - `npm test` **194/194** pass, `npm run typecheck` (0 errors), `npm run lint` (0 warnings/errors), `npm run test:native-update` pass (including real signed Electron + Squirrel `0.5.0 → 0.5.2` direct skip-upgrade transferring only `41.8 KB` delta, corrupt-delta fallback, and tampered multi-delta manifest rejection).
+
 ## Stealth blank-screen fix, 2-mode share picker, Full-Screen Space windows & stealth media audio (v0.13.1 prerelease) — 2026-12-23
 
 Merged from `perf/stealth-zero-copy` into `main` via PR and published as signed `arm64` prerelease `v0.13.1` with a verified `0.13.0 → 0.13.1` incremental delta; `/Applications/ZoomTime.app` updated cleanly (previous bundle archived under `~/Library/Application Support/ZoomTime Rollback/`; `~/Library/Application Support/ZoomTime/` untouched; disposable `out/` and `.webpack/` cleaned up).

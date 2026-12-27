@@ -5,8 +5,8 @@ import { access, lstat, mkdir, mkdtemp, readFile, rename, unlink, writeFile } fr
 import { basename, dirname, join } from 'node:path';
 import { promisify } from 'node:util';
 import {
-  compareVersions, fetchReleases, fetchUpdateBytes, installedReleaseNotes, parseNativeFeed,
-  saveUpdate, selectNativeRelease, startNativeBroker, type NativeRelease, type UpdateState,
+  compareVersions, fetchReleases, fetchUpdateBytes, installedReleaseNotes, parseDeltaManifest,
+  parseNativeFeed, saveUpdate, selectNativeRelease, startNativeBroker, type NativeRelease, type UpdateState,
 } from './feed.ts';
 import {
   extractApplication, NET_HELPER_ID, ownedDirectory, validateApplication,
@@ -90,7 +90,19 @@ export async function prepareNativeSession(options: {
   await writeFile(feedFile, feedBytes, { flag: 'wx', mode: 0o600 });
   await writeFile(sigFile, sigBytes, { flag: 'wx', mode: 0o600 });
   await verifyPinnedData(feedFile, sigFile, policy);
-  const plan = parseNativeFeed(JSON.parse(feedBytes.toString('utf8')), selected, current);
+  let plan = parseNativeFeed(JSON.parse(feedBytes.toString('utf8')), selected, current);
+  if (!plan.delta && selected.delta && selected.deltaFeed && selected.deltaSignature) {
+    const [deltaFeedBytes, deltaSigBytes] = await Promise.all([
+      fetchUpdateBytes(selected.deltaFeed),
+      fetchUpdateBytes(selected.deltaSignature),
+    ]);
+    const deltaFeedFile = join(dir, 'deltas.json'), deltaSigFile = deltaFeedFile + '.sig';
+    await writeFile(deltaFeedFile, deltaFeedBytes, { flag: 'wx', mode: 0o600 });
+    await writeFile(deltaSigFile, deltaSigBytes, { flag: 'wx', mode: 0o600 });
+    await verifyPinnedData(deltaFeedFile, deltaSigFile, policy);
+    const matched = parseDeltaManifest(JSON.parse(deltaFeedBytes.toString('utf8')), selected, current);
+    if (matched) plan = { ...plan, delta: matched };
+  }
 
   const recordError = async (file: string, phase: string, error: unknown) => {
     const n = error instanceof Error ? (error as Error & { code?: unknown; domain?: unknown }) : undefined;

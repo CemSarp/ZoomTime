@@ -11,10 +11,18 @@ import { quarantineArchive } from './verify.ts';
 export const RELEASES_API = 'https://api.github.com/repos/CemSarp/ZoomTime/releases?per_page=100';
 const DOWNLOAD_ORIGIN = 'https://github.com/CemSarp/ZoomTime/releases/download/';
 const MAX_ARCHIVE = 512 * 1024 * 1024;
+const MAX_DELTA_ENTRIES = 64;
 
 export interface UpdateAsset { name: string; url: string; sha256: string; size: number; }
 export interface UpdateRelease extends UpdateAsset { version: string; prerelease: boolean; }
-export interface NativeRelease { release: UpdateRelease; feed: UpdateAsset; signature: UpdateAsset; delta?: UpdateAsset & { fromVersion: string }; }
+export interface NativeRelease {
+  release: UpdateRelease;
+  feed: UpdateAsset;
+  signature: UpdateAsset;
+  delta?: UpdateAsset & { fromVersion: string };
+  deltaFeed?: UpdateAsset;
+  deltaSignature?: UpdateAsset;
+}
 export interface NativePlan { version: string; name: string; notes: string; publishedAt: string; full: UpdateAsset; delta?: UpdateAsset & { fromVersion: string }; }
 export interface UpdateState {
   status: 'idle' | 'checking' | 'current' | 'available' | 'downloading' | 'ready' | 'installing' | 'error';
@@ -90,7 +98,18 @@ export function selectNativeRelease(metadata: unknown, current: string, arch: st
   const feed = one(`ZoomTime-native-arm64-${selected.version}.json`, true, 64 * 1024)!;
   const signature = one(`ZoomTime-native-arm64-${selected.version}.json.sig`, true, 64 * 1024)!;
   const delta = one(`ZoomTime-darwin-arm64-${current}-to-${selected.version}.delta`, false);
-  return { release: selected, feed, signature, ...(delta ? { delta: { ...delta, fromVersion: current } } : {}) };
+  const deltaFeed = one(`ZoomTime-deltas-arm64-${selected.version}.json`, false, 64 * 1024);
+  const deltaSignature = one(`ZoomTime-deltas-arm64-${selected.version}.json.sig`, false, 64 * 1024);
+  if (Boolean(deltaFeed) !== Boolean(deltaSignature)) {
+    throw Error('The publisher has not completed the native update feed.');
+  }
+  return {
+    release: selected,
+    feed,
+    signature,
+    ...(delta ? { delta: { ...delta, fromVersion: current } } : {}),
+    ...(deltaFeed && deltaSignature ? { deltaFeed, deltaSignature } : {}),
+  };
 }
 
 function buildFeedBody(version: string, name: string, notes: string, publishedAt: string, full: { url: string; sha256: string; size: number }, delta?: { fromVersion: string; url: string; sha256: string; size: number }) {
@@ -115,9 +134,95 @@ export function releaseFeed(version: string, full: { name: string; sha256: strin
   const url = (n: string) => `${DOWNLOAD_ORIGIN}v${version}/${n}`;
   return buildFeedBody(
     version, `ZoomTime ${version}`,
-    'Private prerelease. Screen-capture permission bug remains unresolved; physical acceptance is pending.',
+    'Private prerelease. Physical acceptance remains pending.',
     publishedAt, { ...full, url: url(full.name) }, delta ? { ...delta, url: url(delta.name) } : undefined,
   );
+}
+
+// Companion signed multi-base delta manifest (ZoomTime-deltas-arm64-<V>.json).
+// Stored separately from ZoomTime-native-arm64-<V>.json so already-shipped v0.5.0–v0.13.1
+// clients (whose parseNativeFeed strictly rejects unknown keys) continue to parse the primary
+// feed cleanly while updated/future clients get verified incremental deltas from any base >= v0.10.0.
+export function releaseDeltaManifest(
+  version: string,
+  full: { name: string; sha256: string; size: number },
+  deltas: readonly ({ name: string; sha256: string; size: number; fromVersion: string })[],
+) {
+  compareVersions(version, version);
+  if (!validArtifact(full) || full.name !== `ZoomTime-darwin-arm64-${version}.zip`)
+    throw Error('Invalid full release asset.');
+  if (!Array.isArray(deltas) || deltas.length === 0 || deltas.length > MAX_DELTA_ENTRIES)
+    throw Error('Invalid incremental release asset list.');
+  const seen = new Set<string>();
+  const sorted = [...deltas].sort((a, b) => compareVersions(b.fromVersion, a.fromVersion));
+  for (const d of sorted) {
+    if (
+      !validArtifact(d) ||
+      d.size >= full.size ||
+      compareVersions(d.fromVersion, version) >= 0 ||
+      d.name !== `ZoomTime-darwin-arm64-${d.fromVersion}-to-${version}.delta` ||
+      seen.has(d.fromVersion)
+    )
+      throw Error('Invalid incremental release asset.');
+    seen.add(d.fromVersion);
+  }
+  const url = (n: string) => `${DOWNLOAD_ORIGIN}v${version}/${n}`;
+  return {
+    schema: 1 as const,
+    version,
+    full: { url: url(full.name), sha256: full.sha256, size: full.size },
+    deltas: sorted.map((d) => ({
+      from_version: d.fromVersion,
+      url: url(d.name),
+      sha256: d.sha256,
+      size: d.size,
+    })),
+  };
+}
+
+export function parseDeltaManifest(
+  value: unknown,
+  selected: NativeRelease,
+  current: string,
+): NativePlan['delta'] | undefined {
+  const r = selected.release;
+  if (
+    !record(value) ||
+    !keys(value, ['schema', 'version', 'full', 'deltas']) ||
+    value.schema !== 1 ||
+    value.version !== r.version ||
+    !record(value.full) ||
+    !keys(value.full, ['url', 'sha256', 'size']) ||
+    value.full.url !== r.url ||
+    value.full.sha256 !== r.sha256 ||
+    value.full.size !== r.size ||
+    !Array.isArray(value.deltas) ||
+    value.deltas.length === 0 ||
+    value.deltas.length > MAX_DELTA_ENTRIES
+  )
+    throw Error('Invalid native multi-delta manifest.');
+  const seen = new Set<string>();
+  let matched: NativePlan['delta'];
+  for (const d of value.deltas) {
+    if (
+      !record(d) ||
+      !keys(d, ['from_version', 'url', 'sha256', 'size']) ||
+      typeof d.from_version !== 'string' ||
+      compareVersions(d.from_version, r.version) >= 0 ||
+      seen.has(d.from_version) ||
+      d.url !== `${DOWNLOAD_ORIGIN}v${r.version}/ZoomTime-darwin-arm64-${d.from_version}-to-${r.version}.delta` ||
+      typeof d.sha256 !== 'string' ||
+      !validArtifact({ sha256: d.sha256, size: d.size as number }) ||
+      (d.size as number) >= r.size
+    )
+      throw Error('Invalid native delta metadata.');
+    seen.add(d.from_version);
+    const exp = selected.delta;
+    if (d.from_version === current && exp && d.url === exp.url && d.sha256 === exp.sha256 && d.size === exp.size) {
+      matched = exp;
+    }
+  }
+  return matched;
 }
 
 export function parseNativeFeed(value: unknown, selected: NativeRelease, current: string): NativePlan {
@@ -263,6 +368,7 @@ export async function startNativeBroker(plan: NativePlan, cache: string, progres
       const file = await pending;
       if (closed || res.destroyed) return;
       const info = await stat(file);
+      res.setTimeout?.(10 * 60_000);
       res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': info.size, 'Cache-Control': 'no-store' });
       if (req.method === 'HEAD') { res.end(); return; }
       const stream = createReadStream(file);

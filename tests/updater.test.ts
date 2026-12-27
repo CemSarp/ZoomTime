@@ -29,7 +29,9 @@ import {
   compareVersions,
   fetchReleases,
   fetchUpdateBytes,
+  parseDeltaManifest,
   parseNativeFeed,
+  releaseDeltaManifest,
   releaseFeed,
   saveUpdate,
   selectNativeRelease,
@@ -737,4 +739,79 @@ test('NativeUpdates handles native errors, diagnostics, disposal, focus throttli
   assert.equal(driver4.listenerCount('error'), 0);
   assert.equal(driver4.listenerCount('update-downloaded'), 0);
   assert.equal(driver4.listenerCount('update-not-available'), 0);
+});
+
+test('multi-base signed delta manifest selects matching base back to v0.10.0 while keeping legacy feed backward compatible', () => {
+  const version = '0.14.0';
+  const baseUrl = `https://github.com/CemSarp/ZoomTime/releases/download/v${version}/`;
+  const mkAsset = (name: string, size: number, sha = 'b'.repeat(64)) => ({
+    name,
+    browser_download_url: baseUrl + name,
+    digest: `sha256:${sha}`,
+    size,
+    state: 'uploaded',
+  });
+  const bases = ['0.10.0', '0.10.1', '0.11.0', '0.12.0', '0.13.0', '0.13.1'];
+  const full = { name: `ZoomTime-darwin-arm64-${version}.zip`, size: 135_000_000, sha256: 'a'.repeat(64) };
+  const deltaEntries = bases.map((b, i) => ({
+    fromVersion: b,
+    name: `ZoomTime-darwin-arm64-${b}-to-${version}.delta`,
+    size: 100_000 + i * 50_000,
+    sha256: String(i + 1).repeat(64).slice(0, 64),
+  }));
+
+  const manifest = releaseDeltaManifest(version, full, deltaEntries);
+  assert.equal(manifest.schema, 1);
+  assert.equal(manifest.deltas[0].from_version, '0.13.1', 'deltas sorted newest-first');
+  assert.equal(manifest.deltas.at(-1)!.from_version, '0.10.0');
+
+  // Primary legacy feed points only to 0.13.1 -> 0.14.0 (strict 8-key schema for v0.5.0..v0.13.1)
+  const primaryFeed = releaseFeed(version, full, deltaEntries.at(-1), '2026-12-27T16:00:00Z');
+  const metadata = [
+    {
+      draft: false,
+      prerelease: true,
+      tag_name: `v${version}`,
+      assets: [
+        mkAsset(full.name, full.size, full.sha256),
+        mkAsset(`ZoomTime-native-arm64-${version}.json`, 900, 'c'.repeat(64)),
+        mkAsset(`ZoomTime-native-arm64-${version}.json.sig`, 2404, 'd'.repeat(64)),
+        mkAsset(`ZoomTime-deltas-arm64-${version}.json`, 1800, 'e'.repeat(64)),
+        mkAsset(`ZoomTime-deltas-arm64-${version}.json.sig`, 2404, 'f'.repeat(64)),
+        ...deltaEntries.map((d) => mkAsset(d.name, d.size, d.sha256)),
+      ],
+    },
+  ];
+
+  // v0.10.0 client: primary feed falls back cleanly (no delta, zero errors), companion manifest matches 0.10.0 delta!
+  const sel10 = selectNativeRelease(metadata, '0.10.0', 'arm64')!;
+  assert.ok(sel10.delta && sel10.deltaFeed && sel10.deltaSignature);
+  const legacyPlan10 = parseNativeFeed(primaryFeed, sel10, '0.10.0');
+  assert.equal(legacyPlan10.delta, undefined, 'legacy feed skips non-matching single delta without throwing');
+  const matched10 = parseDeltaManifest(manifest, sel10, '0.10.0');
+  assert.equal(matched10?.name, `ZoomTime-darwin-arm64-0.10.0-to-${version}.delta`);
+  assert.equal(matched10?.sha256, deltaEntries[0].sha256);
+
+  // v0.13.1 client: primary feed matches directly!
+  const sel131 = selectNativeRelease(metadata, '0.13.1', 'arm64')!;
+  const legacyPlan131 = parseNativeFeed(primaryFeed, sel131, '0.13.1');
+  assert.equal(legacyPlan131.delta?.name, `ZoomTime-darwin-arm64-0.13.1-to-${version}.delta`);
+
+  // Older base not in deltas (e.g. 0.9.2): companion manifest returns undefined -> clean full-ZIP fallback
+  const sel92 = selectNativeRelease(metadata, '0.9.2', 'arm64')!;
+  assert.equal(parseDeltaManifest(manifest, sel92, '0.9.2'), undefined);
+
+  // Orphan delta feed without .sig must fail closed
+  const orphanMeta = structuredClone(metadata);
+  orphanMeta[0].assets = orphanMeta[0].assets.filter((a) => !a.name.endsWith('deltas-arm64-0.14.0.json.sig'));
+  assert.throws(() => selectNativeRelease(orphanMeta, '0.10.0', 'arm64'), /not completed/);
+
+  // Tampered manifest rejections
+  assert.throws(() => parseDeltaManifest({ ...manifest, schema: 2 }, sel10, '0.10.0'));
+  assert.throws(() => parseDeltaManifest({ ...manifest, extra: true }, sel10, '0.10.0'));
+  assert.throws(() => parseDeltaManifest({ ...manifest, full: { ...manifest.full, size: 1 } }, sel10, '0.10.0'));
+  assert.throws(() => parseDeltaManifest({ ...manifest, deltas: [] }, sel10, '0.10.0'));
+  assert.throws(() => parseDeltaManifest({ ...manifest, deltas: [manifest.deltas[0], manifest.deltas[0]] }, sel10, '0.10.0'));
+  assert.throws(() => parseDeltaManifest({ ...manifest, deltas: [{ ...manifest.deltas[0], from_version: version }] }, sel10, '0.10.0'));
+  assert.throws(() => parseDeltaManifest({ ...manifest, deltas: [{ ...manifest.deltas[0], size: full.size }] }, sel10, '0.10.0'));
 });

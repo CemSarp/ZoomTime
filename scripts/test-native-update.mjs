@@ -27,7 +27,12 @@ for(const version of ['0.5.0','0.5.1','0.5.2']){
  await sign({app,identity:policy.certificateSha1,identityValidation:false,ignore:skipNonCodeSigning,optionsForFile:file=>({timestamp:'none',hardenedRuntime:false,entitlements:['com.apple.security.cs.allow-jit','com.apple.security.device.camera','com.apple.security.device.audio-input'],...(file===app?{requirements:'=designated => '+signingRequirement(policy,policy.appId)}:{})})});
  await verifyPinnedCode(app,policy,policy.appId);apps.push(app);console.log('Signed native fixture '+version);
 }
-const releases=[];for(let i=1;i<apps.length;i++)releases.push(await produceUpdate(apps[i],join(root,'releases'),apps[i-1]));
+const releases=[];
+releases.push(await produceUpdate(apps[1],join(root,'releases'),[apps[0]]));
+// Release C (0.5.2) produces verified multi-base deltas from BOTH A (0.5.0) and B (0.5.1).
+releases.push(await produceUpdate(apps[2],join(root,'releases'),[apps[0],apps[1]]));
+assert.deepEqual(releases[1].deltas.map(d=>d.fromVersion),['0.5.1','0.5.0'],'Multi-base release must include verified deltas for all supplied bases');
+assert.ok(releases[1].deltaFeed&&releases[1].deltaSignature,'Multi-base release must emit signed companion delta manifest');
 // Run the extractor inside Electron too. A broker hosted by Node has no ASAR
 // filesystem hooks and cannot catch regressions while creating app.asar.
 const electronProbe = join(root, 'extract-in-electron.mjs');
@@ -82,6 +87,57 @@ try{
   downloads.push({from:versions[i],to:versions[i+1],transfer,deltaBytes:delta.size,fullBytes:full.size});
   if(i===0)assert.deepEqual(transfer,[delta.name]);else assert.deepEqual(transfer,[delta.name,full.name]);
   assert.equal(readFileSync(join(root,'profile','pairing.encrypted.json'),'utf8'),'synthetic encrypted fixture');assert.equal(readFileSync(join(root,'profile','settings.json'),'utf8'),'retained settings');
+ }
+
+ // Multi-base direct skip-upgrade: A (0.5.0) -> C (0.5.2) using ZoomTime-deltas-arm64-0.5.2.json!
+ // Transfers ONLY the 0.5.0-to-0.5.2.delta (never the full ZIP) and reconstructs exact signed C.
+ {
+  const skipHome=mkdtempSync(join(root,'skip-')),skipInstalled=join(skipHome,'Applications/ZoomTime.app');
+  mkdirSync(join(skipHome,'Applications'),{recursive:true});execute('/usr/bin/ditto',[apps[0],skipInstalled]);
+  const releaseC=releases[1],skipDelta=releaseC.deltas.find(d=>d.fromVersion==='0.5.0');assert.ok(skipDelta);
+  const transfer=[],realFetch=globalThis.fetch;
+  const metadata=[{tag_name:'v0.5.2',draft:false,prerelease:true,assets:releaseC.assets.map(asset=>({...asset,state:'uploaded',digest:'sha256:'+asset.sha256,browser_download_url:'https://github.com/CemSarp/ZoomTime/releases/download/v0.5.2/'+asset.name}))}];
+  const selected=selectNativeRelease(metadata,'0.5.0','arm64');
+  assert.ok(selected&&selected.delta&&selected.deltaFeed&&selected.deltaSignature);
+  globalThis.fetch=async input=>{
+   const name=new URL(String(input)).pathname.split('/').pop();const asset=releaseC.assets.find(a=>a.name===name);assert.ok(asset,'No unexpected outbound skip-upgrade request');
+   if(!name.endsWith('.json')&&!name.endsWith('.sig'))transfer.push(name);
+   return new Response(readFileSync(join(releaseC.directory,name)),{status:200});
+  };
+  let skipBroker,skipChild;
+  try{
+   const startRow=records().length;
+   skipBroker=await prepareNativeSession({executable:join(skipInstalled,'Contents/MacOS/ZoomTime'),current:'0.5.0',selected,policy,root:join(skipHome,'updates'),home:skipHome,progress:()=>{}});
+   writeFileSync(config,JSON.stringify({version:'0.5.0',feedUrl:skipBroker.feedUrl}));
+   skipChild=spawn(join(skipInstalled,'Contents/MacOS/ZoomTime'),[],{env:{...process.env,CFFIXED_USER_HOME:skipHome},stdio:['ignore','ignore','pipe']});
+   skipChild.stderr.on('data',chunk=>appendFileSync(join(root,'stderr.log'),chunk));
+   await waitFor(rows=>rows.slice(startRow).some(r=>r.version==='0.5.2'&&r.type==='launch'),'skip install 0.5.0 -> 0.5.2');
+   await verifyPinnedCode(skipInstalled,policy,policy.appId);
+   assert.equal(treeDigest(skipInstalled),treeDigest(apps[2]));
+   assert.deepEqual(transfer,[skipDelta.name],'Skip-upgrade 0.5.0 -> 0.5.2 must transfer only the incremental delta, not the full ZIP');
+   downloads.push({from:'0.5.0',to:'0.5.2',transfer,deltaBytes:skipDelta.size,fullBytes:releaseC.full.size});
+   console.log('Multi-base skip-upgrade verified: 0.5.0 -> 0.5.2 via '+skipDelta.name+' ('+skipDelta.size+' bytes)');
+  }finally{await skipBroker?.close();globalThis.fetch=realFetch;try{execute('/usr/bin/pkill',['-f',join(skipInstalled,'Contents/MacOS/ZoomTime')]);}catch{}skipChild?.kill();}
+ }
+
+ // Tampered companion multi-delta manifest must be rejected by pinned signature check before any delta request.
+ {
+  const tamperHome=mkdtempSync(join(root,'tamper-deltas-')),target=join(tamperHome,'Applications/ZoomTime.app');
+  mkdirSync(join(tamperHome,'Applications'));execute('/usr/bin/ditto',[apps[0],target]);
+  const releaseC=releases[1],deltaFeedName='ZoomTime-deltas-arm64-0.5.2.json';
+  const tampered=JSON.parse(readFileSync(join(releaseC.directory,deltaFeedName),'utf8'));
+  tampered.deltas[0].size=123;
+  const tamperedBytes=Buffer.from(JSON.stringify(tampered));
+  const assets=releaseC.assets.map(a=>a.name===deltaFeedName?{...a,size:tamperedBytes.length,sha256:createHash('sha256').update(tamperedBytes).digest('hex')}:a);
+  const selected=selectNativeRelease([{tag_name:'v0.5.2',draft:false,prerelease:true,assets:assets.map(a=>({...a,state:'uploaded',digest:'sha256:'+a.sha256,browser_download_url:'https://github.com/CemSarp/ZoomTime/releases/download/v0.5.2/'+a.name}))}],'0.5.0','arm64');
+  assert.ok(selected);
+  let requestedDelta=false;const realFetch=globalThis.fetch;
+  globalThis.fetch=async input=>{const name=new URL(String(input)).pathname.split('/').pop();if(name===deltaFeedName)return new Response(tamperedBytes);if(name.endsWith('.json')||name.endsWith('.sig'))return new Response(readFileSync(join(releaseC.directory,name)));requestedDelta=true;throw Error('Untrusted delta requested');};
+  try{
+   await assert.rejects(prepareNativeSession({executable:join(target,'Contents/MacOS/ZoomTime'),current:'0.5.0',selected,policy,root:join(tamperHome,'updates'),home:tamperHome,progress:()=>{}}),error=>String(error).includes('codesign'));
+   assert.equal(requestedDelta,false);
+   console.log('Tampered multi-delta manifest rejected before staging');
+  }finally{globalThis.fetch=realFetch;}
  }
 
 
