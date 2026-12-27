@@ -7,9 +7,9 @@
 > physical acceptance gates and the post-build cleanup policy. See `AGENTS.md` for the full
 > directive and its constraints.
 
-## Multi-base signed incremental deltas back to v0.10.0 — 2026-12-27
+## Multi-base signed incremental deltas back to v0.10.0 (v0.13.2 prerelease) — 2026-12-27
 
-Branch `updater/multi-base-deltas` (branched off `main` `104a21d`; unpublished until explicitly requested).
+Merged from `updater/multi-base-deltas` into `main` via PR and published as signed `arm64` prerelease `v0.13.2` with verified Sparkle v4 LZMA deltas from every published release back to `v0.10.0` (`0.13.1`, `0.13.0`, `0.12.0`, `0.11.0`, `0.10.1`, `0.10.0` → `0.13.2`) plus both signed manifests (`ZoomTime-native-arm64-0.13.2.json`/`.sig` and `ZoomTime-deltas-arm64-0.13.2.json`/`.sig`); `/Applications/ZoomTime.app` updated cleanly (previous `v0.13.1` bundle archived; `~/Library/Application Support/ZoomTime/` untouched; disposable `out/` and `.webpack/` cleaned up).
 
 - **Root constraint audited across `v0.10.0`–`v0.13.1`:** Every already-shipped client strictly whitelists the exact 8 keys inside `ZoomTime-native-arm64-<V>.json`'s `updateTo` object (supporting only one `delta`), so adding new keys there would break older clients.
 - **Backward-compatible multi-base delta architecture (`src/updater/{feed,controller}.ts`):**
