@@ -7,9 +7,14 @@
 > physical acceptance gates and the post-build cleanup policy. See `AGENTS.md` for the full
 > directive and its constraints.
 
-## Deep Stealth Screen Share overhaul (branch `perf/stealth-screen-share-v2`, unpublished) — 2026-12-28
+## Deep Stealth Screen Share overhaul (v0.13.3 prerelease, branch `perf/stealth-screen-share-v2`) — 2026-12-28
 
-Implemented and verified on branch `perf/stealth-screen-share-v2` (branched from `main` `4a1f565`; `/Applications/ZoomTime.app`, `~/Library/Application Support/ZoomTime/`, and GitHub releases untouched).
+Implemented, end-to-end verified on this Mac, built as signed `arm64` `v0.13.3` with verified multi-base Sparkle v4 deltas back to `v0.10.0`, merged via PR into `main`, published on GitHub, and installed at `/Applications/ZoomTime.app` (previous `v0.13.2` archived under `~/Library/Application Support/ZoomTime Rollback/`; `~/Library/Application Support/ZoomTime/` untouched; disposable `out/` and `.webpack/` cleaned up).
+
+- **Critical end-to-end bugs caught & fixed during live two-peer verification:**
+  - `H264_High_AutoLevel` caused macOS VideoToolbox's hardware WebCodecs decoder to buffer 8 frames (`+267 ms` video lag), tripping `FrameGate(8)` on frame #9 before frame #1 could exit. Switched local pipe transport to `kVTProfileLevel_H264_Baseline_AutoLevel` (0-frame reorder delay, `-267 ms` lower A/V lag), added ISO/IEC 14496-15 §5.3.3.1.2 4-byte High-profile extension to `avccRecord()`, and raised `MAX_IN_FLIGHT = 16`.
+  - Fixed RFC 8843 `max-bundle` PT-98 collision in `tuneSessionDescription()` by applying `x-google-start-bitrate=2500` consistently to `VP9`/`AV1` across all bundled `m=video` sections (camera stays on `H.264`).
+  - Live two-peer E2E confirmed on remote viewer: `video/VP9` `1671×1080` (`nonBlackFrac: 0.594`) → live hot-switch `1114×720` (`nonBlackFrac: 0.958`, `0` decode errors), voice ON (`0.1907`) → muted (`0.0001`), Left-only `AudioWorklet` stereo (`meanL: 0.3099, meanR: 0.0000`), real CoreAudio Process Tap stereo music while muted (`67` packets, `peakL: 0.0074, peakR: 0.0278`), strict-CSP `pcm-worklet.js` load, and `SLSIsScreenWatcherPresent == false` throughout.
 
 - **Native stealth video engine (`native/screen-capture/{Sources,Pipeline,Main,Tests}.swift`):**
   - **Self-excluding display stealth capture (`12.9 ms` mean, `SLSIsScreenWatcherPresent == false`):** Display shares use `CGImage(windowListFromArrayScreenBounds:)` filtering out ZoomTime's own PIDs and `StatusIndicator` (eliminating hall-of-mirrors when Mini floats over movies, with seamless fallback to `CGDisplayCreateImage`).
