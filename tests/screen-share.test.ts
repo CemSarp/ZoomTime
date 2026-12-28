@@ -59,7 +59,7 @@ test('avcCodecString derives avc1.PPCCTT from the SPS profile/compatibility/leve
   assert.throws(() => avcCodecString(Uint8Array.from([0x67, 0x64])));
 });
 
-test('avccRecord builds a well-formed AVCDecoderConfigurationRecord', () => {
+test('avccRecord builds a spec-compliant AVCDecoderConfigurationRecord for Main/Baseline and High profiles', () => {
   const record = avccRecord(sps, pps);
   const view = new DataView(
     record.buffer,
@@ -67,7 +67,7 @@ test('avccRecord builds a well-formed AVCDecoderConfigurationRecord', () => {
     record.byteLength,
   );
   assert.equal(record[0], 1); // configurationVersion
-  assert.equal(record[1], 0x64); // AVCProfileIndication
+  assert.equal(record[1], 0x64); // AVCProfileIndication (High)
   assert.equal(record[2], 0x00); // profile_compatibility
   assert.equal(record[3], 0x28); // AVCLevelIndication
   assert.equal(record[4], 0xff); // reserved bits + lengthSizeMinusOne = 3
@@ -81,7 +81,13 @@ test('avccRecord builds a well-formed AVCDecoderConfigurationRecord', () => {
     record.subarray(ppsOffset + 3, ppsOffset + 3 + pps.length),
     pps,
   );
-  assert.equal(record.length, 11 + sps.length + pps.length);
+  // High profile (profile_idc = 0x64) requires the 4 ISO 14496-15 extension bytes.
+  assert.equal(record.length, 15 + sps.length + pps.length);
+  assert.deepEqual([...record.subarray(record.length - 4)], [0xfd, 0xf8, 0xf8, 0x00]);
+
+  const mainSps = Uint8Array.from([0x67, 0x4d, 0x00, 0x28, 0x1e, 0xa9]);
+  const mainRecord = avccRecord(mainSps, pps);
+  assert.equal(mainRecord.length, 11 + mainSps.length + pps.length);
 });
 
 test('annexBToAvcc reframes every NAL behind a 4-byte length prefix', () => {

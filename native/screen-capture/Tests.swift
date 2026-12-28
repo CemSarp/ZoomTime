@@ -106,9 +106,9 @@ final class FailedTransport: Transport {
         let allBlack = try nv12Renderer.render([CIImage(color: .black).cropped(to: CGRect(x: 0, y: 0, width: 1114, height: 720))])
         precondition(!CompositeFrameRenderer.detectSuspectedDrmBlackRegion(allBlack), "solid black screen fade must not false-positive DRM")
 
-        // Hardware H.264 High profile + forceKeyframe on NV12 buffer
+        // Hardware H.264 low-latency Baseline profile + forceKeyframe on NV12 buffer
         let nv12Transport = MemoryTransport()
-        let nv12Encoder = try VideoEncoder(width: 1114, height: 720, bitrate: 4_500_000, transport: nv12Transport, highProfile: true, maxKeyFrameInterval: 300, maxKeyFrameDuration: 10.0)
+        let nv12Encoder = try VideoEncoder(width: 1114, height: 720, bitrate: 4_500_000, transport: nv12Transport, lowLatencyPipe: true, maxKeyFrameInterval: 300, maxKeyFrameDuration: 10.0)
         try nv12Encoder.encode(nv12A, time: CMTime(value: 0, timescale: 30), forceKeyframe: true)
         try nv12Encoder.encode(nv12C, time: CMTime(value: 1, timescale: 30), forceKeyframe: false)
         try nv12Encoder.encode(nv12A, time: CMTime(value: 2, timescale: 30), forceKeyframe: true)

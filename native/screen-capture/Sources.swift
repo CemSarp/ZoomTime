@@ -514,7 +514,7 @@ final class CapturePipeline {
         renderer = try CompositeFrameRenderer(width: targetWidth, height: targetHeight, pixelFormat: pixelFormat, aspectFill: !dynamicAspect)
         encoder = try VideoEncoder(
             width: targetWidth, height: targetHeight, bitrate: targetBitrate, transport: transport,
-            highProfile: isPipeTransport,
+            lowLatencyPipe: isPipeTransport,
             maxKeyFrameInterval: isPipeTransport ? 300 : 60,
             maxKeyFrameDuration: isPipeTransport ? 10.0 : 2.0
         )
@@ -533,7 +533,7 @@ final class CapturePipeline {
         renderer = try CompositeFrameRenderer(width: evenW, height: evenH, pixelFormat: pixelFormat, aspectFill: !dynamicAspect)
         encoder = try VideoEncoder(
             width: evenW, height: evenH, bitrate: bitrate, transport: transport,
-            highProfile: isPipeTransport,
+            lowLatencyPipe: isPipeTransport,
             maxKeyFrameInterval: isPipeTransport ? 300 : 60,
             maxKeyFrameDuration: isPipeTransport ? 10.0 : 2.0
         )

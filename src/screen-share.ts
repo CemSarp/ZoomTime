@@ -87,8 +87,13 @@ export function avcCodecString(sps: Uint8Array): string {
 
 // Build an AVCDecoderConfigurationRecord (the WebCodecs `description` for H.264) from the
 // SPS and PPS. lengthSizeMinusOne is 3, so AVCC chunks use 4-byte length prefixes.
+// Per ISO/IEC 14496-15 §5.3.3.1.2, High-family profiles (profile_idc 100/110/122/144) require
+// 4 trailing bytes (chroma_format=1 (4:2:0), bit_depth_luma_minus8=0, bit_depth_chroma_minus8=0,
+// numOfSequenceParameterSetExt=0); omitting them causes macOS VideoToolbox WebCodecs to stall.
+const HIGH_PROFILES = new Set([100, 110, 122, 144]);
 export function avccRecord(sps: Uint8Array, pps: Uint8Array): Uint8Array {
-  const record = new Uint8Array(11 + sps.length + pps.length);
+  const highExt = HIGH_PROFILES.has(sps[1]) ? 4 : 0;
+  const record = new Uint8Array(11 + sps.length + pps.length + highExt);
   let o = 0;
   record[o++] = 1; // configurationVersion
   record[o++] = sps[1]; // AVCProfileIndication
@@ -104,6 +109,13 @@ export function avccRecord(sps: Uint8Array, pps: Uint8Array): Uint8Array {
   record[o++] = (pps.length >> 8) & 0xff;
   record[o++] = pps.length & 0xff;
   record.set(pps, o);
+  o += pps.length;
+  if (highExt) {
+    record[o++] = 0xfd; // 6 reserved 1-bits + chroma_format = 1 (4:2:0)
+    record[o++] = 0xf8; // 5 reserved 1-bits + bit_depth_luma_minus8 = 0
+    record[o++] = 0xf8; // 5 reserved 1-bits + bit_depth_chroma_minus8 = 0
+    record[o++] = 0x00; // numOfSequenceParameterSetExt = 0
+  }
   return record;
 }
 
@@ -169,7 +181,7 @@ export interface ScreenShareHandlers {
   onError?: (error: Error) => void;
 }
 
-const MAX_IN_FLIGHT = 8;
+const MAX_IN_FLIGHT = 16;
 
 // Decode helper H.264 frames into a direct VideoFrame MediaStreamTrack (with canvas fallback).
 // Idempotent teardown.

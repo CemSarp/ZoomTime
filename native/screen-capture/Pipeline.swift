@@ -377,7 +377,7 @@ final class VideoEncoder {
                 "meanEncodeMs": encoded == 0 ? 0 : latencyTotal / Double(encoded), "maxEncodeMs": latencyMax]
     }
     init(width: Int, height: Int, bitrate: Int = 4_000_000, transport: Transport,
-         highProfile: Bool = false, maxKeyFrameInterval: Int = 60, maxKeyFrameDuration: Double = 2.0) throws {
+         lowLatencyPipe: Bool = false, maxKeyFrameInterval: Int = 60, maxKeyFrameDuration: Double = 2.0) throws {
         self.transport = transport
         let evenW = max(2, width & ~1)
         let evenH = max(2, height & ~1)
@@ -387,7 +387,10 @@ final class VideoEncoder {
             encoderSpecification: [kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder: true] as CFDictionary,
             imageBufferAttributes: nil, compressedDataAllocator: nil, outputCallback: nil, refcon: nil, compressionSessionOut: &session), "Hardware H.264 create")
         do {
-            let profile: CFString = highProfile ? kVTProfileLevel_H264_High_AutoLevel : kVTProfileLevel_H264_Main_AutoLevel
+            // Local call pipe uses Baseline profile (zero B-frame reorder buffer in WebCodecs
+            // VideoToolbox decoder -> frame #1 emits immediately with 0-frame delay instead of
+            // +267 ms 8-frame DPB buffering on High profile!). Local file diagnostic uses Main.
+            let profile: CFString = lowLatencyPipe ? kVTProfileLevel_H264_Baseline_AutoLevel : kVTProfileLevel_H264_Main_AutoLevel
             for (key, value) in [(kVTCompressionPropertyKey_RealTime, true as CFTypeRef),
                 (kVTCompressionPropertyKey_AllowFrameReordering, false as CFTypeRef),
                 (kVTCompressionPropertyKey_ProfileLevel, profile as CFTypeRef),
