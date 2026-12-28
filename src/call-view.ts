@@ -56,6 +56,7 @@ const clamp01 = (v: number) => Math.max(0, Math.min(1, v));
 export class GroupVideoView {
   private outputVolume = 100;
   private hideSharerCamera = false;
+  private screenViewerFit: 'fit' | 'fill' = 'fit';
   private volumeControls?: HTMLElement;
   private root: HTMLElement;
   private select: HTMLSelectElement;
@@ -245,6 +246,11 @@ export class GroupVideoView {
     if (!hidden) this.repositionAllPips();
   }
 
+  setScreenViewerFit(fit: 'fit' | 'fill'): void {
+    this.screenViewerFit = fit;
+    this.root.dataset.screenFit = fit;
+  }
+
   resetSharerCameraPosition(): void {
     for (const tile of this.tiles.values()) {
       tile.pipPos = null;
@@ -371,6 +377,7 @@ export class GroupVideoView {
     this.root.dataset.count = String(this.tiles.size);
     this.root.dataset.pinned = String(!!this.pinned);
     this.root.dataset.hideShareCamera = String(this.hideSharerCamera);
+    this.root.dataset.screenFit = this.screenViewerFit;
     this.select.value = this.pinned ?? '';
     for (const [id, tile] of this.tiles) {
       const focused = this.pinned === id, hidden = !!this.pinned && !focused;

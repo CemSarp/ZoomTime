@@ -1,12 +1,11 @@
 import { batch, computed, effect, signal } from '@preact/signals';
 import { CALL_PROTOCOL_VERSION } from '../protocol.ts';
-import { decodePreferences, type Preferences, type ScreenQuality } from '../preferences.ts';
+import { decodePreferences, type Preferences, type ScreenContentType, type ScreenQuality } from '../preferences.ts';
 import type { CallHistoryEntry } from '../call-history.ts';
 import { DeviceCheck, type DeviceCheckState } from '../device-check.ts';
 import { MediaCall, type MediaState } from '../media-call.ts';
 import { screenShareConstraints } from '../screen-share-quality.ts';
 import { ScreenShare } from '../screen-share.ts';
-import { PcmAudioPlayer } from '../screen-audio.ts';
 import { desktopSourceToSelection } from '../screen-source.ts';
 import { GroupVideoView } from '../call-view.ts';
 import { emptyCallingState, type CallingState, type NetworkBackendState, type StartCall } from '../calling-state.ts';
@@ -47,6 +46,7 @@ export const setupAction = signal<'host' | 'import' | 'other' | null>(null);
 export const settingsBusy = signal(false);
 export const ringtoneBusy = signal(false);
 export const outputVolumeDraft = signal<number | null>(null);
+export const mediaVolumeDraft = signal<number | null>(null);
 export const speakerEchoDraft = signal<boolean | null>(null);
 export const previewSizeDraft = signal<number | null>(null);
 export const diagnosticsOpen = signal(false);
@@ -77,14 +77,20 @@ export const shareSources = signal<CallScreenSource[]>([]);
 export const shareSelectedId = signal('');
 export const shareStatus = signal('');
 export const shareStarting = signal(false);
+export const shareRefreshing = signal(false);
+export const shareSwitching = signal(false);
+export const shareSearch = signal('');
+export const drmBannerDismissed = signal(false);
 // Two screen-sharing modes:
 // - 'stealth' (default): native one-shot CoreGraphics polling + CoreAudio Process Tap media
 //   audio, leaving SLSIsScreenWatcherPresent clear so apps/websites cannot detect sharing,
 //   and supporting macOS Full-Screen windows across all Spaces.
-// - 'standard': Chromium getDisplayMedia picker.
+// - 'standard': Chromium getDisplayMedia picker (paired with echo-free Process Tap audio).
 export type ShareCaptureMode = 'stealth' | 'standard';
 export const shareCaptureMode = signal<ShareCaptureMode>('stealth');
 export const shareAudio = signal(true);
+export const shareCursor = signal(true);
+export const activeShareMode = signal<ShareCaptureMode | null>(null);
 
 let selectionTouched = false;
 let renamingId: string | null = null;
@@ -94,10 +100,12 @@ let confirmResolve: ((accepted: boolean) => void) | null = null;
 let toastTimer: ReturnType<typeof setTimeout> | undefined;
 let copiedTimer: ReturnType<typeof setTimeout> | undefined;
 let preferencesTimer: ReturnType<typeof setTimeout> | undefined;
+let streamRefreshTimer: ReturnType<typeof setTimeout> | undefined;
 let tickTimer: ReturnType<typeof setInterval> | undefined;
 let midnightTimer: ReturnType<typeof setTimeout> | undefined;
 let resizingPreview = false;
 let nativeShareActive = false;
+let standardAudioTapActive = false;
 let cleanupNativeShare: (() => void) | null = null;
 
 export let videos!: GroupVideoView;
@@ -230,10 +238,26 @@ export const displayError = computed(() => {
 export const miniStatusText = computed(() => displayError.value || statusText.value);
 export const localPreviewVisible = computed(() => mediaActive.value && mediaState.value.cameraOn);
 export const effectiveOutputVolume = computed(() => outputVolumeDraft.value ?? preferences.value.outputVolume);
+export const effectiveMediaVolume = computed(() => mediaVolumeDraft.value ?? preferences.value.mediaAudioVolume);
 export const effectivePreviewSize = computed(() => previewSizeDraft.value ?? preferences.value.previewSize);
 export const effectiveSpeakerEcho = computed(() => speakerEchoDraft.value ?? preferences.value.speakerEchoReduction);
 export const diagnosticsVisible = computed(() => diagnosticsOpen.value && windowState.value?.mode !== 'mini');
 export const elapsedText = computed(() => formatLiveDuration(nowTick.value - startedAt));
+
+export const shareIndicatorText = computed(() => {
+  const m = mediaState.value, cap = callCaptureState.value, mode = activeShareMode.value;
+  if (cap.paused) return 'Shared window minimized';
+  const parts = [mode === 'stealth' ? 'Stealth' : mode === 'standard' ? 'Standard' : 'Sharing screen'];
+  const h = Number(m.stats.screenHeight ?? 0);
+  const fps = Number(m.stats.screenFps ?? 0);
+  if (h > 0) parts.push(`${h}p`);
+  if (fps > 0) parts.push(`${fps} fps`);
+  if (shareAudio.value) {
+    if (cap.audioActive === false) parts.push('Audio blocked');
+    else parts.push('Audio on');
+  }
+  return parts.join(' · ');
+});
 
 export const statisticsText = computed(() => {
   if (!diagnosticsVisible.value) return 'No active media connection.';
@@ -247,8 +271,7 @@ export const statisticsText = computed(() => {
 });
 
 // macOS 15+ blanks DRM-tagged video frames for every screen-capture API. The native helper
-// reports the protected-content marker; when present the UI explains the black video region
-// and offers a software-composited streaming browser whose video frames stay capturable.
+// reports both SCStream's protected-content attachment and Stealth's NV12 black-region heuristic.
 export const drmProtected = computed(
   () => protectedContentDetected(captureState.value.statistics) || protectedContentDetected(callCaptureState.value.statistics),
 );
@@ -258,7 +281,17 @@ export async function openStreamingBrowser(target: 'auto' | 'safari' = 'auto'): 
   if (streamingBrowserBusy.value) return;
   streamingBrowserBusy.value = true;
   try {
-    shareStatus.value = (await window.zoomtime.launchStreamingBrowser(target)).message;
+    const res = await window.zoomtime.launchStreamingBrowser(target);
+    shareStatus.value = res.message;
+    if (res.launched) {
+      clearTimeout(streamRefreshTimer);
+      streamRefreshTimer = setTimeout(() => {
+        streamRefreshTimer = undefined;
+        if (byId<HTMLDialogElement>('share-picker')?.open) {
+          void refreshShareSources(true);
+        }
+      }, 1500);
+    }
   } catch (cause) {
     shareStatus.value = cleanError(cause, 'Could not open the streaming browser.');
   } finally {
@@ -281,13 +314,33 @@ export const speakerEchoStatusText = computed(() => {
 export function applyWindow(state: WindowState): void {
   const prev = preferences.value;
   if (state.mode === 'mini') for (const id of MODALS) { const d = byId<HTMLDialogElement>(id); if (d?.open) d.close(); }
-  batch(() => { windowState.value = state; preferences.value = state.preferences; });
+  batch(() => {
+    windowState.value = state;
+    preferences.value = state.preferences;
+    if (!mediaState.value.sharing) {
+      shareAudio.value = state.preferences.screenShareAudio;
+      shareCursor.value = state.preferences.screenShowCursor;
+    }
+  });
   if (prev.speakerEchoReduction !== state.preferences.speakerEchoReduction) {
     void media?.setSpeakerEchoReduction(state.preferences.speakerEchoReduction).catch(reportError);
     void check?.setSpeakerEchoReduction(state.preferences.speakerEchoReduction).catch(reportError);
   }
   if (prev.quality !== state.preferences.quality) void media?.setQuality(state.preferences.quality).catch(reportError);
-  if (prev.screenQuality !== state.preferences.screenQuality) media?.setScreenQuality(state.preferences.screenQuality);
+  if (prev.screenQuality !== state.preferences.screenQuality) {
+    media?.setScreenQuality(state.preferences.screenQuality);
+    if (nativeShareActive) void window.zoomtime.updateCallScreenCapture?.({ quality: state.preferences.screenQuality }).catch(() => {});
+  }
+  if (prev.screenContentType !== state.preferences.screenContentType) {
+    media?.setScreenContentType(state.preferences.screenContentType);
+  }
+  if (prev.mediaAudioVolume !== state.preferences.mediaAudioVolume) {
+    media?.setMediaAudioVolume(state.preferences.mediaAudioVolume);
+  }
+  if (prev.screenShowCursor !== state.preferences.screenShowCursor) {
+    shareCursor.value = state.preferences.screenShowCursor;
+    if (nativeShareActive) void window.zoomtime.updateCallScreenCapture?.({ showCursor: state.preferences.screenShowCursor }).catch(() => {});
+  }
   media?.setBitrateLimits({
     bandwidthLimitKbps: state.preferences.bandwidthLimitKbps,
     cameraBitrateKbps: state.preferences.cameraBitrateKbps,
@@ -325,6 +378,10 @@ function syncMediaSnapshot(): void {
   batch(() => {
     mediaState.value = next;
     mediaActive.value = media.active;
+    if (!next.sharing) {
+      activeShareMode.value = null;
+      drmBannerDismissed.value = false;
+    }
     if (!calling.value.call) connectedAt.value = null;
     else if ((next.connection === 'connected' || next.connection === 'degraded') && connectedAt.value === null) {
       connectedAt.value = Date.now();
@@ -349,6 +406,8 @@ export async function updatePreferences(patch: Partial<Preferences>): Promise<vo
   try {
     await media.setQuality(next.quality);
     media.setScreenQuality(next.screenQuality);
+    media.setScreenContentType(next.screenContentType);
+    media.setMediaAudioVolume(next.mediaAudioVolume);
     media.setBitrateLimits({
       bandwidthLimitKbps: next.bandwidthLimitKbps,
       cameraBitrateKbps: next.cameraBitrateKbps,
@@ -360,6 +419,8 @@ export async function updatePreferences(patch: Partial<Preferences>): Promise<vo
   } catch (cause) {
     await Promise.allSettled([media.setQuality(prev.quality), media.setSpeakerEchoReduction(prev.speakerEchoReduction), check.setSpeakerEchoReduction(prev.speakerEchoReduction)]);
     media.setScreenQuality(prev.screenQuality);
+    media.setScreenContentType(prev.screenContentType);
+    media.setMediaAudioVolume(prev.mediaAudioVolume);
     media.setBitrateLimits({
       bandwidthLimitKbps: prev.bandwidthLimitKbps,
       cameraBitrateKbps: prev.cameraBitrateKbps,
@@ -421,6 +482,58 @@ export function startOrAcceptCall(action: StartCall, audioOnly = false): void {
 
 export const retryAudioOnly = () => run(() => lastCallAction ? media.start(lastCallAction, true) : Promise.resolve());
 
+export async function refreshShareSources(autoSelectBrowser = false): Promise<void> {
+  const callId = calling.value.call?.id;
+  const picker = byId<HTMLDialogElement>('share-picker');
+  if (!callId || !picker.open || shareRefreshing.value) return;
+  shareRefreshing.value = true;
+  const prevIds = new Set(shareSources.value.map((s) => s.id));
+  try {
+    const sources = await window.zoomtime.listCallScreenSources(callId);
+    if (!picker.open || calling.value.call?.id !== callId) return;
+    let nextSelected = sources.some((s) => s.id === shareSelectedId.value) ? shareSelectedId.value : '';
+    if (autoSelectBrowser) {
+      const browserRe = /chrome|safari|edge|brave|firefox|chromium/i;
+      const addedBrowser = sources.find((s) => !prevIds.has(s.id) && !s.id.startsWith('screen:') && browserRe.test(s.name));
+      if (addedBrowser) nextSelected = addedBrowser.id;
+    }
+    batch(() => {
+      shareSources.value = sources;
+      shareSelectedId.value = nextSelected;
+      shareStatus.value = sources.length
+        ? (shareSwitching.value
+          ? 'Choose another display or window to switch without stopping your share.'
+          : 'Choose any display, window, or full-screen app to share with the call.')
+        : 'No sources found. Check Screen Recording in System Settings and reopen ZoomTime.';
+    });
+  } catch (cause) {
+    if (picker.open) shareStatus.value = cleanError(cause, 'Could not list screens. Check Screen Recording in System Settings.');
+  } finally {
+    shareRefreshing.value = false;
+  }
+}
+
+export function openSharePickerForSwitch(): void {
+  byId<HTMLDetailsElement>('call-menu').open = false;
+  const callId = calling.value.call?.id, picker = byId<HTMLDialogElement>('share-picker');
+  if (!callId || !nativeShareActive || picker.open) return;
+  void (async () => {
+    if (windowState.value?.mode === 'mini') applyWindow(await window.zoomtime.restore());
+    if (calling.value.call?.id !== callId || picker.open) return;
+    batch(() => {
+      shareSwitching.value = true;
+      shareCaptureMode.value = 'stealth';
+      shareSources.value = [];
+      shareSelectedId.value = '';
+      shareSearch.value = '';
+      shareStatus.value = 'Finding screens and windows…';
+      shareStarting.value = false;
+    });
+    picker.showModal();
+    await refreshShareSources(false);
+  })().catch(reportError);
+}
+
 export function openShareOrStop(): void {
   byId<HTMLDetailsElement>('call-menu').open = false;
   if (mediaState.value.sharing || mediaState.value.choosingScreen) { media.stopScreenShare(); return; }
@@ -429,27 +542,58 @@ export function openShareOrStop(): void {
   void (async () => {
     if (windowState.value?.mode === 'mini') applyWindow(await window.zoomtime.restore());
     if (calling.value.call?.id !== callId || picker.open) return;
-    batch(() => { shareSources.value = []; shareSelectedId.value = ''; shareStatus.value = 'Finding screens and windows…'; shareStarting.value = false; });
+    batch(() => {
+      shareSwitching.value = false;
+      shareSources.value = [];
+      shareSelectedId.value = '';
+      shareSearch.value = '';
+      shareAudio.value = preferences.value.screenShareAudio;
+      shareCursor.value = preferences.value.screenShowCursor;
+      shareStatus.value = 'Finding screens and windows…';
+      shareStarting.value = false;
+    });
     picker.showModal();
-    try {
-      const sources = await window.zoomtime.listCallScreenSources(callId);
-      if (!picker.open || calling.value.call?.id !== callId) return;
-      batch(() => {
-        shareSources.value = sources;
-        shareSelectedId.value = '';
-        shareStatus.value = sources.length
-          ? 'Choose any display, window, or full-screen app to share with the call.'
-          : 'No sources found. Check Screen Recording in System Settings and reopen ZoomTime.';
-      });
-    } catch (cause) {
-      if (picker.open) shareStatus.value = cleanError(cause, 'Could not list screens. Check Screen Recording in System Settings.');
-    }
+    await refreshShareSources(false);
   })().catch(reportError);
 }
 
+export function toggleLiveShareAudio(): void {
+  if (!mediaState.value.sharing) return;
+  const next = !shareAudio.value;
+  shareAudio.value = next;
+  media.setScreenAudioEnabled(next);
+  if (nativeShareActive) {
+    void window.zoomtime.updateCallScreenCapture?.({ audio: next }).catch(() => {});
+  } else if (activeShareMode.value === 'standard') {
+    if (next && !standardAudioTapActive) {
+      void window.zoomtime.startCallMediaAudio?.().then((res) => {
+        if (res?.active) standardAudioTapActive = true;
+      }).catch(() => {});
+    } else if (!next && standardAudioTapActive) {
+      standardAudioTapActive = false;
+      void window.zoomtime.stopCallMediaAudio?.().catch(() => {});
+    }
+  }
+}
+
+export function setShareContentTypeLive(contentType: ScreenContentType): void {
+  media.setScreenContentType(contentType);
+  void updatePreferences({ screenContentType: contentType });
+}
+
+export function toggleScreenViewerFit(): void {
+  const next = preferences.value.screenViewerFit === 'fit' ? 'fill' : 'fit';
+  void updatePreferences({ screenViewerFit: next });
+}
+
 // Capture the selected source through the stealth native helper (one-shot CoreGraphics
-// video + optional stealth-safe CoreAudio Process Tap media audio excluding ZoomTime).
-async function stealthCapture(id: string, quality: ScreenQuality, includeAudio: boolean): Promise<MediaStream> {
+// NV12 video + single-AudioContext CoreAudio Process Tap media audio excluding ZoomTime).
+async function stealthCapture(
+  id: string,
+  quality: ScreenQuality,
+  includeAudio: boolean,
+  showCursor: boolean,
+): Promise<MediaStream> {
   const selection = desktopSourceToSelection(id);
   if (!selection) throw new Error('The selected screen or window is unavailable.');
   let resolveTrack!: (track: MediaStreamTrack) => void;
@@ -471,16 +615,7 @@ async function stealthCapture(id: string, quality: ScreenQuality, includeAudio: 
       }
     },
   });
-  let pcmPlayer: PcmAudioPlayer | null = null;
-  let unsubscribeAudio: (() => void) | null = null;
-  if (includeAudio && typeof AudioContext !== 'undefined') {
-    try {
-      pcmPlayer = new PcmAudioPlayer();
-      unsubscribeAudio = window.zoomtime.onScreenAudio((chunk) => pcmPlayer?.push(chunk));
-    } catch {
-      pcmPlayer = null;
-    }
-  }
+  const unsubscribeAudio = window.zoomtime.onScreenAudio((chunk) => media.pushScreenAudio(chunk));
   const unsubscribe = window.zoomtime.onScreenFrame((frame, keyframe) => screenShare.push(frame, keyframe));
   const cleanup = () => {
     if (cleaned) return;
@@ -490,16 +625,20 @@ async function stealthCapture(id: string, quality: ScreenQuality, includeAudio: 
     timeoutTimer = undefined;
     nativeShareActive = false;
     unsubscribe();
-    unsubscribeAudio?.();
-    unsubscribeAudio = null;
-    pcmPlayer?.stop();
-    pcmPlayer = null;
+    unsubscribeAudio();
     screenShare.stop();
     void window.zoomtime.stopCallScreenCapture();
   };
   cleanupNativeShare = cleanup;
   try {
-    await window.zoomtime.startCallScreenCapture({ ...selection, quality, stealth: true, audio: Boolean(pcmPlayer) });
+    await window.zoomtime.startCallScreenCapture({
+      ...selection,
+      quality,
+      stealth: true,
+      audio: includeAudio,
+      showCursor,
+      excludeSelf: true,
+    });
     const track = await Promise.race([
       trackReady,
       new Promise<never>((_, reject) => {
@@ -513,9 +652,7 @@ async function stealthCapture(id: string, quality: ScreenQuality, includeAudio: 
     timeoutTimer = undefined;
     nativeShareActive = true;
     track.addEventListener('ended', cleanup, { once: true });
-    const tracks: MediaStreamTrack[] = [track];
-    if (pcmPlayer?.track && pcmPlayer.track.readyState === 'live') tracks.push(pcmPlayer.track);
-    return new MediaStream(tracks);
+    return new MediaStream([track]);
   } catch (error) {
     cleanup();
     throw error;
@@ -524,32 +661,111 @@ async function stealthCapture(id: string, quality: ScreenQuality, includeAudio: 
 
 export function confirmShareSource(): void {
   const id = shareSelectedId.value, quality = preferences.value.screenQuality, picker = byId<HTMLDialogElement>('share-picker');
-  const mode = shareCaptureMode.value, includeAudio = shareAudio.value;
+  const mode = shareCaptureMode.value, includeAudio = shareAudio.value, showCursor = shareCursor.value;
+  const contentType = preferences.value.screenContentType, mediaVolume = preferences.value.mediaAudioVolume;
   const chosen = shareSources.value.find((s) => s.id === id);
-  if (!id || mediaState.value.choosingScreen) return;
+  if (!id) return;
+
+  // Hot-switch source on an already-running Stealth share without dropping WebRTC or audio.
+  if (shareSwitching.value && nativeShareActive && mediaState.value.sharing) {
+    const callId = calling.value.call?.id;
+    const selection = desktopSourceToSelection(id);
+    if (!callId || !selection) return;
+    batch(() => { shareStarting.value = true; shareStatus.value = 'Switching shared source…'; });
+    void (async () => {
+      await window.zoomtime.chooseCallScreenSource(callId, id);
+      await window.zoomtime.startCallScreenCapture({
+        ...selection,
+        quality,
+        stealth: true,
+        audio: includeAudio,
+        showCursor,
+        excludeSelf: true,
+      });
+      drmBannerDismissed.value = false;
+      if (picker.open) picker.close();
+    })()
+      .catch((cause) => {
+        if (picker.open) shareStatus.value = cleanError(cause, 'Could not switch to this source.');
+      })
+      .finally(() => {
+        batch(() => { shareStarting.value = false; shareSwitching.value = false; });
+      });
+    return;
+  }
+
+  if (mediaState.value.choosingScreen) return;
   if (mode === 'standard' && chosen?.fullScreen) {
     shareStatus.value = 'Full-screen apps on another Space require Stealth capture. Switch to Stealth and click Share.';
     return;
   }
-  batch(() => { shareStarting.value = true; shareStatus.value = 'Starting screen sharing…'; });
-  void media.startScreenShare(quality, async (callId) => {
-    await window.zoomtime.chooseCallScreenSource(callId, id);
-    if (!picker.open || calling.value.call?.id !== callId) throw new Error('Screen sharing cancelled.');
-    if (mode === 'standard') return navigator.mediaDevices.getDisplayMedia(screenShareConstraints(quality, includeAudio));
-    return stealthCapture(id, quality, includeAudio);
-  }).then(() => { if (picker.open && mediaState.value.sharing) picker.close(); })
-    .catch((cause) => {
-      if (picker.open) {
-        const message = cleanError(cause, 'Could not share this source. Check Screen Recording in System Settings and retry.');
-        batch(() => {
-          if (/permission|not authorized|unavailable|no longer available/i.test(message)) {
-            shareSources.value = [];
-            shareSelectedId.value = '';
+  batch(() => { shareStarting.value = true; shareStatus.value = 'Starting screen sharing…'; drmBannerDismissed.value = false; });
+
+  let standardAudioUnsub: (() => void) | null = null;
+  let usedStandardTap = false;
+  const cleanupStandardAudio = () => {
+    standardAudioUnsub?.();
+    standardAudioUnsub = null;
+    if (usedStandardTap) {
+      usedStandardTap = false;
+      standardAudioTapActive = false;
+      void window.zoomtime.stopCallMediaAudio?.().catch(() => {});
+    }
+  };
+
+  void media.startScreenShare(
+    quality,
+    async (callId) => {
+      await window.zoomtime.chooseCallScreenSource(callId, id);
+      if (!picker.open || calling.value.call?.id !== callId) throw new Error('Screen sharing cancelled.');
+      if (mode === 'standard') {
+        let requestLoopback = includeAudio;
+        if (includeAudio && typeof window.zoomtime.startCallMediaAudio === 'function') {
+          const tap = await window.zoomtime.startCallMediaAudio().catch(() => ({ active: false, message: '' }));
+          if (tap.active) {
+            usedStandardTap = true;
+            standardAudioTapActive = true;
+            requestLoopback = false;
+            standardAudioUnsub = window.zoomtime.onScreenAudio((chunk) => media.pushScreenAudio(chunk));
+            cleanupNativeShare = cleanupStandardAudio;
           }
-          shareStatus.value = message;
-        });
+        }
+        try {
+          return await navigator.mediaDevices.getDisplayMedia(screenShareConstraints(quality, requestLoopback));
+        } catch (err) {
+          cleanupStandardAudio();
+          throw err;
+        }
       }
-    }).finally(() => { shareStarting.value = false; });
+      return stealthCapture(id, quality, includeAudio, showCursor);
+    },
+    {
+      contentType,
+      directPcmAudio: () => (mode === 'stealth' ? includeAudio : usedStandardTap),
+      mediaVolume,
+    },
+  ).then(() => {
+    if (mediaState.value.sharing) {
+      activeShareMode.value = mode;
+      // Persist user's share audio/cursor preferences quietly for next time.
+      if (preferences.value.screenShareAudio !== includeAudio || preferences.value.screenShowCursor !== showCursor) {
+        void updatePreferences({ screenShareAudio: includeAudio, screenShowCursor: showCursor });
+      }
+      if (picker.open) picker.close();
+    }
+  }).catch((cause) => {
+    cleanupStandardAudio();
+    if (picker.open) {
+      const message = cleanError(cause, 'Could not share this source. Check Screen Recording in System Settings and retry.');
+      batch(() => {
+        if (/permission|not authorized|unavailable|no longer available/i.test(message)) {
+          shareSources.value = [];
+          shareSelectedId.value = '';
+        }
+        shareStatus.value = message;
+      });
+    }
+  }).finally(() => { shareStarting.value = false; });
 }
 
 export async function runCapture(op: () => Promise<unknown>): Promise<void> {
@@ -610,6 +826,7 @@ export function bootRenderer(): void {
     document.body.dataset.mirror = String(p.mirror);
     document.body.dataset.miniSelf = String(p.miniSelf);
     document.documentElement.dataset.theme = p.theme;
+    videos.setScreenViewerFit(p.screenViewerFit);
   });
   effect(() => { videos.setOutputVolume(effectiveOutputVolume.value); });
   effect(() => { videos.setHideSharerCamera(hideSharerCamera.value); });
@@ -661,6 +878,7 @@ export function bootRenderer(): void {
       if (k === 'm') { e.preventDefault(); media.toggleMute(); }
       else if (k === 'v') { e.preventDefault(); run(() => media.toggleCamera()); }
       else if (k === 'f') { e.preventDefault(); toggleCallFullScreen(); }
+      else if (k === 'z' && remoteSharing.value) { e.preventDefault(); toggleScreenViewerFit(); }
     } else if (e.metaKey && e.shiftKey && !e.altKey && k === 's') {
       const btn = byId<HTMLButtonElement>('share-screen');
       if (!btn.hidden && !btn.disabled) { e.preventDefault(); btn.click(); }
@@ -671,10 +889,10 @@ export function bootRenderer(): void {
     if (e.target instanceof Node && !menu.contains(e.target)) menu.open = false;
   });
   window.addEventListener('beforeunload', () => {
-    clearInterval(tickTimer); clearTimeout(toastTimer); clearTimeout(copiedTimer); clearTimeout(midnightTimer);
+    clearInterval(tickTimer); clearTimeout(toastTimer); clearTimeout(copiedTimer); clearTimeout(midnightTimer); clearTimeout(streamRefreshTimer);
     void check.stop(); media.stop();
     if (captureState.value.active || captureState.value.busy || captureDiscovering.value) void window.zoomtime.stopScreenCapture();
-    if (nativeShareActive) void window.zoomtime.stopCallScreenCapture();
+    if (nativeShareActive || standardAudioTapActive) void window.zoomtime.stopCallScreenCapture();
   });
 
   // Live IPC subscriptions + single hydration guard (no per-channel race booleans)
@@ -733,4 +951,4 @@ export function bootRenderer(): void {
   });
 }
 export { CALL_PROTOCOL_VERSION };
-export type { ScreenQuality };
+export type { ScreenContentType, ScreenQuality };

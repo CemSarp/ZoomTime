@@ -45,6 +45,7 @@ test('the packaged scheme serves only explicitly bundled assets', () => {
   assert.equal(assetPath(expected), 'main_window/index.html');
   assert.equal(assetPath('zoomtime://app/main_window/index.js'), 'main_window/index.js');
   assert.equal(assetPath('zoomtime://app/main_window/index.css'), 'main_window/index.css');
+  assert.equal(assetPath('zoomtime://app/main_window/pcm-worklet.js'), 'main_window/pcm-worklet.js');
   assert.equal(assetPath('zoomtime://app/incoming_widget/index.html'), 'incoming_widget/index.html');
   assert.equal(assetPath('zoomtime://app/incoming_widget/index.js'), 'incoming_widget/index.js');
   assert.equal(assetPath('zoomtime://app/incoming_widget/index.css'), 'incoming_widget/index.css');

@@ -2,6 +2,7 @@ import { CALL_PROTOCOL_VERSION } from '../src/protocol.ts';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { MediaCall } from '../src/media-call.ts';
+import { tuneSessionDescription } from '../src/media-peer.ts';
 import { emptyCallingState, type CallingState } from '../src/calling-service.ts';
 import type { ClientMessage, ServerMessage } from '../src/protocol.ts';
 import { hostFixture, id } from './group-fixtures.ts';
@@ -251,7 +252,7 @@ test('startScreenShare accepts an optional shared media audio track and cleans u
   const s = await setup(context, 2);
   FakePeer.instances[0].connectionState = 'connected';
   FakePeer.instances[0].onconnectionstatechange!();
-  const vid = Object.assign(new FakeTrack('video'), { addEventListener() {} });
+  const vid = Object.assign(new FakeTrack('video'), { contentHint: '', addEventListener() {} });
   const aud = Object.assign(new FakeTrack('audio'), { addEventListener() {} });
   await s.media.startScreenShare('720p', async () => new FakeStream([vid, aud]) as unknown as MediaStream);
   assert.equal(s.media.state.sharing, true);
@@ -260,4 +261,48 @@ test('startScreenShare accepts an optional shared media audio track and cleans u
   assert.equal(s.media.state.sharing, false);
   assert.equal(vid.readyState, 'ended');
   assert.equal(aud.readyState, 'ended');
+});
+
+test('tuneSessionDescription enables stereo Opus and keeps BUNDLE-consistent start bitrate on VP9/AV1 while leaving H.264 untouched', () => {
+  const sampleSdp = [
+    'v=0',
+    'm=audio 9 UDP/TLS/RTP/SAVPF 111',
+    'a=rtpmap:111 opus/48000/2',
+    'a=fmtp:111 minptime=10;useinbandfec=1',
+    'm=video 9 UDP/TLS/RTP/SAVPF 98 96',
+    'a=rtpmap:98 VP9/90000',
+    'a=fmtp:98 profile-id=0',
+    'a=rtpmap:96 H264/90000',
+    'a=fmtp:96 profile-level-id=42e01f',
+    'm=video 9 UDP/TLS/RTP/SAVPF 98 45',
+    'a=rtpmap:98 VP9/90000',
+    'a=fmtp:98 profile-id=0',
+    'a=rtpmap:45 AV1/90000',
+  ].join('\r\n');
+  const tuned = tuneSessionDescription(sampleSdp, { stereoAudio: true, screenStartBitrateKbps: 2500 });
+  const sections = tuned.split('\r\nm=');
+  assert.equal(sections.length, 4);
+  // Audio section has stereo=1;sprop-stereo=1;maxaveragebitrate=128000
+  assert.match(sections[1], /a=fmtp:111 minptime=10;useinbandfec=1;stereo=1;sprop-stereo=1;maxaveragebitrate=128000/);
+  // Bundled VP9 PT 98 has identical fmtp in BOTH m=video sections (RFC 8843 BUNDLE compliance), H.264 stays untouched
+  assert.match(sections[2], /a=fmtp:98 profile-id=0;x-google-start-bitrate=2500/);
+  assert.match(sections[2], /a=fmtp:96 profile-level-id=42e01f\r?$/m);
+  assert.match(sections[3], /a=fmtp:98 profile-id=0;x-google-start-bitrate=2500/);
+  assert.match(sections[3], /a=fmtp:45 x-google-start-bitrate=2500/);
+  // Idempotent when applied twice
+  assert.equal(tuneSessionDescription(tuned, { stereoAudio: true, screenStartBitrateKbps: 2500 }), tuned);
+});
+
+test('setScreenContentType switches contentHint between motion (video) and detail (text) live', async context => {
+  const s = await setup(context, 2);
+  FakePeer.instances[0].connectionState = 'connected';
+  FakePeer.instances[0].onconnectionstatechange!();
+  const vid = Object.assign(new FakeTrack('video'), { contentHint: '', addEventListener() {} });
+  await s.media.startScreenShare('1080p', async () => new FakeStream([vid]) as unknown as MediaStream, { contentType: 'video' });
+  assert.equal(vid.contentHint, 'motion');
+  s.media.setScreenContentType('text');
+  assert.equal(vid.contentHint, 'detail');
+  s.media.setScreenContentType('video');
+  assert.equal(vid.contentHint, 'motion');
+  s.media.stopScreenShare();
 });

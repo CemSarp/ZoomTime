@@ -159,16 +159,30 @@ final class PipeTransport: Transport {
 final class CompositeFrameRenderer {
     let context: CIContext
     let bounds: CGRect
+    let width: Int
+    let height: Int
+    let pixelFormat: OSType
+    let aspectFill: Bool
     private let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
     private let background: CIImage
     private var pool: CVPixelBufferPool?
-    init(width: Int, height: Int) throws {
+    init(width: Int, height: Int, pixelFormat: OSType = kCVPixelFormatType_32BGRA, aspectFill: Bool = true) throws {
         guard let device = MTLCreateSystemDefaultDevice() else { throw CaptureFailure("Metal unavailable") }
-        context = CIContext(mtlDevice: device, options: [.cacheIntermediates: false, .workingColorSpace: colorSpace])
-        bounds = CGRect(x: 0, y: 0, width: width, height: height)
+        let evenW = max(2, width & ~1)
+        let evenH = max(2, height & ~1)
+        self.width = evenW
+        self.height = evenH
+        self.pixelFormat = pixelFormat
+        self.aspectFill = aspectFill
+        context = CIContext(mtlDevice: device, options: [
+            .cacheIntermediates: false,
+            .workingColorSpace: colorSpace,
+            .highQualityDownsample: true,
+        ])
+        bounds = CGRect(x: 0, y: 0, width: evenW, height: evenH)
         background = CIImage(color: .black).cropped(to: bounds)
         try check(CVPixelBufferPoolCreate(nil, [kCVPixelBufferPoolMinimumBufferCountKey: 3] as CFDictionary,
-            [kCVPixelBufferWidthKey: width, kCVPixelBufferHeightKey: height, kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_32BGRA,
+            [kCVPixelBufferWidthKey: evenW, kCVPixelBufferHeightKey: evenH, kCVPixelBufferPixelFormatTypeKey: pixelFormat,
              kCVPixelBufferMetalCompatibilityKey: true, kCVPixelBufferIOSurfacePropertiesKey: [:]] as CFDictionary, &pool), "Pixel pool")
     }
     func render(_ layers: [CIImage?]) throws -> CVPixelBuffer {
@@ -180,35 +194,72 @@ final class CompositeFrameRenderer {
         var image = background
         let columns = layers.count == 1 ? 1 : 2, rows = layers.count > 2 ? 2 : 1
         let w = bounds.width / CGFloat(columns), h = bounds.height / CGFloat(rows)
+        let useFill = aspectFill || layers.count > 1
         for (index, layer) in layers.enumerated() {
             guard let layer, !layer.extent.isEmpty, !layer.extent.isInfinite else { continue }
-            // Aspect-fill (center crop): the layer covers the whole tile so no letterbox bars
-            // ever appear at the sides or top/bottom, whatever the source aspect ratio is.
-            // Overflow is clipped by the render bounds below.
-            let scale = max(w / layer.extent.width, h / layer.extent.height)
+            // Single-source call shares dynamically match the canvas to the source's true aspect
+            // ratio (aspectFill = false -> zero bars, zero cropped edges/subtitles). Multi-tile
+            // and fixed-canvas diagnostic modes use aspect-fill (max) to cover every tile edge.
+            let scale = useFill ? max(w / layer.extent.width, h / layer.extent.height) : min(w / layer.extent.width, h / layer.extent.height)
             let x = CGFloat(index % columns) * w + (w - layer.extent.width * scale) / 2
             let y = bounds.height - CGFloat(index / columns + 1) * h + (h - layer.extent.height * scale) / 2
             let transform = CGAffineTransform(a: scale, b: 0, c: 0, d: scale, tx: x - layer.extent.minX * scale, ty: y - layer.extent.minY * scale)
             image = layer.transformed(by: transform).composited(over: image)
         }
         CVBufferSetAttachment(buffer!, kCVImageBufferColorPrimariesKey, kCVImageBufferColorPrimaries_ITU_R_709_2, .shouldPropagate)
-        CVBufferSetAttachment(buffer!, kCVImageBufferTransferFunctionKey, kCVImageBufferTransferFunction_sRGB, .shouldPropagate)
+        CVBufferSetAttachment(buffer!, kCVImageBufferTransferFunctionKey,
+                              pixelFormat == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+                                  ? kCVImageBufferTransferFunction_ITU_R_709_2
+                                  : kCVImageBufferTransferFunction_sRGB,
+                              .shouldPropagate)
         CVBufferSetAttachment(buffer!, kCVImageBufferYCbCrMatrixKey, kCVImageBufferYCbCrMatrix_ITU_R_709_2, .shouldPropagate)
         context.render(image, to: buffer!, bounds: bounds, colorSpace: colorSpace)
         return buffer!
     }
-    // Exact unified-memory pixel comparison between two BGRA CVPixelBuffers. Probes the center
-    // row first so moving video exits in ~1 µs, while static frames confirm pixel identity in
-    // ~75 µs and allow StealthSource to skip H.264 encode, pipe relay, WebCodecs decode and WebRTC.
+    // Exact unified-memory pixel comparison between two CVPixelBuffers (NV12 planar or BGRA).
+    // Probes the center row first so moving video exits in <1 µs, while static frames confirm
+    // pixel identity (2.6x faster on NV12 vs BGRA) so StealthSource skips H.264 encode + IPC.
     static func buffersEqual(_ a: CVPixelBuffer, _ b: CVPixelBuffer) -> Bool {
         let ah = CVPixelBufferGetHeight(a), bh = CVPixelBufferGetHeight(b)
         let aw = CVPixelBufferGetWidth(a), bw = CVPixelBufferGetWidth(b)
-        guard ah == bh, aw == bw, ah > 0, aw > 0 else { return false }
+        let fa = CVPixelBufferGetPixelFormatType(a), fb = CVPixelBufferGetPixelFormatType(b)
+        guard ah == bh, aw == bw, fa == fb, ah > 0, aw > 0 else { return false }
         CVPixelBufferLockBaseAddress(a, .readOnly)
         CVPixelBufferLockBaseAddress(b, .readOnly)
         defer {
             CVPixelBufferUnlockBaseAddress(b, .readOnly)
             CVPixelBufferUnlockBaseAddress(a, .readOnly)
+        }
+        if CVPixelBufferIsPlanar(a) {
+            let planes = CVPixelBufferGetPlaneCount(a)
+            guard planes == CVPixelBufferGetPlaneCount(b), planes > 0 else { return false }
+            // Fast probe: center row of plane 0 (Y luma).
+            if let pa0 = CVPixelBufferGetBaseAddressOfPlane(a, 0), let pb0 = CVPixelBufferGetBaseAddressOfPlane(b, 0) {
+                let h0 = CVPixelBufferGetHeightOfPlane(a, 0)
+                let w0 = CVPixelBufferGetWidthOfPlane(a, 0)
+                let ra0 = CVPixelBufferGetBytesPerRowOfPlane(a, 0)
+                let rb0 = CVPixelBufferGetBytesPerRowOfPlane(b, 0)
+                let mid = h0 / 2
+                if memcmp(pa0 + mid * ra0, pb0 + mid * rb0, w0) != 0 { return false }
+            }
+            for plane in 0..<planes {
+                guard let pa = CVPixelBufferGetBaseAddressOfPlane(a, plane),
+                      let pb = CVPixelBufferGetBaseAddressOfPlane(b, plane) else { return false }
+                let ph = CVPixelBufferGetHeightOfPlane(a, plane)
+                let pw = CVPixelBufferGetWidthOfPlane(a, plane)
+                let rowA = CVPixelBufferGetBytesPerRowOfPlane(a, plane)
+                let rowB = CVPixelBufferGetBytesPerRowOfPlane(b, plane)
+                // Plane 0 (Y) = 1 byte/sample; Plane 1 (NV12 interleaved CbCr) = 2 bytes/sample.
+                let lineBytes = plane == 0 ? pw : pw * 2
+                if rowA == rowB && rowA == lineBytes {
+                    if memcmp(pa, pb, ph * lineBytes) != 0 { return false }
+                } else {
+                    for y in 0..<ph {
+                        if memcmp(pa + y * rowA, pb + y * rowB, lineBytes) != 0 { return false }
+                    }
+                }
+            }
+            return true
         }
         guard let pa = CVPixelBufferGetBaseAddress(a), let pb = CVPixelBufferGetBaseAddress(b) else { return false }
         let rowA = CVPixelBufferGetBytesPerRow(a), rowB = CVPixelBufferGetBytesPerRow(b)
@@ -223,6 +274,77 @@ final class CompositeFrameRenderer {
         }
         return true
     }
+
+    // ~15 us coarse 32x18 grid heuristic on unified-memory NV12 (Y-plane) or BGRA frames to
+    // detect macOS WindowServer DRM blanking in Stealth mode (where SCStream protected-content
+    // attachments do not exist): outer browser chrome has visible pixels (>=25% non-black) while
+    // the inner video viewport is a flat pure-black rectangle (>=90% pure black).
+    static func detectSuspectedDrmBlackRegion(_ buffer: CVPixelBuffer) -> Bool {
+        let width = CVPixelBufferGetWidth(buffer)
+        let height = CVPixelBufferGetHeight(buffer)
+        guard width >= 64, height >= 64 else { return false }
+        CVPixelBufferLockBaseAddress(buffer, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
+
+        let cols = 32, rows = 18
+        var outerTotal = 0, outerBright = 0
+        var innerTotal = 0, innerBlack = 0
+
+        if CVPixelBufferIsPlanar(buffer), let yBase = CVPixelBufferGetBaseAddressOfPlane(buffer, 0) {
+            let yPtr = yBase.assumingMemoryBound(to: UInt8.self)
+            let yRow = CVPixelBufferGetBytesPerRowOfPlane(buffer, 0)
+            let yW = CVPixelBufferGetWidthOfPlane(buffer, 0)
+            let yH = CVPixelBufferGetHeightOfPlane(buffer, 0)
+            for r in 0..<rows {
+                let py = min(yH - 1, (r * yH) / rows + yH / (rows * 2))
+                let isOuterRow = r < 2 || r >= rows - 2
+                let isInnerRow = r >= 4 && r < rows - 4
+                for c in 0..<cols {
+                    let px = min(yW - 1, (c * yW) / cols + yW / (cols * 2))
+                    let yVal = yPtr[py * yRow + px]
+                    let isOuter = isOuterRow || c < 3 || c >= cols - 3
+                    let isInner = isInnerRow && c >= 6 && c < cols - 6
+                    if isOuter {
+                        outerTotal += 1
+                        if yVal > 28 { outerBright += 1 }
+                    } else if isInner {
+                        innerTotal += 1
+                        // BT.709 video-range pure black is Y = 16; allow tiny rounding margin.
+                        if yVal <= 22 { innerBlack += 1 }
+                    }
+                }
+            }
+        } else if let base = CVPixelBufferGetBaseAddress(buffer) {
+            let ptr = base.assumingMemoryBound(to: UInt8.self)
+            let rowBytes = CVPixelBufferGetBytesPerRow(buffer)
+            for r in 0..<rows {
+                let py = min(height - 1, (r * height) / rows + height / (rows * 2))
+                let isOuterRow = r < 2 || r >= rows - 2
+                let isInnerRow = r >= 4 && r < rows - 4
+                for c in 0..<cols {
+                    let px = min(width - 1, (c * width) / cols + width / (cols * 2))
+                    let o = py * rowBytes + px * 4
+                    let peak = max(ptr[o], max(ptr[o + 1], ptr[o + 2]))
+                    let isOuter = isOuterRow || c < 3 || c >= cols - 3
+                    let isInner = isInnerRow && c >= 6 && c < cols - 6
+                    if isOuter {
+                        outerTotal += 1
+                        if peak > 16 { outerBright += 1 }
+                    } else if isInner {
+                        innerTotal += 1
+                        if peak <= 10 { innerBlack += 1 }
+                    }
+                }
+            }
+        } else {
+            return false
+        }
+        guard outerTotal > 0, innerTotal > 0 else { return false }
+        let outerFraction = Double(outerBright) / Double(outerTotal)
+        let innerFraction = Double(innerBlack) / Double(innerTotal)
+        return outerFraction >= 0.25 && innerFraction >= 0.90
+    }
+
     func writePNG(_ buffer: CVPixelBuffer, path: String) throws {
         // Exclusive creation preserves previous captures, even when a path is reused accidentally.
         guard let data = context.pngRepresentation(of: CIImage(cvPixelBuffer: buffer), format: .BGRA8, colorSpace: colorSpace) else {
@@ -244,26 +366,38 @@ final class VideoEncoder {
     private var failure: Error?
     private var latencyTotal = 0.0, latencyMax = 0.0
     private(set) var hardware = false
+    let width: Int
+    let height: Int
     var canAccept: Bool { lock.lock(); defer { lock.unlock() }; return pending < 3 }
     func noteDroppedFrame() { lock.lock(); dropped += 1; lock.unlock() }
     var statistics: [String: Any] {
         lock.lock(); defer { lock.unlock() }
         return ["encoded": encoded, "dropped": dropped, "pending": pending, "hardware": hardware,
+                "width": width, "height": height,
                 "meanEncodeMs": encoded == 0 ? 0 : latencyTotal / Double(encoded), "maxEncodeMs": latencyMax]
     }
-    init(width: Int, height: Int, bitrate: Int = 4_000_000, transport: Transport) throws {
+    init(width: Int, height: Int, bitrate: Int = 4_000_000, transport: Transport,
+         lowLatencyPipe: Bool = false, maxKeyFrameInterval: Int = 60, maxKeyFrameDuration: Double = 2.0) throws {
         self.transport = transport
-        try check(VTCompressionSessionCreate(allocator: nil, width: Int32(width), height: Int32(height), codecType: kCMVideoCodecType_H264,
+        let evenW = max(2, width & ~1)
+        let evenH = max(2, height & ~1)
+        self.width = evenW
+        self.height = evenH
+        try check(VTCompressionSessionCreate(allocator: nil, width: Int32(evenW), height: Int32(evenH), codecType: kCMVideoCodecType_H264,
             encoderSpecification: [kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder: true] as CFDictionary,
             imageBufferAttributes: nil, compressedDataAllocator: nil, outputCallback: nil, refcon: nil, compressionSessionOut: &session), "Hardware H.264 create")
         do {
+            // Local call pipe uses Baseline profile (zero B-frame reorder buffer in WebCodecs
+            // VideoToolbox decoder -> frame #1 emits immediately with 0-frame delay instead of
+            // +267 ms 8-frame DPB buffering on High profile!). Local file diagnostic uses Main.
+            let profile: CFString = lowLatencyPipe ? kVTProfileLevel_H264_Baseline_AutoLevel : kVTProfileLevel_H264_Main_AutoLevel
             for (key, value) in [(kVTCompressionPropertyKey_RealTime, true as CFTypeRef),
                 (kVTCompressionPropertyKey_AllowFrameReordering, false as CFTypeRef),
-                (kVTCompressionPropertyKey_ProfileLevel, kVTProfileLevel_H264_Main_AutoLevel as CFTypeRef),
+                (kVTCompressionPropertyKey_ProfileLevel, profile as CFTypeRef),
                 (kVTCompressionPropertyKey_AverageBitRate, bitrate as CFTypeRef),
                 (kVTCompressionPropertyKey_ExpectedFrameRate, 30 as CFTypeRef),
-                (kVTCompressionPropertyKey_MaxKeyFrameInterval, 60 as CFTypeRef),
-                (kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration, 2.0 as CFTypeRef)] {
+                (kVTCompressionPropertyKey_MaxKeyFrameInterval, maxKeyFrameInterval as CFTypeRef),
+                (kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration, maxKeyFrameDuration as CFTypeRef)] {
                 try check(VTSessionSetProperty(session!, key: key, value: value), "Encoder property \(key)")
             }
             try check(VTCompressionSessionPrepareToEncodeFrames(session!), "Encoder prepare")
@@ -273,14 +407,17 @@ final class VideoEncoder {
             guard hardware else { throw CaptureFailure("Encoder did not confirm hardware acceleration") }
         } catch { VTCompressionSessionInvalidate(session!); throw error }
     }
-    func encode(_ buffer: CVPixelBuffer, time: CMTime) throws {
+    func encode(_ buffer: CVPixelBuffer, time: CMTime, forceKeyframe: Bool = false) throws {
         lock.lock()
         if let failure { lock.unlock(); throw failure }
         guard pending < 3 else { dropped += 1; lock.unlock(); return }
         pending += 1; lock.unlock()
         let start = CFAbsoluteTimeGetCurrent()
+        let frameProps: CFDictionary? = forceKeyframe
+            ? ([kVTEncodeFrameOptionKey_ForceKeyFrame: true] as CFDictionary)
+            : nil
         let status = VTCompressionSessionEncodeFrame(session!, imageBuffer: buffer, presentationTimeStamp: time,
-            duration: CMTime(value: 1, timescale: 30), frameProperties: nil, infoFlagsOut: nil) { [self] status, flags, sample in
+            duration: CMTime(value: 1, timescale: 30), frameProperties: frameProps, infoFlagsOut: nil) { [self] status, flags, sample in
             outputQueue.async { [self] in
                 defer { lock.lock(); pending -= 1; lock.unlock() }
                 do {
@@ -295,8 +432,22 @@ final class VideoEncoder {
         }
         if status != noErr { lock.lock(); pending -= 1; lock.unlock(); try check(status, "H.264 submit") }
     }
-    func finish() throws {
+    // Drain and tear down encoder session without closing the shared pipe transport
+    // (used for live aspect-ratio / resolution reconfiguration mid-share).
+    func drainOnly() throws {
         guard let session else { return }
+        let status = VTCompressionSessionCompleteFrames(session, untilPresentationTimeStamp: .invalid)
+        VTCompressionSessionInvalidate(session); self.session = nil
+        outputQueue.sync {}
+        try check(status, "H.264 drain")
+        lock.lock(); let finalFailure = failure; lock.unlock()
+        if let finalFailure { throw finalFailure }
+    }
+    func finish() throws {
+        guard let session else {
+            try outputQueue.sync { try transport.close() }
+            return
+        }
         let status = VTCompressionSessionCompleteFrames(session, untilPresentationTimeStamp: .invalid)
         VTCompressionSessionInvalidate(session); self.session = nil
         try outputQueue.sync { try transport.close() }

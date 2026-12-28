@@ -13,6 +13,9 @@ test('capture selection validates ids, count and exclusive display/window modes'
   assert.deepEqual(module.captureSelection({ kind: 'display', ids: [1] }), { kind: 'display', ids: [1] });
   assert.deepEqual(module.captureSelection({ kind: 'window', ids: [1, 2] }), { kind: 'window', ids: [1, 2] });
   assert.deepEqual(module.captureSelection({ kind: 'display', ids: [1], stealth: true, audio: true }), { kind: 'display', ids: [1], stealth: true, audio: true });
+  assert.deepEqual(module.captureSelection({ kind: 'display', ids: [1], stealth: true, showCursor: false, excludeSelf: true }), { kind: 'display', ids: [1], stealth: true, showCursor: false, excludeSelf: true });
+  assert.throws(() => module.captureSelection({ kind: 'display', ids: [1], showCursor: 'yes' }));
+  assert.throws(() => module.captureSelection({ kind: 'display', ids: [1], excludeSelf: 1 }));
   assert.throws(() => module.captureSelection({ kind: 'display', ids: [1], audio: 'yes' }));
   assert.throws(() => module.captureSelection({ kind: 'display', ids: [1], excludePids: [123] }));
   for (const quality of ['480p', '720p', '1080p', '1440p'] as const) {
@@ -367,4 +370,21 @@ test('call capture fails fast on startup permission error, creates no share dire
   await assert.rejects(stat(join(root, 'captures')), { code: 'ENOENT' });
   await service.stopCallCapture();
   assert.equal(service.callState.statistics, undefined);
+});
+
+test('call capture forwards source-paused/resumed/ended lifecycle events and live set-audio/set-cursor controls', async () => {
+  const { root, binary } = await fixture();
+  const events: string[] = [];
+  const service = new ScreenCapture(binary, join(root, 'captures'), () => {}, (s) => {
+    if (s.paused) events.push('paused');
+    if (s.endedReason) events.push(`ended:${s.endedReason}`);
+  });
+  await service.startCallCapture({ kind: 'display', ids: [1], stealth: true, showCursor: true }, () => {});
+  await until(() => service.callState.active);
+  assert.equal(service.setCallCaptureAudio(false, [process.pid]), true);
+  assert.equal(service.setCallCaptureCursor(false), true);
+  await service.stopCallCapture();
+  assert.equal(service.setCallCaptureAudio(true), false);
+  assert.equal(service.setCallCaptureCursor(true), false);
+  assert.deepEqual(events, []);
 });

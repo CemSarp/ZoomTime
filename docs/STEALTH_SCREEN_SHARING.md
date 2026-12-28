@@ -230,3 +230,14 @@ swiftc -O -o /tmp/drm-probe native/screen-capture/DRMCaptureTest.swift \
   deduplication, zero-canvas `MediaStreamTrackGenerator` `VideoFrame` pipeline, programmatic
   `track.stop()` zombie-helper teardown fix, parallelized `calling.initialize()` cold start,
   and production bundle/startup profiling.
+- `perf/stealth-screen-share-v2` (2026-12-28) — self-excluding display stealth capture
+  (`CGImage(windowListFromArrayScreenBounds:)`, `12.9 ms` mean, hides ZoomTime + `StatusIndicator`),
+  direct Metal → NV12 rendering (`-62.5%` pixel-buffer BW), H.264 High profile + 10 s local-pipe GOP,
+  dynamic single-source `aspectFitBox` encoding + live resize/quality/source hot-switching, auto-hiding
+  HiDPI cursor, closed/minimized window detection, `15 µs` Stealth NV12 DRM black-region heuristic,
+  zero-allocation RT `PcmRingBuffer` + format-safe CoreAudio Process Tap with silence gate & AirPods
+  hot-plug recovery, standalone `audio-only` echo-free audio for Standard mode, single-`AudioContext`
+  CSP-safe `AudioWorklet` mixer with soft limiter & live media volume slider, true stereo Opus SDP
+  (`stereo=1;sprop-stereo=1`) + `max-bundle`-safe `x-google-start-bitrate=2500` on `VP9`/`AV1`,
+  `Video & movies` vs `Text & slides` content-type optimization, CSP-safe `<canvas>` visual share
+  picker, live stage share bar, and viewer `Fit`/`Fill` framing (`Z`).

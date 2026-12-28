@@ -74,5 +74,6 @@ test('protected-content detection reads native helper statistics', () => {
   assert.equal(protectedContentDetected({}), false);
   assert.equal(protectedContentDetected({ protectedContent: 'none-detected', sources: ['waiting', 'complete: unprotected'] }), false);
   assert.equal(protectedContentDetected({ protectedContent: 'detected: DRM-protected video regions may appear black' }), true);
+  assert.equal(protectedContentDetected({ protectedContent: 'suspected: video region looks black (DRM protection)' }), true);
   assert.equal(protectedContentDetected({ sources: ['waiting', 'complete: protected'] }), true);
 });

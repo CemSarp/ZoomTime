@@ -7,10 +7,10 @@ export interface BitrateLimits {
 }
 
 const screenProfiles = {
-  '480p': { width: 854, height: 480, kbps: 900 },
-  '720p': { width: 1280, height: 720, kbps: 1800 },
-  '1080p': { width: 1920, height: 1080, kbps: 3200 },
-  '1440p': { width: 2560, height: 1440, kbps: 5200 },
+  '480p': { width: 854, height: 480, kbps: 1000 },
+  '720p': { width: 1280, height: 720, kbps: 2200 },
+  '1080p': { width: 1920, height: 1080, kbps: 4500 },
+  '1440p': { width: 2560, height: 1440, kbps: 7500 },
 };
 const cameraKbps = { '360p': 350, '720p': 600, '1080p': 900 };
 export const DEFAULT_UPLOAD_BUDGET_KBPS = 12_000;
@@ -28,6 +28,19 @@ export function screenShareConstraints(
       frameRate: { ideal: 24, max: 30 },
     },
   };
+}
+
+export function screenStartBitrateKbps(
+  screen: ScreenQuality,
+  limits?: BitrateLimits,
+): number {
+  const desired = limits?.screenBitrateKbps && limits.screenBitrateKbps > 0
+    ? limits.screenBitrateKbps
+    : screenProfiles[screen].kbps;
+  const budget = limits?.bandwidthLimitKbps && limits.bandwidthLimitKbps > 0
+    ? limits.bandwidthLimitKbps
+    : DEFAULT_UPLOAD_BUDGET_KBPS;
+  return Math.max(600, Math.min(2500, desired, budget));
 }
 
 export function cameraBitrate(

@@ -1,10 +1,14 @@
+import type { ScreenContentType } from '../preferences.ts';
 import { Icon, ImperativeHost, MediaButton } from './primitives.tsx';
 import {
-  applyWindow, byId, CALL_PROTOCOL_VERSION, calling, callMenuOpen, callPhase, displayError,
+  activeShareMode, applyWindow, byId, CALL_PROTOCOL_VERSION, callCaptureState, calling,
+  callMenuOpen, callPhase, displayError, drmBannerDismissed, drmProtected, effectiveMediaVolume,
   effectiveOutputVolume, formatBitrate, hideSharerCamera, media, mediaActive, mediaState,
-  memberNames, miniStatusText, openShareOrStop, outputVolumeDraft, preferences, remoteSharing,
-  retryAudioOnly, run, runQuiet, settingsBusy, startOrAcceptCall, toastText,
-  toggleCallFullScreen, updatePreferences, validTargets, videos, windowState,
+  mediaVolumeDraft, memberNames, miniStatusText, openShareOrStop, openSharePickerForSwitch,
+  openStreamingBrowser, outputVolumeDraft, preferences, remoteSharing, retryAudioOnly, run,
+  runQuiet, setShareContentTypeLive, settingsBusy, shareAudio, shareIndicatorText,
+  startOrAcceptCall, streamingBrowserBusy, toastText, toggleCallFullScreen, toggleLiveShareAudio,
+  toggleScreenViewerFit, updatePreferences, validTargets, videos, windowState,
 } from './store.ts';
 
 const BANDWIDTH_OPTS = [
@@ -18,11 +22,13 @@ const BANDWIDTH_OPTS = [
 
 function CallMenu() {
   const c = calling.value, m = mediaState.value, vol = effectiveOutputVolume.value, prefs = preferences.value;
+  const mediaVol = effectiveMediaVolume.value;
   const { active, outgoing, reconnecting } = callPhase.value;
   const inConnectedCall = active && !outgoing;
   const fullScreen = Boolean(windowState.value?.fullScreen);
   const shareDisabled = !m.sharing && !m.choosingScreen && (reconnecting || !Object.values(m.peers).some((p) => p.connection === 'connected'));
   const showSharerCamToggle = remoteSharing.value;
+  const isStealthSharing = Boolean(m.sharing && activeShareMode.value === 'stealth');
   const camSend = Number(m.stats.cameraSendKbps ?? 0), camRecv = Number(m.stats.cameraReceiveKbps ?? 0);
   const scrSend = Number(m.stats.screenSendKbps ?? 0), scrRecv = Number(m.stats.screenReceiveKbps ?? 0);
   const hasScreenFlow = Boolean(m.sharing || showSharerCamToggle || scrSend > 0 || scrRecv > 0);
@@ -36,8 +42,49 @@ function CallMenu() {
         <button id="share-screen" type="button" hidden={!inConnectedCall} disabled={shareDisabled} onClick={openShareOrStop}>
           {m.sharing ? 'Stop sharing' : m.choosingScreen ? 'Cancel screen share' : 'Share screen'}
         </button>
+        <button id="menu-switch-share" type="button" hidden={!isStealthSharing} onClick={openSharePickerForSwitch}>
+          Switch shared source
+        </button>
+        <button
+          id="menu-share-audio"
+          type="button"
+          hidden={!m.sharing}
+          aria-pressed={shareAudio.value ? 'true' : 'false'}
+          onClick={toggleLiveShareAudio}
+        >
+          {shareAudio.value ? 'Mute media audio' : 'Share media audio'}
+        </button>
+        {m.sharing && shareAudio.value && (
+          <>
+            <label class="output-volume" for="media-audio-volume">Media audio <output id="media-audio-volume-value">{mediaVol}%</output></label>
+            <input
+              id="media-audio-volume" type="range" min="0" max="100" step="1" value={String(mediaVol)} disabled={settingsBusy.value}
+              aria-label="Shared media audio volume"
+              onInput={(e) => { const v = Number(e.currentTarget.value); mediaVolumeDraft.value = v; media.setMediaAudioVolume(v); }}
+              onChange={(e) => { void updatePreferences({ mediaAudioVolume: Number(e.currentTarget.value) }).finally(() => { mediaVolumeDraft.value = null; }); }}
+            />
+          </>
+        )}
+        {m.sharing && (
+          <>
+            <label for="menu-share-content">Optimize share for</label>
+            <select
+              id="menu-share-content"
+              aria-label="Optimize screen share for video or text"
+              value={prefs.screenContentType}
+              disabled={settingsBusy.value}
+              onChange={(e) => setShareContentTypeLive(e.currentTarget.value as ScreenContentType)}
+            >
+              <option value="video">Video &amp; movies</option>
+              <option value="text">Text &amp; slides</option>
+            </select>
+          </>
+        )}
         <button id="toggle-share-camera" type="button" hidden={!showSharerCamToggle} aria-pressed={hideSharerCamera.value ? 'true' : 'false'} onClick={() => { hideSharerCamera.value = !hideSharerCamera.value; }}>
           {hideSharerCamera.value ? 'Show sharer camera' : 'Hide sharer camera'}
+        </button>
+        <button id="toggle-screen-fit" type="button" hidden={!showSharerCamToggle} aria-pressed={prefs.screenViewerFit === 'fill' ? 'true' : 'false'} onClick={toggleScreenViewerFit}>
+          {prefs.screenViewerFit === 'fit' ? 'Fill screen (crop edges)' : 'Fit full screen'}
         </button>
         <button id="menu-fullscreen" type="button" hidden={!c.role} onClick={() => { byId<HTMLDetailsElement>('call-menu').open = false; toggleCallFullScreen(); }}>
           {fullScreen ? 'Exit full screen' : 'Full screen'}
@@ -81,12 +128,16 @@ function CallMenu() {
 
 function StageOverlay() {
   const c = calling.value, m = mediaState.value, localActive = mediaActive.value, prefs = preferences.value;
+  const cap = callCaptureState.value;
   const { call, incoming, outgoing, remoteJoined } = callPhase.value;
   const fullScreen = Boolean(windowState.value?.fullScreen);
   const participating = Boolean(call || m.capturing || localActive);
   const closeLabel = incoming ? 'Decline call' : participating ? 'Leave call' : 'Close ZoomTime';
   const restoreLabel = fullScreen ? 'Exit full screen (Escape)' : 'Restore normal window (Escape)';
   const miniSelfLabel = prefs.miniSelf ? 'Hide your camera preview' : 'Show your camera preview';
+  const isStealthSharing = Boolean(m.sharing && activeShareMode.value === 'stealth');
+  const showDrmBanner = Boolean(m.sharing && drmProtected.value && !drmBannerDismissed.value);
+  const showAudioPermBanner = Boolean(m.sharing && shareAudio.value && cap.audioActive === false && !showDrmBanner);
   const title = m.capturing ? 'Waiting for permission…'
     : incoming && call ? `${memberNames([call.callerId])} is calling.`
     : outgoing ? 'Calling…' : c.busy ? 'Private call in progress' : 'Your private group.';
@@ -103,7 +154,28 @@ function StageOverlay() {
         <p id="partner-detail">{detail}</p>
       </div>
       <span id="mini-status" role="status" title={windowState.value?.mode === 'mini' ? miniStatusText.value : undefined}>{miniStatusText}</span>
-      <span id="screen-sharing-indicator" class="share-indicator" role="status" hidden={!m.sharing}>Sharing screen</span>
+      <div
+        id="screen-sharing-indicator"
+        class="share-indicator"
+        role="status"
+        data-paused={String(Boolean(cap.paused))}
+        hidden={!m.sharing}
+      >
+        <span class="share-indicator-text">{shareIndicatorText}</span>
+        {isStealthSharing && (
+          <button id="switch-share-source" type="button" onClick={openSharePickerForSwitch}>Switch</button>
+        )}
+        <button id="stop-share-pill" type="button" onClick={() => media.stopScreenShare()}>Stop</button>
+      </div>
+      <div id="stage-drm-banner" class="stage-banner" role="alert" hidden={!showDrmBanner}>
+        <span>Video area looks black (DRM protection). Play in the streaming browser for full video.</span>
+        <button type="button" disabled={streamingBrowserBusy.value} onClick={() => { void openStreamingBrowser('auto'); }}>Open streaming browser</button>
+        <button type="button" onClick={() => { drmBannerDismissed.value = true; }}>Dismiss</button>
+      </div>
+      <div id="stage-audio-banner" class="stage-banner" role="status" hidden={!showAudioPermBanner}>
+        <span>Allow System Audio Recording so participants hear media audio.</span>
+        <button type="button" onClick={() => runQuiet(() => window.zoomtime.openAudioCaptureSettings?.() ?? window.zoomtime.openScreenCaptureSettings())}>Open System Settings</button>
+      </div>
       <div class="mini-hover-apron" aria-hidden="true" />
       <div class="mini-controls" role="group" aria-label="Call and window controls">
         <MediaButton id="mini-mute" kind="microphone" off={m.muted} disabled={!localActive || m.capturing} onClick={() => media.toggleMute()} />
@@ -170,7 +242,7 @@ export function Stage() {
         class="stage" aria-label="Group video"
         onDblClick={(e) => {
           const target = e.target as HTMLElement | null;
-          if (!calling.value.call || target?.closest('button, select, input, details, .self-preview, .participant-camera')) return;
+          if (!calling.value.call || target?.closest('button, select, input, details, .self-preview, .participant-camera, .share-indicator, .stage-banner')) return;
           toggleCallFullScreen();
         }}
       >
