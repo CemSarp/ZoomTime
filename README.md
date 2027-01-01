@@ -19,7 +19,7 @@ so your private group can watch together and still see each other — with **bui
 [![No call recording](https://img.shields.io/badge/call_recording-none-2ecc71?style=flat-square)](#-private-by-design)
 [![Cost](https://img.shields.io/badge/cost-free-f1c40f?style=flat-square)](#-what-problem-does-it-solve)
 
-**[⬇️ Download](#-get-it) · [🚀 Set up in 3 steps](#-set-up-in-3-steps) · [🧠 How it works](#-how-it-works) · [📚 Technical guide](docs/TECHNICAL_GUIDE.md)**
+**[⬇️ Download](#-get-it) · [🖥️ Screen sharing](#-stealth-screen-sharing--stereo-media-audio) · [🚀 Set up in 3 steps](#-set-up-in-3-steps) · [🧠 How it works](#-how-it-works) · [📚 Technical guide](docs/TECHNICAL_GUIDE.md)**
 
 </div>
 
@@ -75,7 +75,7 @@ so your private group can watch together and still see each other — with **bui
 
 ZoomTime supports **private calls for two to five named people on Apple Silicon Macs**. Its main job is a small, resizable video window of your group that **floats on top of everything, including a full-screen movie** — and connects automatically to your private Tailscale network the moment you open the app.
 
-Each of you plays the movie on your own Mac. ZoomTime only carries your faces and voices, so it feels like sitting on the same couch even when you're in different cities.
+Watch together two ways: play the movie locally on each Mac while ZoomTime floats your faces and voices over full screen, **or share your screen directly** with up to **1440p/30 fps Stealth screen sharing** and **true stereo, echo-free media audio** — with zero extra apps to launch.
 
 ```mermaid
 flowchart LR
@@ -113,7 +113,7 @@ Watching a movie "together" over a normal video call quickly becomes awkward:
 | Free plans often cut meetings off after a set time | **No time limit** in the app (stays on as long as host, guests and network do) |
 | Accounts, servers, subscriptions | **No ZoomTime accounts, no servers to rent, no payment** |
 | Your call goes through a company's cloud | Calls stay on **your own private Tailscale network** |
-| Screen sharing the movie lowers quality | Nobody streams the movie. **Each Mac plays it at full quality** |
+| Screen sharing glitches, crops subtitles, or echoes movie audio | Play locally at full quality, **or** use **Stealth 1440p screen sharing** with **true stereo, echo-free media audio** and zero hall-of-mirrors |
 
 > [!TIP]
 > Think of it as a **picture-in-picture window of your people** that works with any video player on your Mac.
@@ -135,10 +135,11 @@ Watching a movie "together" over a normal video call quickly becomes awkward:
 </td>
 <td width="50%" valign="top">
 
-### 🪟 Floating mini window & shortcuts
+### 🪟 Floating mini window, Cinema Fullscreen & shortcuts
 - Floats over full-screen movies when **always on top** is enabled (and stays on its own Space when off)
-- Starts at **320 × 180** and resizes down to **160 × 90** with controls on hover or <kbd>Tab</kbd>
-- In-call shortcuts: <kbd>M</kbd> mute · <kbd>V</kbd> camera · <kbd>⌘</kbd><kbd>⇧</kbd><kbd>S</kbd> share screen · <kbd>⌘</kbd><kbd>⇧</kbd><kbd>M</kbd> mini · <kbd>Esc</kbd> restore
+- Starts at **320 × 180** and resizes down to **160 × 90** with a wide hover apron and controls on hover or <kbd>Tab</kbd>
+- **Cinema Call Fullscreen** (<kbd>F</kbd> or double-click the stage) + draggable, edge-snapping, hideable sharer camera PiP
+- In-call shortcuts: <kbd>M</kbd> mute · <kbd>V</kbd> camera · <kbd>F</kbd> full screen · <kbd>Z</kbd> Fit/Fill · <kbd>⌘</kbd><kbd>⇧</kbd><kbd>S</kbd> share screen · <kbd>⌘</kbd><kbd>⇧</kbd><kbd>M</kbd> mini · <kbd>Esc</kbd> restore
 - Live call duration timer in the titlebar pill (`Connected · MM:SS`)
 
 </td>
@@ -147,10 +148,10 @@ Watching a movie "together" over a normal video call quickly becomes awkward:
 <td width="50%" valign="top">
 
 ### 🎥 Look, sound & share your best
-- Hardware **VideoToolbox H.264** preference, `max-bundle` media, and selectable **360p / 720p / 1080p** camera quality
-- In-call **Share screen** (`••• → Share screen`) with grouped **Displays / Windows** picker and **480p–1440p** quality
-- Overall & per-person listening volume (`•••` menu), live speaker echo reduction, and **Mirror my preview**
-- **Camera & mic check** before calling, with a live voice level meter
+- **Stealth screen sharing (default)** up to **1440p / 30 fps**: leaves `SLSIsScreenWatcherPresent` clear so apps/websites cannot detect sharing, excludes ZoomTime from display shares, supports off-Space Full-Screen windows, and matches true source aspect ratio with zero cropped subtitles
+- **True stereo, echo-free media audio** (macOS 14.2+): CoreAudio Process Tap excludes ZoomTime at the HAL level, mixes via a single-context `AudioWorklet` soft limiter + live **Media audio** volume slider, and keeps movie audio playing when you mute your mic
+- **Visual share picker & live controls:** `<canvas>` source thumbnails, Refresh & window search, **Video & movies** vs **Text & slides** optimization, auto-hiding HiDPI cursor, live **Switch source**, viewer **Fit / Fill** (<kbd>Z</kbd>), and built-in **Streaming browser / Safari software-compositing** helpers for DRM video
+- Hardware **VideoToolbox H.264** camera (360p / 720p / 1080p), `VP9 → AV1` screen track, live bitrate readouts & upload bandwidth limit, per-person volume, echo reduction, and **Camera & mic check**
 
 </td>
 <td width="50%" valign="top">
@@ -159,11 +160,28 @@ Watching a movie "together" over a normal video call quickly becomes awkward:
 - Encrypted WebRTC audio/video + Keychain-backed encrypted pairing credentials (`safeStorage`)
 - Camera and mic stay off until you explicitly press **Call** or **Accept**
 - Local-only **90-day call history & 14-day Activity chart** (saved privately on this Mac; no recording or analytics)
-- Warm pastel **Light & Dark mode**, custom ringtone + notch incoming-call alert widget, and signed incremental updates
+- Warm pastel **Light & Dark mode**, flush notch-aligned incoming-call alert widget, custom ringtone, and **multi-base signed incremental updates** back to v0.10.0
 
 </td>
 </tr>
 </table>
+
+---
+
+## 🖥️ Stealth screen sharing & stereo media audio
+
+Press <kbd>⌘</kbd><kbd>⇧</kbd><kbd>S</kbd> or open **••• → Share screen** during a call to open the visual share picker:
+
+| Capture method | How it works | Detectability & Spaces | Audio |
+| --- | --- | --- | --- |
+| **Stealth** *(default)* | Native `ZoomTimeCapture` helper: self-excluding one-shot CoreGraphics polling (up to 30 fps) + direct Metal → NV12 zero-delay pipe | Watcher flag stays clear (`SLSIsScreenWatcherPresent == false`); ZoomTime hidden from display shares (zero hall-of-mirrors); captures off-Space macOS Full-Screen windows | 48 kHz **true stereo** system audio via CoreAudio Process Tap (ZoomTime excluded, zero self-echo) |
+| **Standard** | Chromium `getDisplayMedia` | macOS marks capture active; current Space | Echo-free CoreAudio Process Tap stereo audio (automatic fallback if unavailable) |
+
+- **Sharp from second 1, zero cropped subtitles:** Dynamically matches the source display or window's exact aspect ratio (e.g. `2228×1440` on 16:10 Retina displays), starts crisp over `VP9 → AV1` (`x-google-start-bitrate=2500`), and lets you switch live between **Video & movies** (smooth 30 fps) and **Text & slides** (crisp edges).
+- **Live sharer & viewer controls:** Switch shared sources on the fly, toggle **Share / Mute media audio** and adjust the **Media audio** slider (`0–100%`) live, drag or hide the sharer's camera PiP, toggle viewer **Fit / Fill** (<kbd>Z</kbd>), or jump into **Cinema Call Fullscreen** (<kbd>F</kbd>).
+- **DRM streaming helper:** macOS blanks GPU-composited DRM video (Netflix, Disney+, Prime) across all capture APIs. ZoomTime detects black DRM regions in Stealth mode and offers 1-click **Open streaming browser** (isolated software-composited Chrome/Chromium profile) and **Restart Safari (software compositing)** directly in the share picker and stage banner.
+
+👉 **Deep dive:** [Stealth screen sharing](docs/STEALTH_SCREEN_SHARING.md) · [Capture & upload budget](docs/SCREEN_CAPTURE.md)
 
 ---
 
@@ -173,7 +191,7 @@ ZoomTime uses one private group of **up to five Macs**, with one **host** runnin
 
 In the default **Built-in Tailscale** mode, each Mac runs a tiny, stripped, pinned-signed `arm64` Go `tsnet` sidecar (`ZoomTimeNet`, zero telemetry). The host terminates private Tailnet HTTPS signaling directly via `tsnet.ListenTLS(":8443")` (no `tailscale serve` CLI edits), guests connect through an authenticated loopback dial tunnel with full end-to-end Node.js TLS verification, and WebRTC media flows over a **loopback-only** authenticated UDP bridge into `tsnet.ListenPacket` with a strict Tailscale IP allowlist (`100.64.0.0/10` and `fd7a:115c:a1e0::/48`) — zero external STUN, TURN, or cloud servers. If you already prefer the separate `Tailscale.app`, switch **Settings → Private network** to **System Tailscale app**; both modes interoperate over the same tailnet.
 
-Media uses a full mesh: each Mac captures once and sends directly to every other participant over encrypted WebRTC. Five participants mean four connections per Mac and ten links overall. The host can **Leave call** and stop its camera/microphone while keeping ZoomTime open for the remaining guests; quitting or sleeping the host ends the room. **••• → Share screen** sends a separate screen track alongside the camera, capping aggregate outbound video at 12 Mb/s per sharing Mac while scaling down the camera PiP and letting WebRTC adapt to congestion. [Quality and upload budget](docs/SCREEN_CAPTURE.md).
+Media uses a full mesh: each Mac captures once and sends directly to every other participant over encrypted WebRTC. Five participants mean four connections per Mac and ten links overall. The host can **Leave call** and stop its camera/microphone while keeping ZoomTime open for the remaining guests; quitting or sleeping the host ends the room. **••• → Share screen** sends a separate `VP9 → AV1` screen track alongside the H.264 camera — using either the pinned-signed native `ZoomTimeCapture` helper (**Stealth** mode: self-excluding display capture, direct Metal → NV12 zero-delay pipe, unified-memory static-frame deduplication, and zero-canvas `MediaStreamTrackGenerator` delivery) or Chromium **Standard** capture — paired with true stereo Opus (`128 kbps`) media audio from a real-time-safe CoreAudio Process Tap mixed through a single `AudioContext` `AudioWorklet` soft limiter. Outbound video defaults to an adaptive **12 Mb/s** aggregate ceiling (configurable from `1.5` to `20 Mb/s` in `•••` / Settings) while scaling down the camera PiP and letting WebRTC adapt to congestion. [Stealth screen sharing](docs/STEALTH_SCREEN_SHARING.md) · [Quality and upload budget](docs/SCREEN_CAPTURE.md).
 
 ```mermaid
 flowchart TB
@@ -325,11 +343,13 @@ flowchart LR
 
 | Shortcut | What it does |
 | --- | --- |
-| <kbd>M</kbd> | Mute / unmute microphone during a call |
+| <kbd>M</kbd> | Mute / unmute microphone during a call (shared media audio keeps playing) |
 | <kbd>V</kbd> | Turn camera on / off during a call |
+| <kbd>F</kbd> | Enter / exit Cinema Call Fullscreen during a call (or double-click the stage) |
+| <kbd>Z</kbd> | Toggle **Fit** / **Fill** screen framing while watching a shared screen |
 | <kbd>⌘</kbd> <kbd>⇧</kbd> <kbd>S</kbd> | Start / stop screen sharing during a call |
 | <kbd>⌘</kbd> <kbd>⇧</kbd> <kbd>M</kbd> | Switch between normal and mini window |
-| <kbd>Esc</kbd> | Restore from mini, or leave full screen |
+| <kbd>Esc</kbd> | Restore from mini, close the `•••` menu, or exit full screen |
 | <kbd>⌘</kbd> <kbd>⇧</kbd> <kbd>R</kbd> | Restore the normal window |
 | <kbd>⌘</kbd> <kbd>M</kbd> | Minimise to the Dock |
 | <kbd>⌘</kbd> <kbd>,</kbd> | Open Settings |
@@ -346,7 +366,7 @@ flowchart LR
 
 ### 🙅 What ZoomTime intentionally doesn't do
 
-No chat · no playback sync · no call recording · no analytics or telemetry · no mobile app · no public servers · no unattended downloads or installs. For movie night, each Mac plays its own copy. Local screen diagnostics are an explicit opt-in development feature.
+No chat · no playback sync · no call recording · no analytics or telemetry · no mobile app · no public servers · no unattended downloads or installs. For movie night, each Mac can play its own copy or one person can share a screen with Stealth capture and stereo media audio. Local screen diagnostics are an explicit opt-in development feature.
 
 ---
 
